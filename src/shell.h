@@ -3,6 +3,7 @@
 static std::wstring g_hkName IF_RECORDING(, g_recName); static bool g_escOk = false; static UINT g_taskbarMsg;
 
 #include "keys.h"
+#include "launch.h"
 static Key g_layKey;
 static std::wstring Exe(HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return L"?"; wchar_t b[MAX_PATH] = {}; DWORD n = MAX_PATH; QueryFullProcessImageNameW(p, 0, b, &n); CloseHandle(p); std::wstring s = b; return s.substr(s.find_last_of(L'\\') + 1); }
 // block_fullscreen: 1 = only a game that owns the screen, nothing can be shown over it; 2 = any full-screen window.
@@ -71,7 +72,7 @@ static void Toggle() {
 static std::wstring WithKey(std::wstring text, const std::wstring& key) { return key.empty() ? text : text + TR(L"（", L" (") + key + TR(L"）", L")"); }
 static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
     static const HICON icon = [] { const UINT d = GetDpiForSystem(); return (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kAppIcon), IMAGE_ICON, GetSystemMetricsForDpi(SM_CXSMICON, d), GetSystemMetricsForDpi(SM_CYSMICON, d), 0); }();
-    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; const wchar_t* state = L""; IF_RECORDING(if (g_rec.Busy()) state = TR(L" · 正在录制", L" · Recording");) swprintf_s(n.szTip, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), state);
+    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; const wchar_t* state = L""; IF_RECORDING(if (g_rec.Busy()) state = TR(L" · 正在录制", L" · Recording");) _snwprintf_s(n.szTip, _TRUNCATE, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), state);
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
 static void CheckSettings();
@@ -87,9 +88,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 #ifdef DESKTOPTILT_RECORDING
     case WM_APP_REC: { decltype(g_recEnd.q) q; { std::lock_guard<std::mutex> k(g_recEnd.m); q.swap(g_recEnd.q); } for (auto& e : q) if (!g_quit) Tray(NIM_MODIFY, e.first ? (TR(L"录制已保存：", L"Recording saved: ") + e.second).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !e.first); return 0; }
 #endif
-    case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT IF_RECORDING(&& w != CMD_REC)) return 0;   // any program may send this
+    case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT IF_RECORDING(&& w != CMD_REC)) return 0;   // any program with the rights of this one may send this; with fewer, Windows keeps it from arriving
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); IF_RECORDING(AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str());) AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); IF_RECORDING(if (r == 3) Post(CMD_REC);) } return 0;
+    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); IF_RECORDING(AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str());) AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && !Launch(ExeDir() + L"DesktopTiltSettings.exe", L"", ExeDir())) Launch(SystemFolder() + L"notepad.exe", L"\"" + g_r.cfg.path + L"\""); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); IF_RECORDING(if (r == 3) Post(CMD_REC);) } return 0;
     case WM_TIMER: g_uiBeat = NowMs(); CheckSettings(); if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
@@ -160,12 +161,30 @@ static void CheckSettings() {
     std::wstring args = g_args; if (const size_t u = args.find(L"--unsealed"); u != std::wstring::npos) args.erase(u, 10); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
     if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else { g_mutex = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); SetupKeys(g_uiCfg); }
 }
+// The name is taken: another copy is there, or something that only took the name. A command goes to its
+// window. A copy run as administrator takes commands from administrators only (its message filter lets
+// none through), so a command typed without those rights asks for them first. False: nothing to give
+// way to, this one starts. That is when this one runs as administrator and the other does not, or there
+// is no other: any program can take the name or open a window, and neither may keep the installed copy
+// from starting.
+static bool Elevated(HANDLE process) { HANDLE t; TOKEN_ELEVATION e{}; DWORD n = 0; if (!OpenProcessToken(process, TOKEN_QUERY, &t)) return false; GetTokenInformation(t, TokenElevation, &e, sizeof e, &n); CloseHandle(t); return e.TokenIsElevated != 0; }
+static bool GiveWay(WPARAM cmd, const std::wstring& args) {
+    HWND h = FindWindowW(kOverlayClass, nullptr); const bool told = cmd != CMD_TOGGLE;
+    if (!told && Elevated(GetCurrentProcess())) {
+        for (int i = 0; !h && i < 25; ++i) { Sleep(20); h = FindWindowW(kOverlayClass, nullptr); }   // one that is only just starting
+        DWORD pid = 0; if (h) GetWindowThreadProcessId(h, &pid); const HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid) : nullptr; const bool peer = p && Elevated(p);
+        if (!peer && h) { PostMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (p) WaitForSingleObject(p, 8000); }   // it lets go of the keys when it is gone
+        if (p) CloseHandle(p); if (!peer) return false;
+    }
+    if (h && !PostMessageW(h, WM_APP_CMD, cmd, 0) && GetLastError() == ERROR_ACCESS_DENIED && told) { wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); ShellExecuteW(nullptr, L"runas", exe, args.c_str(), nullptr, SW_SHOWNORMAL); }   // the prompt; "runas" is the one thing only ShellExecute does
+    return true;
+}
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
     // A switch that this build does not have does nothing: it neither opens the view of a running one nor starts one.
     for (size_t i = args.find(L"--"); i != std::wstring::npos; i = args.find(L"--", i + 2)) if (!i || args[i - 1] == L' ') { const std::wstring a = args.substr(i, args.find(L' ', i) - i); bool known = a.compare(0, 7, L"--test-") == 0; for (const wchar_t* k : {L"--quit", L"--layout", IF_RECORDING(L"--record",) L"--bench", L"--align", L"--livealign", L"--desks", L"--deskshots", L"--pointer", L"--ptrshots", L"--shots", L"--force", L"--unsealed"}) known |= a == k; if (!known) return 2; }
     HANDLE mx = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED) {   // denied: the installed one, run as administrator
-        if (HWND h = FindWindowW(kOverlayClass, nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : IF_RECORDING(has(L"--record") ? CMD_REC :) CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
+        if (GiveWay(has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : IF_RECORDING(has(L"--record") ? CMD_REC :) CMD_TOGGLE, args)) return 0; } g_mutex = mx; g_args = args;
     if (has(L"--quit") IF_RECORDING(|| has(L"--record"))) return 0;   // these talk to a running one
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); SetUnhandledExceptionFilter(Crash); SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Never run throttled just because whatever started it was.
@@ -181,7 +200,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     // Never activated: taking the focus would grey out the title bar of the active window, which
     // would be visible in the picture at both ends. Keys come in as hotkeys while it is up.
     g_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"DesktopTilt", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, inst, nullptr);
-    ChangeWindowMessageFilterEx(g_hwnd, WM_APP_CMD, MSGFLT_ALLOW, nullptr); ChangeWindowMessageFilterEx(g_hwnd, g_taskbarMsg, MSGFLT_ALLOW, nullptr);   // as administrator: still hear --quit, and explorer coming back
+    ChangeWindowMessageFilterEx(g_hwnd, g_taskbarMsg, MSGFLT_ALLOW, nullptr);   // as administrator: still hear explorer coming back. WM_APP_CMD is not let through: commands then come from administrators only (GiveWay)
     BOOL off = TRUE; DwmSetWindowAttribute(g_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); SetPropW(g_hwnd, L"NonRudeHWND", (HANDLE)1);
     if (g_r.t.exclude && !has(L"--align ")) { if (!SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE)) { Log(L"cannot hide from capture (%lu): using a still picture", GetLastError()); g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); } } else { g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); }
     g_testPlain = has(L"--align ");

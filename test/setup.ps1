@@ -1,5 +1,5 @@
 ﻿# The installer, in the VM, from this PC: everything a person can do with it, with the real prompts of
-# Windows answered through the virtual keyboard. About four minutes. Needs bin\ built, and app\ or any
+# Windows answered through the virtual keyboard. About six minutes. Needs bin\ built, and app\ or any
 # folder with an older pair of programs for the update from install.ps1 (-Old).
 param([string]$Old = "$PSScriptRoot\..\app", [string]$OldScript = '9a9c136:install.ps1', [string]$Shots)
 [Console]::OutputEncoding = [Text.Encoding]::UTF8; . $PSScriptRoot\vm.ps1; $root = "$PSScriptRoot\.."; $script:bad = 0
@@ -37,8 +37,10 @@ function Wait-For($re, $s = 25) { for ($i = 0; $i -lt $s * 4; $i++) { $l = Look;
 '@
 function UI($body) { PSG -I "$ui`r`n$body" }
 function Silent($line, $exe = 'C:\r\DesktopTiltSetup.exe') { PSG "(Start-Process '$exe' '$line' -PassThru -Wait).ExitCode" }   # as an administrator, from another session: how it is deployed
-# As the tray opens it: with administrator rights and no prompt.
-function Settings-Window { $null = PSG "`$null = Register-ScheduledTask dtset -Force -Action (New-ScheduledTaskAction -Execute '$home1\DesktopTiltSettings.exe') -Principal (New-ScheduledTaskPrincipal -UserId lab -LogonType Interactive -RunLevel Highest); Start-ScheduledTask dtset; Start-Sleep 2; Unregister-ScheduledTask dtset -Confirm:`$false"; Check 'the settings window is open' ((PSG '@(gps DesktopTiltSettings -ea 0).Count') -eq '1') }
+# On the desktop of the person with administrator rights and no prompt, as the tray does it.
+function As-Admin($exe, $line = '') { $null = PSG "`$null = Register-ScheduledTask dtset -Force -Action (New-ScheduledTaskAction -Execute '$exe' $(if ($line) { "-Argument '$line'" })) -Principal (New-ScheduledTaskPrincipal -UserId lab -LogonType Interactive -RunLevel Highest); Start-ScheduledTask dtset; Start-Sleep 3; Unregister-ScheduledTask dtset -Confirm:`$false" }
+function Settings-Window { As-Admin "$home1\DesktopTiltSettings.exe"; Check 'the settings window is open' ((PSG '@(gps DesktopTiltSettings -ea 0).Count') -eq '1') }
+function Runs { (State).runs }
 $sid = PSG '([Security.Principal.NTAccount]"lab").Translate([Security.Principal.SecurityIdentifier]).Value'; $home1 = 'C:\Program Files\DesktopTilt'
 $full = 'DesktopTilt.exe,DesktopTilt.ini,DesktopTiltSettings.exe,DesktopTiltSetup.exe'
 
@@ -52,9 +54,21 @@ $null = UI "Click 'Try again'"; Answer; $t = UI "Wait-For 'has been installed|co
 $s = State; Check 'files' ($s.files -eq $full) $s.files; Check 'Start menu, English' ($s.links -eq 'DesktopTilt,DesktopTilt Settings') $s.links; Check 'task: for lab, highest, no limits' ($s.task -match "^(lab|$sid)\|[^|]*\|True\|Highest\|4\|PT0S\|False\|DesktopTilt: starts at sign-in$") $s.task
 Check 'installed-apps entry' ($s.entry -match '^DesktopTilt\|\d+\.\d+\.\d+\|"C:\\Program Files\\DesktopTilt\\DesktopTiltSetup.exe" --uninstall\|.* --uninstall --silent\|\d{4}$') $s.entry; Check 'not started unasked' ($s.runs -eq '0|') $s.runs; Check 'settings file in English' ((PSG "(gc '$home1\DesktopTilt.ini' -raw) -match 'opens this program'") -eq 'True')
 $null = UI "Click 'Start DesktopTilt'; Start-Sleep 3"; $s = State; Check 'Start starts it and closes the window' ($s.runs -eq "1|1|$home1\DesktopTilt.exe" -and (PSG '@(gps DesktopTiltSetup -ea 0).Count') -eq '0') $s.runs
-Check 'only one window' ((UI "Start-Process C:\r\DesktopTiltSetup.exe; `$null = Win; Start-Process C:\r\DesktopTiltSetup.exe; Start-Sleep 1; @(gps DesktopTiltSetup).Count; Wait-For 'Reinstall'") -match '(?s)^1\s.*already installed.*Uninstall.*Reinstall')
+
+# ---- commands: only from programs with the same rights
+$post = 'Add-Type ''using System; using System.Runtime.InteropServices; public static class P { [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }''; $h = [P]::FindWindow("DesktopTilt.overlay", [NullString]::Value); foreach ($n in 1, 3, 8, 11, 14) { [P]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; Start-Sleep 2; [P]::IsWindowVisible($h)'
+$t = PSG -I $post; Check 'a normal program cannot open the view or end it' (($t -split '\s+') -notcontains 'True' -and (Runs) -eq "1|1|$home1\DesktopTilt.exe") $t
+$null = PSG -I "Start-Process '$home1\DesktopTilt.exe'; Start-Sleep 1"; Check 'started again with normal rights: nothing happens' ((Runs) -eq "1|1|$home1\DesktopTilt.exe" -and !(Prompt-Up))
+$null = PSG -I "Start-Process '$home1\DesktopTilt.exe' '--quit'"; Answer; Start-Sleep 2; Check '--quit with normal rights asks, and then works' ((Runs) -eq '0|') (Runs)
+$null = PSG 'schtasks /run /tn DesktopTilt; Start-Sleep 3'; $a = Runs; As-Admin "$home1\DesktopTilt.exe" '--quit'; Check '--quit with the same rights works' ($a -match '^1\|1\|' -and (Runs) -eq '0|') "$a $(Runs)"
+# ---- a copy with normal rights, or a program that only holds the name, does not keep the installed one out
+foreach ($f in 'DesktopTilt.exe', 'DesktopTilt.ini') { Put "$root\bin\$f" "C:\r\$f" }
+$null = PSG -I 'Start-Process C:\r\DesktopTilt.exe -WorkingDirectory C:\r; Start-Sleep 2'; $a = Runs; $null = PSG 'schtasks /run /tn DesktopTilt; Start-Sleep 5'; Check 'the installed one takes over from a normal copy' ($a -eq '1|1|C:\r\DesktopTilt.exe' -and (Runs) -eq "1|1|$home1\DesktopTilt.exe") "$a $(Runs)"
+As-Admin "$home1\DesktopTilt.exe" '--quit'; $null = PSG -I 'Start-Process powershell "-NoProfile -WindowStyle Hidden -Command `$m = New-Object Threading.Mutex(`$true, ''Local\DesktopTilt''); Start-Sleep 12"; Start-Sleep 2'; $null = PSG 'schtasks /run /tn DesktopTilt; Start-Sleep 4'; Check 'and from a held name' ((Runs) -eq "1|1|$home1\DesktopTilt.exe") (Runs)
+As-Admin "$home1\DesktopTilt.exe" '--quit'; $null = PSG -I 'Start-Process C:\r\DesktopTilt.exe -WorkingDirectory C:\r; Start-Sleep 2'; $a = Runs; $c = Silent '--silent'; Check 'installing while a normal copy runs: the installed one runs' ($a -eq '1|1|C:\r\DesktopTilt.exe' -and $c -eq '0' -and (Runs) -eq "1|1|$home1\DesktopTilt.exe") "$a $c $(Runs)"
 
 # ---- again over itself, with the program and its settings window open
+Check 'only one window' ((UI "Start-Process C:\r\DesktopTiltSetup.exe; `$null = Win; Start-Process C:\r\DesktopTiltSetup.exe; Start-Sleep 1; @(gps DesktopTiltSetup).Count; Wait-For 'Reinstall'") -match '(?s)^1\s.*already installed.*Uninstall.*Reinstall')
 Settings-Window; $null = UI 'Click Reinstall'; Answer; $t = UI "Wait-For 'has been installed|has been updated|could not'"; Check 'reinstalled while everything is open' ($t -match 'has been .*running again.*Done') $t
 $s = State; Check 'running again, settings window closed' ($s.runs -eq "1|1|$home1\DesktopTilt.exe" -and (PSG '@(gps DesktopTiltSettings -ea 0).Count') -eq '0' -and ($s.files -replace ',DesktopTilt(\.prev)?\.log') -eq $full) "$($s.runs) $($s.files)"; $null = UI 'Click Done'
 

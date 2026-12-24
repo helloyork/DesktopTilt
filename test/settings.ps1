@@ -34,8 +34,8 @@ try {
   Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
   Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (gps DesktopTilt).Id
   if (!$rec) {   # what the released build must not do
-    $c = (Start-Process .\DesktopTilt.exe --record -PassThru -Wait).ExitCode; $h = [N]::FindWindow('DesktopTilt.overlay', [NullString]::Value); foreach ($n in 11, 14, 15, 16) { $null = [N]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; foreach ($m in 6..9) { $null = [N]::PostMessage($h, 0x8000 + $m, [IntPtr]1, [IntPtr]::Zero) }; Start-Sleep 2   # the numbers that meant recording, or mean it in the special build
-    Check '--record and its messages do nothing' ($c -eq 2 -and (gps DesktopTilt).Id -eq $id -and !([N]::Up()) -and !(gc DesktopTilt.log | sls record) -and !(Test-Path "$env:USERPROFILE\Videos\DesktopTilt\*.mp4")) "$c $((gps DesktopTilt).Id) $id"
+    $films = @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count; $c = (Start-Process .\DesktopTilt.exe --record -PassThru -Wait).ExitCode; $h = [N]::FindWindow('DesktopTilt.overlay', [NullString]::Value); foreach ($n in 11, 14, 15, 16) { $null = [N]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; foreach ($m in 6..9) { $null = [N]::PostMessage($h, 0x8000 + $m, [IntPtr]1, [IntPtr]::Zero) }; Start-Sleep 2   # the numbers that meant recording, or mean it in the special build
+    Check '--record and its messages do nothing' ($c -eq 2 -and (gps DesktopTilt).Id -eq $id -and !([N]::Up()) -and !(gc DesktopTilt.log | sls record) -and @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count -eq $films) "$c $((gps DesktopTilt).Id) $id"
   }
   # ---- keys
   Open 0; $k = Item '打开或关闭概览'; Check 'shows the key' ((Says $k) -eq 'Win + Shift + Q') (Says $k)

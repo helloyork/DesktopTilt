@@ -16,6 +16,7 @@
 #include "inifile.h"
 #include "keys.h"
 #include "lang.h"
+#include "launch.h"
 #include "version.h"
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -167,10 +168,10 @@ static std::string NumText(float v, float step) {   // as short as the step allo
 }
 static std::wstring Said(const NumItem &n, float v) {
     wchar_t b[32]; switch (n.show) {
-    case Show::Percent: { const float p = v * 100; swprintf_s(b, std::fabs(p - std::round(p)) < .02f ? L"%.0f%%" : L"%.1f%%", p); break; }
-    case Show::Bounce: if (v > .995f) return TR(L"无", L"None"); swprintf_s(b, L"%.0f%%", (1 - v) * 100); break;
-    case Show::Ms: swprintf_s(b, TR(L"%.0f 毫秒", L"%.0f ms"), v); break; case Show::Px: swprintf_s(b, TR(L"%.0f 像素", L"%.0f px"), v); break; case Show::Degree: swprintf_s(b, L"%.0f°", v); break;
-    case Show::Fps: swprintf_s(b, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Mbps: swprintf_s(b, L"%.0f Mbps", v); break; case Show::Rate: swprintf_s(b, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: swprintf_s(b, L"%.2f", v); } return b;
+    case Show::Percent: { const float p = v * 100; _snwprintf_s(b, _TRUNCATE, std::fabs(p - std::round(p)) < .02f ? L"%.0f%%" : L"%.1f%%", p); break; }
+    case Show::Bounce: if (v > .995f) return TR(L"无", L"None"); _snwprintf_s(b, _TRUNCATE, L"%.0f%%", (1 - v) * 100); break;
+    case Show::Ms: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 毫秒", L"%.0f ms"), v); break; case Show::Px: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 像素", L"%.0f px"), v); break; case Show::Degree: _snwprintf_s(b, _TRUNCATE, L"%.0f°", v); break;
+    case Show::Fps: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Mbps: _snwprintf_s(b, _TRUNCATE, L"%.0f Mbps", v); break; case Show::Rate: _snwprintf_s(b, _TRUNCATE, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: _snwprintf_s(b, _TRUNCATE, L"%.2f", v); } return b;
 }
 
 // Why a key cannot be used here; empty when it can. `fits` is it as it goes into the file.
@@ -262,7 +263,7 @@ struct Settings : Window {
             auto *d = new Dialog(TR(L"恢复默认设置？", L"Restore defaults?"), TR(L"本页的所有设置将恢复为默认值。", L"All settings on this page will return to their default values.")); d->AddButton(TR(L"取消", L"Cancel"), 0); d->AddButton(TR(L"恢复", L"Restore"), 1, ButtonStyle::Accent); d->enterTakesPrimary = false;
             d->onResult = [this, keys](int r) { if (r == 1) for (auto &k : keys) Set(k, g_ini.Default(k)); }; content->Add(d); content->InvalidateLayout(); }));
     }
-    static void Start() { ShellExecuteW(nullptr, L"open", (Dir() + L"DesktopTilt.exe").c_str(), nullptr, Dir().c_str(), SW_SHOWNORMAL); }
+    static void Start() { Launch(Dir() + L"DesktopTilt.exe", L"", Dir()); }
 #ifdef DESKTOPTILT_RECORDING
     static std::wstring Folder() { std::wstring f = W(g_ini.Get("record_folder")); if (!f.empty()) return f; PWSTR v = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v))) f = std::wstring(v) + L"\\DesktopTilt"; CoTaskMemFree(v); return f; }
     std::wstring Pick() {
@@ -287,7 +288,7 @@ struct Settings : Window {
         { auto *s = Page(Glyph(L"\uE714"), TR(L"录制", L"Recording")); KeyRow(s, "record_key"); Row *r = Line(s, TR(L"帧率", L"Frame rate")); const int now = atoi(g_ini.Get("record_fps").c_str()); std::vector<int> f{ 30, 60, 120 }; if (std::find(f.begin(), f.end(), now) == f.end()) f.push_back(now); std::sort(f.begin(), f.end()); std::vector<std::wstring> n; for (int x : f) n.push_back(std::to_wstring(x));
           auto *g = r->Set(new Segmented(n, 0, [this, f](int i) { Set("record_fps", std::to_string(f[(size_t)i])); })); Bind([g, f] { const auto i = std::find(f.begin(), f.end(), atoi(g_ini.Get("record_fps").c_str())); if (i != f.end()) g->selected = (int)(i - f.begin()); }); Number(s, "record_mbps");
           Row *d = Line(s, TR(L"保存位置", L"Save to")); Bind([d] { d->detail = Folder(); }); d->Set(new Button(TR(L"更改", L"Change"), ButtonStyle::Standard, [this, d] { const std::wstring p = Pick(); if (p.empty()) return; if (p.find_first_of(L"#;") != std::wstring::npos) { d->Say(TR(L"文件夹路径不能包含 # 或 ;", L"The folder path cannot contain # or ;")); return; } if (U(p).size() > 400) { d->Say(TR(L"文件夹路径过长", L"The folder path is too long")); return; } d->Quiet(); Set("record_folder", U(p)); }));
-          d->Add(new Button(TR(L"打开", L"Open"), ButtonStyle::Standard, [d] { if ((INT_PTR)ShellExecuteW(nullptr, L"open", Folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) d->Say(TR(L"文件夹尚未创建，首次录制时将自动创建", L"The folder does not exist yet. It is created with the first recording")); }));
+          d->Add(new Button(TR(L"打开", L"Open"), ButtonStyle::Standard, [d] { if (!OpenFolder(Folder())) d->Say(TR(L"文件夹尚未创建，首次录制时将自动创建", L"The folder does not exist yet. It is created with the first recording")); }));
           s->Add(new Label(TR(L"录制内容包含鼠标指针，不包含声音。", L"Recordings include the mouse pointer but no sound."), TextRole::Caption))->secondary = true; Reset(s, { "record_key", "record_fps", "record_mbps", "record_folder" }); }
 #endif
         { auto *s = Page(glyph::kSettings, TR(L"高级", L"Advanced")); Switch(s, "live"); Row *r = Line(s, TR(L"全屏程序运行时", L"When a full-screen app is in front"), TR(L"概览无法显示在独占全屏的程序上方", L"The overview cannot appear over apps in exclusive full screen")); auto *w = r->Set(new DropDown({ TR(L"始终允许打开", L"Always open"), TR(L"独占全屏时不打开", L"Not in exclusive full screen"), TR(L"任何全屏时不打开", L"Not in any full screen") }, 0, [this](int i) { Set("block_fullscreen", std::to_string(i)); })); Bind([w] { w->selected = std::clamp(atoi(g_ini.Get("block_fullscreen").c_str()), 0, 2); });
@@ -295,7 +296,7 @@ struct Settings : Window {
         { auto *s = Page(glyph::kInfo, TR(L"关于", L"About"));
           Row *g = Line(s, TR(L"语言", L"Language"), TR(L"Language", L"\u8BED\u8A00")); auto *w = g->Set(new DropDown({ TR(L"跟随系统", L"Use Windows language"), L"\u7B80\u4F53\u4E2D\u6587", L"English" }, 0, [this](int i) { Set("language", kLanguages[i]); })); Bind([w] { const std::string l = g_ini.Get("language"); w->selected = l == "zh" ? 1 : l == "en" ? 2 : 0; });
           Row *r = Line(s, L"DesktopTilt"); auto *b = r->Set(new Button(TR(L"启动", L"Start"), ButtonStyle::Standard, [] { Start(); })); Bind([this, r, b] { r->detail = (running ? TR(L"正在运行", L"Running") : TR(L"未运行", L"Not running")) + std::wstring(L"  ·  " L"" DT_VERSION); b->visible = !running; r->content = running ? nullptr : b; });
-          auto file = [this, s](const wchar_t *t, const wchar_t *f) { Row *r = Line(s, t, L""); r->detail = Dir() + f; r->Set(new Button(TR(L"打开", L"Open"), ButtonStyle::Standard, [this, r, f] { Save(); if (GetFileAttributesW((Dir() + f).c_str()) == INVALID_FILE_ATTRIBUTES) { r->Say(TR(L"文件不存在", L"The file does not exist")); return; } ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + Dir() + f + L"\"").c_str(), nullptr, SW_SHOWNORMAL); })); };
+          auto file = [this, s](const wchar_t *t, const wchar_t *f) { Row *r = Line(s, t, L""); r->detail = Dir() + f; r->Set(new Button(TR(L"打开", L"Open"), ButtonStyle::Standard, [this, r, f] { Save(); if (GetFileAttributesW((Dir() + f).c_str()) == INVALID_FILE_ATTRIBUTES) { r->Say(TR(L"文件不存在", L"The file does not exist")); return; } Launch(SystemFolder() + L"notepad.exe", L"\"" + Dir() + f + L"\""); })); };
           file(TR(L"配置文件", L"Settings file"), L"DesktopTilt.ini"); file(TR(L"日志文件", L"Log file"), L"DesktopTilt.log"); s->Add(new Label(TR(L"界面基于 Micula " MICULA_VERSION_STRING L" 构建", L"Interface built with Micula " MICULA_VERSION_STRING), TextRole::Caption))->secondary = true; }
         nav->Select(0);
     }
