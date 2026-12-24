@@ -13,7 +13,8 @@ public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",
 "@
 $null=[K]::SetProcessDPIAware()
 Start-Process C:\r\DesktopTilt.exe; Start-Sleep 2; [K]::Hot(); Start-Sleep 1
-# coordinates are for 2560x1440 and three desktops, starting on the first (.\vdprobe.exe make 3; .\vdprobe.exe go 1)
+# coordinates are for 2560x1440 and three desktops, starting on the first (.\vdprobe.exe make 3; .\vdprobe.exe go 1); four windows on
+# the second (charmap will do). It waits for C:\r\mouse.go. Right: tile up=True, card up=False
 [K]::Click(998,1270); "clicked tile 2, up=$([K]::Up())"; .\vdprobe.exe make 3
 [K]::Click(2230,560); "clicked a card, up=$([K]::Up())"
 'ready' | Set-Content C:\r\mouse.ready
