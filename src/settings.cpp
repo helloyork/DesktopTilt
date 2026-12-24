@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include "app.h"
+#include "environment.h"
 #include "inifile.h"
 #include "keys.h"
 #include "lang.h"
@@ -343,6 +344,7 @@ static int Check(const std::wstring &out, HINSTANCE inst) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, wchar_t *, int) {
+    TrueEnvironment();   // before anything is looked up: environment.h
     EnablePerMonitorDpi(); int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc); std::wstring check; bool asked = false; int page = 0;
     for (int i = 1; i < argc; ++i) { if (!wcscmp(argv[i], L"--check") && i + 1 < argc) check = argv[++i]; else if (!wcscmp(argv[i], L"--asked")) asked = true; else if (!wcscmp(argv[i], L"--page") && i + 1 < argc) page = _wtoi(argv[++i]); }
     if (HRSRC r = FindResourceW(inst, MAKEINTRESOURCEW(1), RT_RCDATA)) g_ini.shipped.assign((const char *)LockResource(LoadResource(inst, r)), SizeofResource(inst, r));

@@ -3,6 +3,7 @@
 static std::wstring g_hkName IF_RECORDING(, g_recName); static bool g_escOk = false; static UINT g_taskbarMsg;
 
 #include "keys.h"
+#include "environment.h"
 #include "launch.h"
 static Key g_layKey;
 static std::wstring Exe(HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return L"?"; wchar_t b[MAX_PATH] = {}; DWORD n = MAX_PATH; QueryFullProcessImageNameW(p, 0, b, &n); CloseHandle(p); std::wstring s = b; return s.substr(s.find_last_of(L'\\') + 1); }
@@ -180,6 +181,7 @@ static bool GiveWay(WPARAM cmd, const std::wstring& args) {
     return true;
 }
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
+    TrueEnvironment();   // before anything is looked up: environment.h
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
     // A switch that this build does not have does nothing: it neither opens the view of a running one nor starts one.
     for (size_t i = args.find(L"--"); i != std::wstring::npos; i = args.find(L"--", i + 2)) if (!i || args[i - 1] == L' ') { const std::wstring a = args.substr(i, args.find(L' ', i) - i); bool known = a.compare(0, 7, L"--test-") == 0; for (const wchar_t* k : {L"--quit", L"--layout", IF_RECORDING(L"--record",) L"--bench", L"--align", L"--livealign", L"--desks", L"--deskshots", L"--pointer", L"--ptrshots", L"--shots", L"--force", L"--unsealed"}) known |= a == k; if (!known) return 2; }

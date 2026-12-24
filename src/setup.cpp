@@ -15,6 +15,7 @@
 #include <micula/image_view.h>
 #include <shellapi.h>
 #include <thread>
+#include "environment.h"
 #include "install.h"
 #ifdef DESKTOPTILT_RECORDING
 #error The installer is for the build without recording.
@@ -120,13 +121,15 @@ static bool Stage(Setup &s, const std::wstring &n) {   // --preview
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    TrueEnvironment();   // before anything is looked up: environment.h
     // It runs elevated from wherever it was downloaded to: nothing is ever loaded from there, and the
     // folder that is removed is not the one this stands in.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); SetCurrentDirectoryW(inst::SystemDir().c_str()); EnablePerMonitorDpi(); CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int n = 0; wchar_t **v = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; ++i) g_args.push_back(v[i]); LocalFree(v);
     std::wstring lang = After(L"--lang"); if (lang != L"zh" && lang != L"en" && lang != L"auto") lang.clear(); { std::string t, l = "auto"; if (IniFile::Read(inst::Folder() + L"\\" + inst::kIni, t, nullptr)) IniFile::Find(IniFile::Lines(t), "language", l); if (!lang.empty()) l = lang == L"zh" ? "zh" : lang == L"en" ? "en" : "auto"; g_zh = ZhFor(l); }
     Request r; r.lang = lang; r.sid = After(L"--user"); if (!inst::IsSid(r.sid)) r.sid = inst::Person(); r.start = !Has(L"--no-start"); r.logon = Has(L"--autostart") || (!Has(L"--no-autostart") && inst::AtLogon()); const std::wstring what = After(L"--do"); r.uninstall = what == L"uninstall" || Has(L"--uninstall");
-    if (!what.empty()) { const HWND w = (HWND)(ULONG_PTR)_wcstoui64(After(L"--window").c_str(), nullptr, 10); return (int)inst::Code(!inst::Elevated() ? Outcome{ Step::Files, E_ACCESSDENIED } : Do(r, [w](Step s) { if (w) PostMessageW(w, WM_APP_STEP, (WPARAM)s, 0); })); }
+    if (!what.empty()) { HWND w = (HWND)(ULONG_PTR)_wcstoui64(After(L"--window").c_str(), nullptr, 10); wchar_t cls[64] = L""; if (w && (!GetClassNameW(w, cls, 64) || wcscmp(cls, kSetupClass))) w = nullptr;   // told to the installer's window only: this part has administrator rights, and whoever started it chose the number
+        return (int)inst::Code(!inst::Elevated() ? Outcome{ Step::Files, E_ACCESSDENIED } : Do(r, [w](Step s) { if (w) PostMessageW(w, WM_APP_STEP, (WPARAM)s, 0); })); }
     if (Has(L"--silent")) {
         Outcome o; DWORD code = 0; if (inst::Elevated()) o = Do(r, [](Step) {}); else if (RunElevated(r, nullptr, code)) o = inst::FromCode(code); else o = { Step::Other, HRESULT_FROM_WIN32(code) }; const bool no = !o.Ok() && o.failed == Step::Other && code == ERROR_CANCELLED;
         if (AttachConsole(ATTACH_PARENT_PROCESS)) { const std::wstring t = (no ? std::wstring(TR(L"未获得管理员确认，未进行任何更改。", L"Administrator approval was not given. Nothing has been changed.")) : !o.Ok() ? inst::Problem(o, r.uninstall) : r.uninstall ? std::wstring(TR(L"DesktopTilt 已卸载。", L"DesktopTilt has been uninstalled.")) : std::wstring(TR(L"DesktopTilt 已安装到 ", L"DesktopTilt has been installed to ")) + inst::Folder()) + L"\r\n"; const HANDLE c = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr); DWORD k; WriteConsoleW(c, t.c_str(), (DWORD)t.size(), &k, nullptr); CloseHandle(c); }
