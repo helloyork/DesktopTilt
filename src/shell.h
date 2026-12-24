@@ -28,8 +28,8 @@ static bool FullscreenForeground(std::wstring& why) {
 // letting go of Win takes the chosen one. With a single Tab the view just stays.
 static Key g_holdKey[2];
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
-    static bool win = false, hold = false; static DWORD held = 0; static int steps = 0; static double at = 0; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
-    if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) { if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { if (!win) hold = false; win = true; } else { if (hold && steps) Post(CMD_PICK); win = hold = false; } return CallNextHookEx(nullptr, code, w, l); }
+    static bool win = false, hold = false; static DWORD held = 0; static int steps = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
+    if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) { if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { if (!win) hold = false; win = true; } else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } win = hold = false; } return CallNextHookEx(nullptr, code, w, l); }
     if (k->vkCode != VK_TAB && k->vkCode != g_holdKey[0].vk && k->vkCode != g_holdKey[1].vk) return CallNextHookEx(nullptr, code, w, l);
     const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
     if (!down) { if (held != k->vkCode) return CallNextHookEx(nullptr, code, w, l); held = 0; return 1; } if (held == k->vkCode) return 1;
@@ -38,7 +38,9 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     const bool more = go != 0; if (!more && (k->vkCode != VK_TAB || shift)) return CallNextHookEx(nullptr, code, w, l);
     std::wstring why; if (!more && !g_visible && g_r.t.blockFs && FullscreenForeground(why)) return CallNextHookEx(nullptr, code, w, l);   // a game keeps the system's Win+Tab
     held = k->vkCode; INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT));   // an unused key, or letting go of Win would open Start
-    if (more) { ++steps; Post(CMD_NAV, go, 1); } else { hold = !g_visible; steps = 0; at = NowMs(); PostMessageW(g_hwnd, WM_HOTKEY, HK_TOGGLE, 0); } return 1;
+    if (more) { ++steps; PostMessageW(g_hwnd, WM_APP_HOLD, go > 0 ? 1 : 2, 0); }   // after the message that opens the view
+    else { hold = !g_visible || g_closing || NowMs() - picked < 700;   // on its way back counts as closed: this opens it again
+        steps = 0; at = NowMs(); PostMessageW(g_hwnd, WM_HOTKEY, HK_TOGGLE, 0); } return 1;
 }
 static DWORD WINAPI HookThread(void* ok) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0); *(int*)ok = h ? 1 : -1; if (!h) return 0; MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
@@ -69,6 +71,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_CLOSE); return 0;
+    case WM_APP_HOLD: if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
     case WM_APP_REC: { std::unique_ptr<std::wstring> f((std::wstring*)l); if (!g_quit) Tray(NIM_MODIFY, w ? (L"录制已保存：" + *f).c_str() : L"录制失败，见 DesktopTilt.log。", !w); return 0; }
     case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT && w != CMD_REC) return 0;   // any program may send this
@@ -150,6 +153,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
     if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
+    g_recent.Used(GetForegroundWindow()); SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { g_recent.Used(h); }, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     SetTimer(g_hwnd, 1, 200, nullptr); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     ShowWindow(g_hwnd, SW_HIDE); g_visible = false; g_rec.Finish(6000);   // a file that is not finished cannot be played
     g_quit = true; Post(CMD_QUIT); { std::lock_guard<std::mutex> l(g_workM); } g_workCv.notify_all(); { std::lock_guard<std::mutex> l(g_desks.m); } g_desks.cv.notify_all(); desks.detach(); Tray(NIM_DELETE); ViewKeys(false); render.detach(); worker.detach(); if (test.joinable()) test.detach(); Sleep(150); TerminateProcess(GetCurrentProcess(), 0); return 0;

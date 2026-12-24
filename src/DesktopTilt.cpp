@@ -30,7 +30,7 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_REC, WM_APP_NAV };
+enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_REC, WM_APP_NAV, WM_APP_HOLD };
 enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_REC, HK_NAV /* and the next four */ };
 enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_REC, CMD_NAV, CMD_PICK, CMD_STEP };
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
@@ -46,6 +46,14 @@ static std::atomic<int> g_hold{0};   // tests: 1 stay on the first frame, 2 stay
 struct Cmd { int id; int a, b; double t; };
 static std::mutex g_cmdM; static std::deque<Cmd> g_cmds;
 static void Post(int id, int a = 0, int b = 0) { { std::lock_guard<std::mutex> l(g_cmdM); g_cmds.push_back({id, a, b, NowMs()}); } SetEvent(g_wake); }
+// Windows in the order they were last used, the latest first. The order on screen is not the same: a
+// window that is always on top is always first there. Filled by the UI thread.
+struct Recent {
+    std::mutex m; std::deque<HWND> w; static HWND Root(HWND h) { return h ? GetAncestor(h, GA_ROOTOWNER) : nullptr; }
+    void Used(HWND h) { if (!(h = Root(h))) return; std::lock_guard<std::mutex> l(m); w.erase(std::remove(w.begin(), w.end(), h), w.end()); w.push_front(h); if (w.size() > 64) w.pop_back(); }
+    std::deque<HWND> Get() { std::lock_guard<std::mutex> l(m); return w; }
+};
+static Recent g_recent;
 #include "desks.h"
 #include "record.h"
 static Recorder g_rec;
@@ -104,7 +112,7 @@ struct Renderer {
     Spring main, layoutS, deskS; int layout = 0; bool open = false, closing = false;
     struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; float setH[kSets] = {}; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
     Tex icon[3];   // close, pin, unpin
-    HWND navWin = nullptr; bool navPin = false, navTab = false, pickPend = false; int navAt = -1, navPend = 0; int hotBtn = 0;   // chosen with the keyboard
+    HWND navWin = nullptr; bool navPin = false, navTab = false, pickPend = false; int navAt = -1, navPend = 0; HWND chosen = nullptr; double chosenAt = -1e9; int hotBtn = 0;   // chosen with the keyboard
     std::mutex setM; CardSet sets[kSets]; bool setReady[kSets] = {}; int setGen[kSets] = {}; Spring scroll[kSets];
     Tex label[kMaxDesks], wall[kMaxDesks]; Pic pic[kMaxDesks]; Spring tile[kMaxDesks], tileHover[kMaxDesks]; float tileDelay[kMaxDesks] = {};
     // curDesk: where the view is going. live: the desktop the captured picture shows, -1 while a
@@ -404,13 +412,19 @@ struct Renderer {
     void Nav(int dir, bool tab) {   // setM held
         const auto v = NavList(); const int n = (int)v.size(); if (!n) return; int i = -1; for (int k = 0; k < n; ++k) if (v[k]->hwnd == navWin && v[k]->pin == navPin) i = k;
         if (i >= 0) i = (i + dir + n) % n; else if (navWin) i = std::clamp(navAt, 0, n - 1);   // the chosen one has gone: its place
-        else { i = dir > 0 ? 0 : n - 1; if (tab && dir > 0 && n > 1) { HWND f = GetForegroundWindow(); if (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(v[0]->hwnd, GA_ROOTOWNER)) i = 1; } }   // like Alt+Tab: past the window in use
+        else {
+            i = dir > 0 ? 0 : n - 1;
+            if (tab && dir > 0) {   // like Alt+Tab: the window used before this one. One just chosen may still be on its way to the front
+                const HWND cur = Recent::Root(NowMs() - chosenAt < 600 ? chosen : GetForegroundWindow()); int at = -1; auto find = [&](auto f) { for (int k = 0; k < n && at < 0; ++k) if (f(Recent::Root(v[k]->hwnd))) at = k; };
+                for (HWND h : g_recent.Get()) if (h != cur && at < 0) find([&](HWND r) { return r == h; }); find([&](HWND r) { return r != cur; }); if (at >= 0) i = at;
+            }
+        }
         navAt = i; navWin = v[i]->hwnd; navPin = v[i]->pin; const int q = navPin ? kSetPin : curDesk; const float lim = t.colH * S * .5f, top = v[i]->y - v[i]->h * .5f, bot = v[i]->y + v[i]->h * .5f; float& s = scroll[q].target; if (top - s < -lim) s = top + lim; if (bot - s > lim) s = bot - lim; s = std::clamp(s, 0.f, MaxScroll(q)); dirty = true;
     }
     void SetClosing(bool x) { closing = x; g_closing = x; PostMessageW(g_hwnd, WM_APP_NAV, !x, 0); }   // the letters go back to the window at once
     // The window comes to the front underneath while the desktop flies back. If it is gone by now, look again.
     void Choose(const Card& k) {
-        if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); g_desks.Front(k.hwnd); SetClosing(true);
+        if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true);
     }
     void Pick() { std::shared_ptr<Card> k; { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; } if (k) Choose(*k); }
     void NavDue() {   // keys pressed before the cards were there
@@ -520,7 +534,7 @@ struct Renderer {
         if (!open) { if (c.id == CMD_TOGGLE) { if (Open(c)) { PostMessageW(g_hwnd, WM_APP_STATE, 1, 0); Aim(); } else PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); } return; }
         auto close = [&](bool x) { SetClosing(x); };
         switch (c.id) {
-        case CMD_TOGGLE: close(!closing); break;
+        case CMD_TOGGLE: if (closing || pickPend) { std::lock_guard<std::mutex> l(setM); navWin = nullptr; navAt = -1; navPend = 0; pickPend = false; selCard = nullptr; close(false); } else close(true); break;   // on its way back, or about to be: open again, as new
         case CMD_CLOSE: close(true); break;
         case CMD_ABORT: main = Spring{}; deskS = Spring{}; curDesk = live = 0; Hide(); return;
         case CMD_LAYOUT: if (!closing) layout ^= 1; break;

@@ -9,6 +9,7 @@
 // vdprobe fs         an exclusive full-screen game for 15 seconds
 // vdprobe manage     closing and pinning cards, the list while the view is up, keyboard and Win+Tab, Tab;
 //                    default settings (Deploy -Keys), 2560x1440, three desktops, DesktopTilt running
+// vdprobe quick      Win+Tab, Tab again and again, before the view has gone; same settings
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
 #include "../src/cards.h"
@@ -160,6 +161,16 @@ static int Manage(VDesk& v) {
     open(); tap('S'); Keys({VK_SPACE}); Sleep(60); { const bool free = RegisterHotKey(nullptr, 7, 0, 'W') != 0; if (free) UnregisterHotKey(nullptr, 7); check("letters are free again at once", free); } Until(false, 3000); Sleep(300);
     for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
 }
+// Win+Tab, Tab over and over, the next one while the view still flies back; and with a window that is
+// always on top. Each round must land on the window used before, as Alt+Tab does.
+static int Quick(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; };
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
+    auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); }; auto go = [&](int gap) {  down(VK_LWIN, false); Sleep(gap); for (int i = 0; i < 2; ++i) { down(VK_TAB, false); Sleep(gap); down(VK_TAB, true); Sleep(gap); } down(VK_LWIN, true); };
+    for (int gap : {15, 30, 60}) for (int pause : {80, 200, 350, 500}) for (int rounds : {2, 3}) { if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } Sleep(300); const HWND from = GetForegroundWindow(), other = from == R ? G : R; if (from != R && from != G) { printf("FAIL: starts on %ls\n", Cls(from)); ++bad; } for (int i = 0; i < rounds; ++i) { go(gap); Sleep(pause); } const bool d = Until(false, 2000); Sleep(300); HWND want = rounds == 2 ? from : other; char n[80]; sprintf_s(n, "%d rounds, keys %d ms apart, %d ms between", rounds, gap, pause); check(n, d && GetForegroundWindow() == want); }
+    if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } SetWindowPos(S, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); Sleep(400); const HWND from = GetForegroundWindow(); go(40); const bool d = Until(false, 2000); Sleep(300); check("a window that is always on top does not get in the way", d && GetForegroundWindow() == (from == R ? G : R));
+    for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
+}
 static int Other() {   // for test\\keys.ps1: the changed keys work, the usual ones go to the window
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); auto top = [&] { Sleep(400); return GetForegroundWindow(); };
     auto free = [](UINT k) { const bool f = RegisterHotKey(nullptr, 7, 0, k) != 0; if (f) UnregisterHotKey(nullptr, 7); return f; }; auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(25); };
@@ -195,6 +206,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 2 && !wcscmp(argv[1], L"go")) { const int i = _wtoi(argv[2]) - 1; return i >= 0 && i < (int)l.d.size() && v.Switch(l.d[i].id) ? 0 : 1; }
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
+    if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');

@@ -60,6 +60,7 @@
 - 切换虚拟桌面走外壳的私有接口（`src\vdesk.h`），由单独的线程调用（`src\desks.h`），explorer 卡住也不影响动画。没有系统的滑动动画，滑动是自己画的。
 - 后退期间工作线程每 0.25 秒对一次窗口列表（刚点过叉或图钉的几秒里 40 毫秒一次），只动有变化的卡片；没变化时一帧都不画。卡片高度在打开时定下，期间不变。
 - W、S、A、D、空格这些键只在后退期间用 `RegisterHotKey` 占用，一开始返回就放开，不会吃掉接着打的字。
+- 手势里的“上一个窗口”按真实使用顺序选（`g_recent`，听系统的前台切换事件），不能用叠放顺序：置顶窗口永远排第一。画面飞回途中再按 Win+Tab 算重新打开，不算返回，否则连着快按会选不到窗口。
 - 键盘钩子截下的键在 Windows 看来不算用户按过本程序，切窗口会被拒绝，所以 `BringToFront` 先发一个空的鼠标事件。
 - 刚点下去时抓到的画面可能还是旧桌面，所以先定格旧画面、新位置放合成图，切换完成 40 ms 后才换回实时画面。
 - 切完桌面后，系统稍晚才激活那边的窗口；这时已经切去下一个的话，会被拽回来。所以每次等焦点落定再切下一个（连点只保留最后一个），切完 0.4 秒内被拽走就切回去。
@@ -91,7 +92,7 @@
 
 概念验证 2026-12-23 通过。曾用名 recede、StepBack，2026-12-23 改为 DesktopTilt。
 
-- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，改键位是 `test\keys.ps1`（两个都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
+- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`（两个都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
 - 主机基准（RTX 5080，2560×1440，180 Hz，HDR 关，改名前的同一份代码）：按键到第一帧上屏中位 14.8 ms；帧间隔中位 5.56、p99 5.71 ms。原始数据在 `bin\bench.txt`、`bin\bench-frames.csv`。
 - 已知：每次打开后 33–54 ms 处固定有一帧晚到（11.2 ms），原因没查。怀疑是窗口捕获启动，或系统切换显示方式。
 - 预览里多一个鼠标、右上角弹 NVIDIA 提示，这两个现象只在主机上出现过，虚拟机里复现不了；对应的 `own_pointer`、`block_injected` 要在主机上确认效果。
