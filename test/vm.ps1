@@ -1,0 +1,16 @@
+﻿$v='D:\Program\VMware Workstation Pro\vmrun.exe';$cli='D:\Program\VMware Workstation Pro\vmcli.exe';$x='D:\tmp\desktop-recede-vm\recede.vmx'
+function G{ & $v -T ws -gu lab -gp 1111 @args 2>&1 | %{"$_"} }
+function Put($a,$b){G copyFileFromHostToGuest $x $a $b}
+function Get-G($a,$b){G copyFileFromGuestToHost $x $a $b}
+# run a powershell command line in the guest (as lab, session 0 unless -I) and print its output
+function PSG([string]$body,[switch]$I){
+ $id=[guid]::NewGuid().ToString('N').Substring(0,8);$p="$env:TEMP\rg-$id.ps1"
+ [IO.File]::WriteAllText($p,"& {`r`n$body`r`n} *>&1 | Out-String -Width 300 | Set-Content -Encoding UTF8 C:\r\$id.txt",(New-Object Text.UTF8Encoding $true))
+ $o=Put $p "C:\r\$id.ps1"; if($o){"put: $o"}
+ $f=@();if($I){$f=@('-interactive','-activeWindow')}
+ $o=G runProgramInGuest $x @f 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\r\$id.ps1"; if($o){"run: $o"}
+ $o=Get-G "C:\r\$id.txt" "$env:TEMP\rg-$id.txt"; if($o){"get: $o"}else{[IO.File]::ReadAllText("$env:TEMP\rg-$id.txt").Trim()}
+ ri $p,"$env:TEMP\rg-$id.txt" -ea 0
+}
+function Shot($n){& $cli $x MKS captureScreenshot $n 2>&1|out-null;if(Test-Path $n){"$n"}}
+function Deploy{ Put D:\Dev\tools\desktop-tilt\bin\DesktopTilt.exe C:\r\DesktopTilt.exe; Put D:\Dev\tools\desktop-tilt\bin\DesktopTilt.ini C:\r\DesktopTilt.ini }

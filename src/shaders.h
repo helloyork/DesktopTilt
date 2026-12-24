@@ -1,0 +1,91 @@
+#pragma once
+static const char kShader[] = R"(
+cbuffer C : register(b0) {
+    float4 A, B, D;         // plane: clip = A + B*qx + D*qy
+    float4 rect;            // centre xy, half size xy (plane px)
+    float4 uvx;             // uv = t * xy + zw, t in 0..1 across the rect
+    float4 col;             // rgb, opacity
+    float4 prm;             // radius, pad, mode, p3
+    float4 scr;             // white (scRGB of SDR white), W, H, p4
+};
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+struct V { float4 pos : SV_Position; float2 l : L; float2 uv : UV; };
+
+V vs(uint id : SV_VertexID) {
+    float2 s = float2(id & 1, id >> 1) * 2 - 1;
+    V o; float2 l = s * (rect.zw + prm.y), q = rect.xy + l;
+    o.pos = A + B * q.x + D * q.y;
+    o.l = l; o.uv = (l / rect.zw * .5 + .5) * uvx.xy + uvx.zw;
+    return o;
+}
+V vsFull(uint id : SV_VertexID) {
+    float2 t = float2((id << 1) & 2, id & 2);
+    V o; o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.l = o.pos.xy; o.uv = t; return o;
+}
+float sdf(float2 l, float2 h, float r) { float2 d = abs(l) - h + r; return length(max(d, 0)) + min(max(d.x, d.y), 0) - r; }
+
+// Minified content: 4 rotated-grid taps one mip sharper than plain trilinear. The spread goes to
+// zero as the picture approaches 1:1, so nothing changes in sharpness when it lands.
+float4 fetch(float2 uv) {
+    float2 sz; tex.GetDimensions(sz.x, sz.y);
+    float2 dx = ddx(uv), dy = ddy(uv);
+    float f = max(length(dx * sz), length(dy * sz)), k = saturate((f - 1) * 3);
+    dx *= k; dy *= k;
+    return .25 * (tex.SampleBias(smp, uv + dx * .125 + dy * .375, -k) + tex.SampleBias(smp, uv - dx * .125 - dy * .375, -k)
+                + tex.SampleBias(smp, uv + dx * .375 - dy * .125, -k) + tex.SampleBias(smp, uv - dx * .375 + dy * .125, -k));
+}
+float hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(.06711056, .00583715)))); }
+
+float4 ps(V i) : SV_Target {
+    int mode = (int)prm.z;
+    float d = sdf(i.l, rect.zw, prm.x), w = max(fwidth(d), 1e-4), cov = saturate(.5 - d / w), a = col.a;
+    if (mode == 0) {            // captured picture, already in output units; p3 = highlight 0..1
+        if (any(i.uv < 0) || any(i.uv > 1)) { float2 o = max(-i.uv, i.uv - 1); if (max(o.x, o.y) > max(fwidth(i.uv.x), fwidth(i.uv.y))) discard; }
+        float3 c = max(fetch(saturate(i.uv)).rgb, -1e3) * col.rgb;
+        c += prm.w * scr.x * .06;
+        return float4(c, 1) * (cov * a);
+    }
+    if (mode == 1) {            // opaque UI texture (0..1), scaled to SDR white
+        float3 c = fetch(saturate(i.uv)).rgb * scr.x * col.rgb + prm.w * scr.x * .035;
+        return float4(c, 1) * (cov * a);
+    }
+    if (mode == 2) {            // soft shadow, p3 = blur
+        float s = saturate(.5 - d / (2 * prm.w)); s = s * s * (3 - 2 * s);
+        return float4(0, 0, 0, s * a);
+    }
+    if (mode == 3) {            // ring just outside the rect, p3 = width
+        float e = saturate(.5 - (d - prm.w) / w) * saturate(.5 + d / w);
+        return float4(col.rgb * scr.x, 1) * (e * a);
+    }
+    if (mode == 4) {            // text mask
+        float m = tex.SampleBias(smp, i.uv, -.5).a;
+        return float4(col.rgb * scr.x, 1) * (m * a);
+    }
+    return float4(col.rgb * scr.x, 1) * (cov * a);
+}
+// The identity frame: one texel per pixel, no filtering at all.
+float4 psExact(V i) : SV_Target {
+    float3 c = tex.Load(int3(i.pos.xy, 0)).rgb;
+    if (prm.x > 0) c = c <= .04045 ? c / 12.92 : pow((c + .055) / 1.055, 2.4);   // tests only (force_format = 16)
+    return float4(c, 1);
+}
+
+float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
+    float3 c = 0; float n = 0;
+    [loop] for (int k = -6; k <= 6; ++k) { float g = exp(-k * k / 14.0); c += g * min(tex.SampleLevel(smp, saturate(i.uv + uvx.xy * k), prm.x).rgb, scr.x); n += g; }
+    return float4(c / n, 1);
+}
+float4 psBack(V i) : SV_Target {   // cubic B-spline upsample of the blurred desktop, dimmed
+    float2 sz; tex.GetDimensions(sz.x, sz.y);
+    float2 p = i.uv * sz - .5, f = frac(p); p = floor(p);
+    float2 w0 = (1 - f) * (1 - f) * (1 - f) / 6, w1 = (4 - 6 * f * f + 3 * f * f * f) / 6, w3 = f * f * f / 6, w2 = 1 - w0 - w1 - w3;
+    float2 g0 = w0 + w1, g1 = w2 + w3, h0 = (p - .5 + w1 / g0) / sz, h1 = (p + 1.5 + w3 / g1) / sz;
+    float3 c = (tex.SampleLevel(smp, float2(h0.x, h0.y), 0).rgb * g0.x + tex.SampleLevel(smp, float2(h1.x, h0.y), 0).rgb * g1.x) * g0.y
+             + (tex.SampleLevel(smp, float2(h0.x, h1.y), 0).rgb * g0.x + tex.SampleLevel(smp, float2(h1.x, h1.y), 0).rgb * g1.x) * g1.y;
+    float l = dot(c, float3(.2126, .7152, .0722)); c = lerp(l.xxx, c, 1.15);
+    float2 v = i.uv - .5; c = max(c, 0) * col.a * (1 - .55 * dot(v, v) * 2);
+    c += .004 * scr.x + (hash(i.pos.xy) - .5) * (.0012 * scr.x);
+    return float4(max(c, 0), 1);
+}
+)";

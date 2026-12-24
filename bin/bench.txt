@@ -1,0 +1,23 @@
+  cycle 1: inject->present 4.4  hotkey->dup 0.8 ->captured 1.0 ->present 2.3 ->shown 4.7 ms, 286 frames
+  cycle 2: inject->present 4.2  hotkey->dup 0.7 ->captured 1.9 ->present 2.1 ->shown 4.1 ms, 289 frames
+  cycle 3: inject->present 4.4  hotkey->dup 0.8 ->captured 2.5 ->present 2.7 ->shown 4.8 ms, 288 frames
+  cycle 4: inject->present 4.7  hotkey->dup 0.9 ->captured 2.2 ->present 2.5 ->shown 4.7 ms, 288 frames
+  cycle 5: inject->present 3.5  hotkey->dup 0.7 ->captured 1.9 ->present 2.1 ->shown 4.3 ms, 288 frames
+  cycle 6: inject->present 3.8  hotkey->dup 0.8 ->captured 2.0 ->present 2.2 ->shown 4.8 ms, 287 frames
+  cycle 7 (interrupted / switching): inject->present 4.8  hotkey->dup 0.9 ->captured 2.5 ->present 2.7 ->shown 5.7 ms, 315 frames
+  cycle 8 (interrupted / switching): inject->present 5.0  hotkey->dup 0.9 ->captured 2.6 ->present 2.8 ->shown 6.3 ms, 326 frames
+  cycle 9 (interrupted / switching): inject->present 5.2  hotkey->dup 1.0 ->captured 2.6 ->present 2.8 ->shown 6.0 ms, 345 frames
+  cycle 10 (interrupted / switching): inject->present 4.5  hotkey->dup 0.7 ->captured 2.3 ->present 2.5 ->shown 5.3 ms, 360 frames
+  cycle 11 (interrupted / switching): inject->present 6.2  hotkey->dup 0.9 ->captured 2.9 ->present 3.1 ->shown 6.3 ms, 1045 frames
+output 2560x1440 179.95 Hz, desktop format 87, hdr 0, sdr white 1.00
+key injected -> first Present returned: median 4.5 max 6.2 ms (n=11)
+key injected -> first frame scanned out (DXGI statistics): median 14.8 max 19.0 ms (n=11)
+animated frames 4094: interval median 5.558 p99 5.705 max 11.268 ms (refresh 5.557), later than 1.5 refreshes 11
+DXGI: 4039 consecutive presents with statistics, missed refreshes 0
+render thread work per frame: median 0.19 p99 0.54 ms; GPU per frame: median 0.352 p99 1.092 ms
+hidden: CPU 0.00% of one core (0.000% of the machine), GPU 3D: this process 0.00%, dwm 0.21%, everything 0.35%
+stepped back, layout A: CPU 3.73% of one core (0.155% of the machine), GPU 3D: this process 0.51%, dwm 0.23%, everything 0.88%
+  frames drawn while settled: 141 in ~5.2 s
+stepped back, layout B: CPU 3.10% of one core (0.129% of the machine), GPU 3D: this process 0.34%, dwm 0.23%, everything 0.71%
+  frames drawn while settled: 77 in ~5.2 s
+Esc closes: yes

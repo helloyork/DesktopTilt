@@ -1,0 +1,195 @@
+// Everything in the right-hand column and the bottom row that is not the desktop itself:
+// textures drawn on the CPU (so creating them never touches the immediate context the
+// animation is using) and live window pictures through Windows.Graphics.Capture.
+#pragma once
+#include "util.h"
+#include <d2d1_1.h>
+#include <d3d11_4.h>
+#include <dwmapi.h>
+#include <dwrite.h>
+#include <dxgi1_6.h>
+#include <memory>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Metadata.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.Graphics.DirectX.h>
+#include <winrt/Windows.Graphics.h>
+using Microsoft::WRL::ComPtr;
+namespace wgc = winrt::Windows::Graphics::Capture;
+namespace wgd = winrt::Windows::Graphics::DirectX;
+
+struct Tex { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0; };
+
+// ---- live picture of one window
+struct WinCap {
+    HWND hwnd = nullptr; wgc::GraphicsCaptureItem item{nullptr}; wgc::Direct3D11CaptureFramePool pool{nullptr};
+    wgc::GraphicsCaptureSession session{nullptr}; wgd::Direct3D11::IDirect3DDevice dev{nullptr};
+    winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{};
+    ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; int tw = 0, th = 0; int frames = 0;
+
+    bool Start(ID3D11Device* d, HWND h, bool hdr, int minIntervalMs) {
+        try {
+            hwnd = h; ComPtr<IDXGIDevice> dx; d->QueryInterface(IID_PPV_ARGS(&dx));
+            winrt::com_ptr<::IInspectable> insp;
+            winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dx.Get(), insp.put()));
+            dev = insp.as<wgd::Direct3D11::IDirect3DDevice>();
+            auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+            winrt::check_hresult(interop->CreateForWindow(h, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item)));
+            size = item.Size(); if (size.Width < 1 || size.Height < 1) return false;
+            fmt = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+            pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(dev, (wgd::DirectXPixelFormat)fmt, 2, size);
+            session = pool.CreateCaptureSession(item);
+            session.IsCursorCaptureEnabled(false);
+            // The yellow frame would be drawn on the real window and so show up in the desktop picture.
+            // If it cannot be turned off, do without the live picture.
+            session.IsBorderRequired(false);
+            using winrt::Windows::Foundation::Metadata::ApiInformation;
+            if (ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval"))
+                session.MinUpdateInterval(std::chrono::milliseconds(minIntervalMs));
+            session.StartCapture(); return true;
+        } catch (winrt::hresult_error const& e) { Log(L"window capture failed 0x%08X %ls", (unsigned)e.code(), e.message().c_str()); Stop(); return false; }
+    }
+    // Render thread. True when there is a new picture.
+    bool Update(ID3D11Device* d, ID3D11DeviceContext* c) {
+        if (!pool) return false;
+        try {
+            wgc::Direct3D11CaptureFrame f{nullptr}, n{nullptr};
+            while ((n = pool.TryGetNextFrame())) { if (f) f.Close(); f = n; }
+            if (!f) return false;
+            auto cs = f.ContentSize();
+            auto acc = f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+            ComPtr<ID3D11Texture2D> src; winrt::check_hresult(acc->GetInterface(IID_PPV_ARGS(&src)));
+            D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd);
+            const int w = std::min<int>(cs.Width, sd.Width), h = std::min<int>(cs.Height, sd.Height);
+            if (w > 0 && h > 0) {
+                if (!tex || tw != w || th != h) {
+                    tex.Reset(); srv.Reset();
+                    const bool f16 = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                    CD3D11_TEXTURE2D_DESC td(f16 ? fmt : DXGI_FORMAT_B8G8R8A8_TYPELESS, w, h, 1, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+                    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+                    winrt::check_hresult(d->CreateTexture2D(&td, nullptr, &tex));
+                    CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, (UINT)-1);
+                    winrt::check_hresult(d->CreateShaderResourceView(tex.Get(), &vd, &srv)); tw = w; th = h;
+                }
+                D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1};
+                c->CopySubresourceRegion(tex.Get(), 0, 0, 0, 0, src.Get(), 0, &b); c->GenerateMips(srv.Get()); frames++;
+            }
+            f.Close();
+            if (cs.Width != size.Width || cs.Height != size.Height) if (cs.Width > 0 && cs.Height > 0) { size = cs; pool.Recreate(dev, (wgd::DirectXPixelFormat)fmt, 2, size); }
+            return w > 0 && h > 0;
+        } catch (winrt::hresult_error const& e) { Log(L"window frame failed 0x%08X", (unsigned)e.code()); pool = nullptr; return false; }
+    }
+    void Stop() {
+        try { if (session) session.Close(); } catch (...) {}
+        try { if (pool) pool.Close(); } catch (...) {}
+        session = nullptr; pool = nullptr; item = nullptr; dev = nullptr;
+    }
+    ~WinCap() { Stop(); }
+};
+
+struct Card {
+    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
+    RECT rect{}; bool minimized = false, maximized = false;
+    float y = 0, w = 0, h = 0;               // plane px, y = centre
+    float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
+    Spring in, hover; float delay = 0; bool want = false; Spring fade; bool clickable = true;
+};
+using CardSet = std::vector<std::shared_ptr<Card>>;
+
+// ---- CPU drawing
+struct Painter {
+    ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICImagingFactory> wic; ID3D11Device* dev = nullptr;
+    bool Init(ID3D11Device* d) {
+        dev = d;
+        return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, IID_PPV_ARGS(&d2d))) &&
+               SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.GetAddressOf())) &&
+               SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
+    }
+    struct Canvas {
+        Painter* p; ComPtr<IWICBitmap> bmp; ComPtr<ID2D1RenderTarget> rt; ComPtr<ID2D1SolidColorBrush> br; float w, h;
+        void Col(uint32_t rgb, float a = 1) { br->SetColor(D2D1::ColorF(rgb, a)); }
+        void Box(float x, float y, float bw, float bh, float r, uint32_t rgb, float a = 1) { Col(rgb, a); rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), r, r), br.Get()); }
+        void Grad(float x, float y, float bw, float bh, float r, uint32_t c0, uint32_t c1) {
+            D2D1_GRADIENT_STOP s[2] = {{0, D2D1::ColorF(c0)}, {1, D2D1::ColorF(c1)}}; ComPtr<ID2D1GradientStopCollection> sc; rt->CreateGradientStopCollection(s, 2, &sc);
+            ComPtr<ID2D1LinearGradientBrush> g; rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({x, y}, {x + bw, y + bh}), sc.Get(), &g);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), r, r), g.Get());
+        }
+        void Disc(float x, float y, float r, uint32_t rgb, float a = 1) { Col(rgb, a); rt->FillEllipse(D2D1::Ellipse({x, y}, r, r), br.Get()); }
+        // align: 0 left, 1 centre, 2 right; vertically centred in the box, one line, ellipsis
+        void Text(const std::wstring& s, float x, float y, float bw, float bh, float size, uint32_t rgb, float a = 1, int align = 0, int weight = 400) {
+            ComPtr<IDWriteTextFormat> f; p->dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f);
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            f->SetTextAlignment(align == 0 ? DWRITE_TEXT_ALIGNMENT_LEADING : align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
+            DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());
+            Col(rgb, a); rt->DrawText(s.c_str(), (UINT)s.size(), f.Get(), D2D1::RectF(x, y, x + bw, y + bh), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        void Icon(HICON ic, float x, float y, float s) {
+            if (!ic) return; ComPtr<IWICBitmap> b; if (FAILED(p->wic->CreateBitmapFromHICON(ic, &b))) return;
+            ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
+            if (FAILED(c->Initialize(b.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
+            ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+    };
+    bool Begin(Canvas& c, float w, float h, float ss) {   // drawn in plane px, rasterised at ss times that
+        c.p = this; c.w = w; c.h = h; const UINT pw = (UINT)std::ceil(w * ss), ph = (UINT)std::ceil(h * ss);
+        if (FAILED(wic->CreateBitmap(pw, ph, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &c.bmp))) return false;
+        auto rp = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96 * ss, 96 * ss);
+        if (FAILED(d2d->CreateWicBitmapRenderTarget(c.bmp.Get(), rp, &c.rt))) return false;
+        c.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); c.rt->CreateSolidColorBrush(D2D1::ColorF(0xffffff), &c.br);
+        c.rt->BeginDraw(); c.rt->Clear(D2D1::ColorF(0, 0, 0, 0)); return true;
+    }
+    Tex End(Canvas& c) {
+        Tex t; if (FAILED(c.rt->EndDraw())) return t; UINT w, h; c.bmp->GetSize(&w, &h);
+        ComPtr<IWICBitmapLock> l; WICRect r{0, 0, (INT)w, (INT)h}; if (FAILED(c.bmp->Lock(&r, WICBitmapLockRead, &l))) return t;
+        UINT st, n; BYTE* src; l->GetStride(&st); l->GetDataPointer(&n, &src);
+        std::vector<std::vector<uint8_t>> m; std::vector<D3D11_SUBRESOURCE_DATA> sd; UINT mw = w, mh = h;
+        m.emplace_back(size_t(w) * h * 4); for (UINT y = 0; y < h; ++y) memcpy(&m[0][size_t(y) * w * 4], src + size_t(y) * st, w * 4);
+        while (mw > 1 || mh > 1) {
+            const UINT nw = std::max(1u, mw / 2), nh = std::max(1u, mh / 2); std::vector<uint8_t> o(size_t(nw) * nh * 4); const auto& q = m.back();
+            for (UINT y = 0; y < nh; ++y) for (UINT x = 0; x < nw; ++x) {
+                const UINT x0 = std::min(x * 2, mw - 1), x1 = std::min(x * 2 + 1, mw - 1), y0 = std::min(y * 2, mh - 1), y1 = std::min(y * 2 + 1, mh - 1);
+                for (int k = 0; k < 4; ++k) o[(size_t(y) * nw + x) * 4 + k] = uint8_t((q[(size_t(y0) * mw + x0) * 4 + k] + q[(size_t(y0) * mw + x1) * 4 + k] + q[(size_t(y1) * mw + x0) * 4 + k] + q[(size_t(y1) * mw + x1) * 4 + k] + 2) / 4);
+            }
+            m.push_back(std::move(o)); mw = nw; mh = nh;
+        }
+        mw = w; for (auto& v : m) { sd.push_back({v.data(), mw * 4, 0}); mw = std::max(1u, mw / 2); }
+        CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, w, h, 1, (UINT)m.size(), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE);
+        ComPtr<ID3D11Texture2D> tx; if (FAILED(dev->CreateTexture2D(&td, sd.data(), &tx))) return t;
+        dev->CreateShaderResourceView(tx.Get(), nullptr, &t.srv); t.w = w; t.h = h; return t;
+    }
+};
+
+// ---- window list, in Alt+Tab terms
+struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; };   // desk: -1 = on all of them
+// deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
+template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
+    std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(h)) continue; DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == me) continue;
+        const LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW))) continue;
+        if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) continue;
+        DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof cl); if (cl && cl != DWM_CLOAKED_SHELL) continue; const int desk = deskOf(h); if (cl && (desk < 0 || desk == current)) continue;
+        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW")) continue;
+        GetWindowTextW(h, t, 256); if (!t[0]) continue;
+        RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
+        const bool mn = IsIconic(h) != 0; if (!mn && (r.right - r.left < 40 || r.bottom - r.top < 40)) continue;
+        v.push_back({h, t, mn, IsZoomed(h) != 0, r, desk});
+    }
+    return v;
+}
+inline HICON WindowIcon(HWND h, bool& owned) {
+    owned = false; DWORD_PTR r = 0;
+    for (WPARAM k : {ICON_BIG, ICON_SMALL2, ICON_SMALL}) if (SendMessageTimeoutW(h, WM_GETICON, k, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 25, &r) && r) return (HICON)r;
+    if ((r = GetClassLongPtrW(h, GCLP_HICON))) return (HICON)r; if ((r = GetClassLongPtrW(h, GCLP_HICONSM))) return (HICON)r;
+    DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return nullptr;
+    wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; SHFILEINFOW si{};
+    if (QueryFullProcessImageNameW(p, 0, path, &n)) SHGetFileInfoW(path, 0, &si, sizeof si, SHGFI_ICON | SHGFI_LARGEICON);
+    CloseHandle(p); owned = si.hIcon != nullptr; return si.hIcon;
+}
