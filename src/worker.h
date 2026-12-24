@@ -23,13 +23,13 @@ struct CardPainter {
     }
     std::shared_ptr<Card> Window(const WinInfo& w, float h) {
         bool own; HICON ic = WindowIcon(w.h, own);
-        auto c = Make(h, [&](C& k) { Header(k, w.title, ic); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(L"已最小化", 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
+        auto c = Make(h, [&](C& k) { Header(k, w.title, ic); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
         if (own) DestroyIcon(ic); Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
     }
     static void Take(Card& c, const WinInfo& w) { c.hwnd = w.h; c.title = w.title; c.rect = w.r; c.minimized = w.minimized; c.maximized = w.maximized; c.desk = w.desk; }
     std::shared_ptr<Card> Small(const WinInfo& w) {   // for the pinned column
         bool own; HICON ic = WindowIcon(w.h, own); const float ph = std::round((W - 14) * 9 / 16), h = 34 + ph + 7;
-        auto c = Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Text(w.title, 33, 0, W - 42, 34, 12.5f, 0xf2f3f5, .95f); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(L"已最小化", 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
+        auto c = Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Text(w.title, 33, 0, W - 42, 34, 12.5f, 0xf2f3f5, .95f); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
         if (own) DestroyIcon(ic); Take(*c, w); c->pin = true; c->tx = 0; c->ty = (34 + ph / 2 - h / 2) * S; c->tw = (W - 14) * S; c->th = ph * S; return c;
     }
     Tex Glyph(wchar_t g) { ComPtr<IDWriteFontCollection> fc; UINT32 at; BOOL has = FALSE; p.dw->GetSystemFontCollection(&fc); if (fc) fc->FindFamilyName(L"Segoe Fluent Icons", &at, &has); C k; if (!p.Begin(k, 32, 32, ss())) return {}; k.Text(std::wstring(1, g), 0, 0, 32, 32, 15, 0xffffff, 1, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets"); return p.End(k); }
