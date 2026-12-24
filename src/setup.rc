@@ -1,0 +1,7 @@
+#define DT_FILE "DesktopTiltSetup.exe"
+#define DT_DESC "DesktopTilt Setup"
+#include "version.rc"
+1 RCDATA "..\\bin\\DesktopTilt.ini"
+2 RCDATA "..\\bin\\DesktopTilt.en.ini"
+3 RCDATA "..\\bin\\DesktopTilt.exe"
+4 RCDATA "..\\bin\\DesktopTiltSettings.exe"
