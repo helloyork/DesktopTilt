@@ -75,4 +75,18 @@ struct VDesk {
     bool Switch(const GUID& id) {
         return Call([&]() -> HRESULT { Microsoft::WRL::ComPtr<IShellDesktop> d; HRESULT hr = m->FindDesktop(&id, &d); if (FAILED(hr)) return hr; return d ? m->SwitchDesktop(d.Get()) : E_POINTER; });
     }
+    bool Create() { return Call([&]() -> HRESULT { Microsoft::WRL::ComPtr<IShellDesktop> d; return m->CreateDesktop(&d); }); }   // at the end of the row; the user stays where they are
+    // Its windows go to the desktop on its left, or to the second one when it is the first, as in Task
+    // View; the shell goes there too when it is the one on screen. The last desktop stays, and one that
+    // is no longer there is not an error.
+    bool Remove(const GUID& id) {
+        return Call([&]() -> HRESULT {
+            Microsoft::WRL::ComPtr<IObjectArray> a; HRESULT hr = m->GetDesktops(&a); if (FAILED(hr)) return hr; if (!a) return E_POINTER; UINT n = 0; if (FAILED(hr = a->GetCount(&n))) return hr; if (n < 2) return S_FALSE;
+            for (UINT i = 0; i < n; ++i) {
+                Microsoft::WRL::ComPtr<IShellDesktop> d, to; GUID g{}; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (FAILED(hr = d->GetId(&g))) return hr; if (g != id) continue;
+                if (FAILED(hr = a->GetAt(i ? i - 1 : 1, IID_PPV_ARGS(&to)))) return hr; return m->RemoveDesktop(d.Get(), to.Get());
+            }
+            return S_FALSE;
+        });
+    }
 };

@@ -12,7 +12,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chi
 
 - **Live**: the desktop goes on moving while it stands back, and so do the window cards. It starts and ends exactly on what is on your screen.
 - **Windows**: a click on a card switches to that window, minimized ones included. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
-- **Virtual desktops**: a click on one below switches to it while the overview stays open.
+- **Virtual desktops**: a click on one below switches to it while the overview stays open. The plus adds a desktop; the cross on one removes it, and its windows move to the desktop beside it.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
 - **Keyboard**: W and S choose a window, A and D change desktops, Tab or Space switches, Esc goes back. Every key can be changed.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
@@ -47,7 +47,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 - The overview is shown on the main display only.
 - A game in exclusive full screen keeps Windows' own Win+Tab, because nothing can be shown over it.
 - Screenshots and screen recordings by other programs don't show the overview. It hides itself from them, or it would see itself in the live picture.
-- Windows has no public way to switch virtual desktops, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.
+- Windows has no public way to switch virtual desktops, or to add and remove them, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.
 - DesktopTilt doesn't use the network.
 
 ## Build

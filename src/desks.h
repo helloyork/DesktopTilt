@@ -16,8 +16,12 @@ struct Desks {
     int seq = 0; GUID to{}; Result res;  // the latest switch request and how the last one went
     int actSeq = 0; HWND act = nullptr;  // the latest window to bring to the front, after any switch
     std::atomic<bool> one{false};        // show the current desktop only (no live picture to follow a switch with)
+    std::deque<std::pair<bool, GUID>> edits;   // desktops to add (true) and to remove, in the order asked for
+    bool real = false;                   // the list is the shell's own: desktops can be added and removed
 
     void Ask() { { std::lock_guard<std::mutex> l(m); ++asked; } cv.notify_one(); }
+    void Create() { { std::lock_guard<std::mutex> l(m); edits.push_back({true, GUID{}}); } cv.notify_one(); }
+    void Remove(const GUID& id) { { std::lock_guard<std::mutex> l(m); edits.push_back({false, id}); } cv.notify_one(); }
     int Switch(const GUID& id) { int s; { std::lock_guard<std::mutex> l(m); to = id; s = ++seq; } cv.notify_one(); return s; }
     void Front(HWND h) { { std::lock_guard<std::mutex> l(m); act = h; ++actSeq; } cv.notify_one(); }
     Result Last() { std::lock_guard<std::mutex> l(m); return res; }
@@ -48,7 +52,7 @@ static void DeskMain() {
     for (;;) {
         GUID to{}; int s, a; HWND act;
         {
-            std::unique_lock<std::mutex> l(g.m); auto due = [&] { return g_quit || g.asked != seen || g.seq != did || g.actSeq != acted; };
+            std::unique_lock<std::mutex> l(g.m); auto due = [&] { return g_quit || g.asked != seen || g.seq != did || g.actSeq != acted || !g.edits.empty(); };
             if (g_visible) g.cv.wait_for(l, std::chrono::milliseconds(NowMs() - lastAt < 400 ? 40 : 250), due); else g.cv.wait(l, due);
             if (g_quit) return; if (g.asked != seen) { seen = g.asked; need = true; } s = g.seq; to = g.to; a = g.actSeq; act = g.act;
         }
@@ -58,14 +62,18 @@ static void DeskMain() {
             did = s; SetEvent(g_wake); if (ok) { lastTo = to; lastAt = NowMs(); pulled = 0; LetFocusSettle(); } continue;
         }
         if (a != acted) { acted = a; BringToFront(act); continue; }
+        {   // one a round, and the list right after it: the row follows at once
+            std::pair<bool, GUID> e; bool has = false; { std::lock_guard<std::mutex> l(g.m); if (!g.edits.empty()) { e = g.edits.front(); g.edits.pop_front(); has = true; } }
+            if (has) { const double t0 = NowMs(); const bool ok = !g_testNoDesks && (e.first ? v.Create() : v.Remove(e.second)); Log(L"desktop %ls: %ls 0x%08X after %.0f ms", e.first ? L"added" : L"removed", ok ? L"done" : L"FAILED", (unsigned)v.last, NowMs() - t0); }
+        }
         if (!need && !g_visible) continue;
         // On open, and four times a second while the view is up: the user can still switch, add or
         // remove desktops with the system's own shortcuts.
-        DeskList n; if (g.one || g_testNoDesks || !v.List(n)) { if (!need) continue; n = DeskList{}; n.d.emplace_back(); n.current = 0; }
+        DeskList n; bool real = true; if (g.one || g_testNoDesks || !v.List(n)) { if (!need) continue; n = DeskList{}; n.d.emplace_back(); n.current = 0; real = false; }
         if (n.current >= 0 && NowMs() - lastAt < 400 && pulled < 2 && n.d[n.current].id != lastTo && std::any_of(n.d.begin(), n.d.end(), [&](const DeskInfo& k) { return k.id == lastTo; })) { ++pulled; Log(L"pulled off the chosen desktop, going back"); v.Switch(lastTo); LetFocusSettle(); continue; }
         if (n.d.size() > kMaxDesks) { const int from = std::clamp(n.current - kMaxDesks / 2, 0, (int)n.d.size() - kMaxDesks); n.d = std::vector<DeskInfo>(n.d.begin() + from, n.d.begin() + from + kMaxDesks); n.current -= from; }
         bool fresh = false;
-        { std::lock_guard<std::mutex> l(g.m); if (g.seq != did) continue; if (need || !same(n, g.list)) { g.list = n; ++g.listGen; fresh = true; need = false; } }
+        { std::lock_guard<std::mutex> l(g.m); if (g.seq != did) continue; if (need || !same(n, g.list)) { g.list = n; g.real = real; ++g.listGen; fresh = true; need = false; } }
         if (fresh) { cur = n.current; Post(CMD_DESKS); WakeWorker(); } else if (n.current != cur) { cur = n.current; { std::lock_guard<std::mutex> l(g.m); g.list.current = cur; } Post(CMD_DESKSYNC, cur); }
     }
 }

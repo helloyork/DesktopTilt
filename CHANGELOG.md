@@ -2,6 +2,20 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- Virtual desktops can be added and removed in the overview: the plus after the last one adds a desktop, and the cross on a desktop removes it. Its windows move to the desktop on its left, or to the next one if it was the first. The last desktop has no cross.
+
+### Changed
+
+- With eight virtual desktops or more, their pictures are a little smaller, to make room for the plus.
+
+### Fixed
+
+- The card of a minimized window said so in Chinese when the interface was in English.
+
 ## 0.1.0 - 2026-12-24
 
 The first release; everything below is new.

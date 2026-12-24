@@ -73,7 +73,7 @@ static void WorkerMain() {
     Painter p; if (!p.Init(g_r.dev.Get())) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
     Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); wp.Get(L""); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
     auto layoutB = [&] { if (!kWidgets) return; CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }; layoutB();
-    CardPainter sp{p, S, g_r.t.pinW}; { const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A); std::lock_guard<std::mutex> k(g_r.setM); g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; }
+    CardPainter sp{p, S, g_r.t.pinW}; { const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A), d = cp.Glyph(0xE710); std::lock_guard<std::mutex> k(g_r.setM); g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; g_r.icon[3] = d; }
     g_workReady = true; int seen = 0;
     // One pass over all windows. The first after opening makes the cards; the later ones, four times a
     // second, only touch what has changed, so a view at rest draws nothing.
@@ -86,15 +86,15 @@ static void WorkerMain() {
         if (!g_visible && !g_r.open) continue;
         sp.W = g_r.t.pinW; if (cp.W != g_r.t.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = g_r.t.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); }   // settings changed since the last opening
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
-        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening and the same desktops
+        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
         const auto ws = ListWindows(dl.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; });
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
         auto sync = [&](int q, const std::vector<const WinInfo*>& mine) {
-            CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; if (!fresh) old = g_r.sets[q]; h = g_r.setH[q]; }
-            if (fresh && q != kSetPin) { const float m = std::max(1.f, (float)std::count_if(mine.begin(), mine.end(), [&](const WinInfo* w) { return !isPin(w->h); })); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
+            CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; h = g_r.setH[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
+            if (fresh && q != kSetPin && (old.empty() || h <= 0)) { const float m = std::max(1.f, (float)std::count_if(mine.begin(), mine.end(), [&](const WinInfo* w) { return !isPin(w->h); })); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
             Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? TR(L"桌面 ", L"Desktop ") + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
             std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || now[i]->title != w.title || now[i]->minimized != w.minimized) now[i] = q == kSetPin ? sp.Small(w) : cp.Window(w, h); }
 

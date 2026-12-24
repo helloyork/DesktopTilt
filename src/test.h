@@ -86,6 +86,16 @@ static void DeskTest(FILE* o, const std::wstring& dir) {
     { Sleep(400); INPUT in[6]{}; const WORD kv[6] = {VK_CONTROL, VK_LWIN, VK_LEFT, VK_LEFT, VK_LWIN, VK_CONTROL}; for (int i = 0; i < 6; ++i) { in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = kv[i]; in[i].ki.dwFlags = i > 2 ? KEYEVENTF_KEYUP : 0; } SendInput(6, in, sizeof(INPUT)); check("follows the system shortcut", until([&] { return g_r.live == n - 2; }, 2500) && RealDesk() == n - 2 && g_visible); }
     Sleep(800); Post(CMD_DESK, 0); Sleep(500); Post(CMD_DESK, n - 1); Sleep(30); Post(CMD_CLOSE); check("closes in mid-switch", WaitVis(false, 4000)); Sleep(300); check("and stays on the chosen desktop", RealDesk() == n - 1);
     Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(900); check("reopens there", g_r.live == n - 1); shot(L"4-last"); if (kWidgets) { Post(CMD_LAYOUT); Sleep(700); shot(L"5-layout-b"); Post(CMD_LAYOUT); Sleep(300); } Post(CMD_DESK, home); Sleep(700); Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); check("back where it started", RealDesk() == home);
+    {   // adding and removing, as the tile with the plus and the cross on a tile do
+        auto count = [] { VDesk v; DeskList l; return v.List(l) ? (int)l.d.size() : -1; }; Sleep(300); Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(1200);
+        Post(CMD_DESKADD); check("adds a desktop and stays where it is", until([&] { return g_r.deskN == n + 1; }, 3000) && count() == n + 1 && RealDesk() == home && g_r.live == home && g_visible); Sleep(700); shot(L"6-added");
+        Post(CMD_DESKDEL, n); check("removes it again", until([&] { return g_r.deskN == n; }, 3000) && count() == n && RealDesk() == home && g_visible); Sleep(500);
+        Post(CMD_DESKADD); until([&] { return g_r.deskN == n + 1; }, 3000); Sleep(300); Post(CMD_DESK, n); until([&] { return g_r.live == n; }, 2500); Sleep(700); Post(CMD_DESKDEL, n); Sleep(150); shot(L"7-leaving");
+        check("removing the desktop on show: to its neighbour first", until([&] { return g_r.deskN == n && g_r.live == n - 1; }, 4000) && count() == n && RealDesk() == n - 1 && g_visible); Sleep(600); shot(L"8-removed");
+        Post(CMD_DESKADD); Post(CMD_DESKADD); Sleep(40); Post(CMD_CLOSE); check("closes with desktops still to add", WaitVis(false, 4000)); check("and they are added all the same", until([&] { return count() == n + 2; }, 3000));
+        Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(1200); Post(CMD_DESKDEL, n + 1); Post(CMD_DESKDEL, n); check("two removed at once", until([&] { return g_r.deskN == n; }, 4000) && count() == n);
+        Sleep(400); Post(CMD_DESK, home); Sleep(800); Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); check("back where it started", RealDesk() == home);
+    }
     std::vector<double> iv; { std::lock_guard<std::mutex> l(g_sessM); for (auto& s : g_sessions) for (size_t i = 1; i < s.f.size(); ++i) if (s.f[i].anim && !s.f[i].gap && s.f[i - 1].anim) iv.push_back(s.f[i].start - s.f[i - 1].start); }
     fprintf(o, "frame interval: median %.2f p99 %.2f max %.2f ms (refresh %.2f, %zu frames)\n%d failed\n", Pct(iv, .5), Pct(iv, .99), Pct(iv, 1), g_r.period, iv.size(), bad);
 }
