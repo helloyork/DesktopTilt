@@ -167,9 +167,23 @@ static int Quick(VDesk& v) {
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; };
     DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
     auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); }; auto go = [&](int gap) {  down(VK_LWIN, false); Sleep(gap); for (int i = 0; i < 2; ++i) { down(VK_TAB, false); Sleep(gap); down(VK_TAB, true); Sleep(gap); } down(VK_LWIN, true); };
-    for (int gap : {15, 30, 60}) for (int pause : {80, 200, 350, 500}) for (int rounds : {2, 3}) { if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } Sleep(300); const HWND from = GetForegroundWindow(), other = from == R ? G : R; if (from != R && from != G) { printf("FAIL: starts on %ls\n", Cls(from)); ++bad; } for (int i = 0; i < rounds; ++i) { go(gap); Sleep(pause); } const bool d = Until(false, 2000); Sleep(300); HWND want = rounds == 2 ? from : other; char n[80]; sprintf_s(n, "%d rounds, keys %d ms apart, %d ms between", rounds, gap, pause); check(n, d && GetForegroundWindow() == want); }
+    for (int i = 0; i < 4; ++i) {   // begin on one of the two: what is in front may have no card to come back to
+        HWND f = GetForegroundWindow(); if (f == R || f == G) break; DWORD cl = 0; DwmGetWindowAttribute(f, DWMWA_CLOAKED, &cl, sizeof cl); RECT r{}; GetWindowRect(f, &r); printf("in front: %ls, visible %d, cloaked %lu, minimised %d, style %lx, %ldx%ld\n", Cls(f), IsWindowVisible(f), cl, IsIconic(f), (long)GetWindowLongW(f, GWL_EXSTYLE), r.right - r.left, r.bottom - r.top); go(60); Until(false, 2500); Sleep(500);
+    }
+    for (int gap : {15, 30, 60}) for (int pause : {80, 200, 350, 500}) for (int rounds : {2, 3}) { if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } Sleep(300); const HWND from = GetForegroundWindow(), other = from == R ? G : R; if (from != R && from != G) { printf("FAIL: starts on %ls\n", Cls(from)); ++bad; } std::wstring way; for (int i = 0; i < rounds; ++i) { go(gap); Sleep(pause); way += std::wstring(L" > ") + Cls(GetForegroundWindow()) + (Up() ? L"*" : L""); } const bool d = Until(false, 2000); Sleep(300); HWND want = rounds == 2 ? from : other; char n[80]; sprintf_s(n, "%d rounds, keys %d ms apart, %d ms between", rounds, gap, pause); check(n, d && GetForegroundWindow() == want); if (GetForegroundWindow() != want) printf("      %ls%ls\n", Cls(from), way.c_str()); }
     if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } SetWindowPos(S, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); Sleep(400); const HWND from = GetForegroundWindow(); go(40); const bool d = Until(false, 2000); Sleep(300); check("a window that is always on top does not get in the way", d && GetForegroundWindow() == (from == R ? G : R));
     for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
+}
+// Without Win: Tab takes the chosen card or goes back; a lone Shift changes the layout, Shift with
+// another key does not. In the widget layout there are no cards to choose, which is how it is told.
+static int Leave() {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); HWND a = GetForegroundWindow(), b = a == R ? G : R;   // in front, and the one behind it
+    auto open = [&] { Keys({VK_LWIN, VK_TAB}); Until(true, 2000); Sleep(1000); }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(300); return d && GetForegroundWindow() == w; }; auto tap = [](WORD k) { Keys({k}); Sleep(120); };
+    open(); tap(VK_TAB); check("Tab with nothing chosen: back", done(a)); open(); tap('S'); tap('S'); tap(VK_TAB); check("S S Tab: the second card", done(b)); std::swap(a, b);
+    open(); tap(VK_SHIFT); Sleep(700); check("Shift: still up", Up()); tap('S'); tap('S'); tap(VK_TAB); check("widgets: Tab goes back", done(a)); open(); tap(VK_SHIFT); Sleep(700); tap('S'); tap('S'); tap(VK_TAB); check("Shift again: the cards are back", done(b)); std::swap(a, b);
+    open(); Keys({VK_SHIFT, 'X'}); Sleep(200); { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = VK_SHIFT; SendInput(1, &i, sizeof i); Sleep(900); i.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &i, sizeof i); } Sleep(500); tap('S'); tap('S'); tap(VK_TAB); check("Shift+X, or Shift held long: no change", done(b)); std::swap(a, b);
+    for (int k = 0; k < 2; ++k) { Keys({VK_LWIN, VK_SHIFT, 'Q'}); Until(k == 0, 2500); Sleep(900); } open(); tap('S'); tap('S'); tap(VK_TAB); check("nor by Win+Shift+Q", done(b));
+    for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
 }
 static int Other() {   // for test\\keys.ps1: the changed keys work, the usual ones go to the window
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); auto top = [&] { Sleep(400); return GetForegroundWindow(); };
@@ -207,6 +221,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
     if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
+    if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');

@@ -1,0 +1,69 @@
+// DesktopTilt.ini for the settings window. The file stays the user's: a change replaces one value and
+// leaves comments, order and everything else alone. Changes made elsewhere in the meantime are kept,
+// because the file is read again right before every write.
+#pragma once
+#include <windows.h>
+#include <map>
+#include <string>
+#include <vector>
+
+struct IniFile {
+    std::wstring path; std::string shipped;                 // the file as it ships: the defaults
+    std::vector<std::string> lines; bool bom = false, crlf = false; FILETIME stamp{};
+    std::map<std::string, std::string> pending;             // changed here, not written yet
+
+    static std::string Trim(const std::string& s) { const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n"); return a == std::string::npos ? "" : s.substr(a, b - a + 1); }
+    static bool Split(const std::string& l, std::string& key, std::string& val, size_t* at = nullptr, size_t* end = nullptr) {   // the program's own rules: "#" and ";" start a comment
+        size_t c = l.find_first_of("#;"); if (c == std::string::npos) c = l.size(); const size_t e = l.find('='); if (e == std::string::npos || e >= c) return false;
+        key = Trim(l.substr(0, e)); val = Trim(l.substr(e + 1, c - e - 1)); if (at) *at = e + 1; if (end) *end = c; return !key.empty();
+    }
+    static std::vector<std::string> Lines(std::string t, bool* bom = nullptr, bool* crlf = nullptr) {
+        const bool b = t.compare(0, 3, "\xEF\xBB\xBF") == 0; if (b) t.erase(0, 3); if (bom) *bom = b; if (crlf) *crlf = t.find("\r\n") != std::string::npos;
+        std::vector<std::string> v; size_t i = 0; while (i <= t.size()) { size_t e = t.find('\n', i); if (e == std::string::npos) e = t.size(); std::string l = t.substr(i, e - i); if (!l.empty() && l.back() == '\r') l.pop_back(); v.push_back(l); i = e + 1; } return v;
+    }
+    static bool Find(const std::vector<std::string>& v, const std::string& key, std::string& val) { bool f = false; std::string k, x; for (auto& l : v) if (Split(l, k, x) && k == key) { val = x; f = true; } return f; }   // the last one counts
+    static bool Read(const std::wstring& p, std::string& out, FILETIME* t) {
+        for (int i = 0; i < 20; ++i) {
+            HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE) { if (GetLastError() != ERROR_SHARING_VIOLATION) return false; Sleep(25); continue; }
+            out.clear(); char b[4096]; DWORD n = 0; bool ok; while ((ok = ReadFile(f, b, sizeof b, &n, nullptr) != 0) && n) out.append(b, n); if (t) GetFileTime(f, nullptr, nullptr, t); CloseHandle(f); return ok;
+        }
+        return false;
+    }
+    bool Load() { std::string t; const bool ok = Read(path, t, &stamp); if (!ok) t = shipped; lines = Lines(t, &bom, &crlf); return ok; }
+    bool ChangedOutside() const { WIN32_FILE_ATTRIBUTE_DATA d{}; return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &stamp) != 0; }
+
+    std::string Default(const std::string& key) const { std::string v; Find(Lines(shipped), key, v); return v; }
+    std::string Get(const std::string& key) const {
+        if (auto i = pending.find(key); i != pending.end()) return i->second;
+        std::string v; const bool has = Find(lines, key, v);
+        if (key == "hotkey" || key == "hotkey_spare") {      // older files: one list, with Win+Tab in it
+            std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) {
+                std::vector<std::string> k; size_t i = 0; while (i <= list.size()) { size_t e = list.find(',', i); if (e == std::string::npos) e = list.size(); const std::string x = Trim(list.substr(i, e - i)); if (!x.empty() && x != "Win+Tab") k.push_back(x); i = e + 1; }
+                const size_t at = key == "hotkey" ? 0 : 1; return at < k.size() ? k[at] : ""; } }
+        if (key == "layout_key" && OldTab()) return "Shift";
+        return has ? v : Default(key);
+    }
+    bool OldTab() const { std::string a, b; return Find(lines, "layout_key", a) && a == "Tab" && !Find(lines, "key_leave", b); }   // a file from before Tab had another use
+    void Set(const std::string& key, const std::string& val) {
+        if (OldTab() && !pending.count("layout_key")) pending["layout_key"] = "Shift";
+        if (key == "hotkey" || key == "hotkey_spare") { std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) for (const char* k : {"hotkey", "hotkey_spare"}) if (!pending.count(k)) pending[k] = Get(k); }
+        pending[key] = val;
+    }
+    static void Put(std::vector<std::string>& v, const std::vector<std::string>& ship, const std::string& key, const std::string& val) {
+        std::string k, x; size_t a = 0, e = 0; int at = -1; for (size_t i = 0; i < v.size(); ++i) if (Split(v[i], k, x) && k == key) at = (int)i;
+        std::string l = key + " = "; if (at >= 0) l = v[at]; else for (auto& s : ship) if (Split(s, k, x) && k == key) l = s;
+        if (!Split(l, k, x, &a, &e)) a = e = l.size(); const std::string tail = l.substr(e); std::string head = l.substr(0, a) + (val.empty() ? "" : " " + val);
+        if (!tail.empty()) head.append(head.size() + 1 < e ? e - head.size() : 1, ' ');      // the comment stays where it was
+        l = head + tail; if (at >= 0) v[at] = l; else { while (!v.empty() && v.back().empty()) v.pop_back(); v.push_back(l); v.push_back(""); }
+    }
+    // All or nothing: written beside the file, then put in its place.
+    bool Save() {
+        if (pending.empty()) return true; Load(); const auto ship = Lines(shipped); for (auto& p : pending) Put(lines, ship, p.first, p.second);
+        std::string t = bom ? "\xEF\xBB\xBF" : ""; for (size_t i = 0; i < lines.size(); ++i) { t += lines[i]; if (i + 1 < lines.size()) t += crlf ? "\r\n" : "\n"; }
+        const std::wstring tmp = path + L".new"; HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
+        DWORD n = 0; bool ok = WriteFile(f, t.data(), (DWORD)t.size(), &n, nullptr) && n == t.size() && FlushFileBuffers(f); CloseHandle(f);
+        for (int i = 0; ok && !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); ++i) { if (i == 40) { ok = false; break; } Sleep(25); }   // the program may be reading it
+        if (!ok) { DeleteFileW(tmp.c_str()); return false; } pending.clear(); Load(); return true;
+    }
+};

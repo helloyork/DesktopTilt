@@ -41,8 +41,8 @@ struct Config {
         WIN32_FILE_ATTRIBUTE_DATA d{};
         if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return false;
         if (!CompareFileTime(&d.ftLastWriteTime, &stamp)) return false;
+        FILE* f = nullptr; if (_wfopen_s(&f, path.c_str(), L"rb") || !f) return false;   // just being replaced: the next time
         stamp = d.ftLastWriteTime;
-        FILE* f = nullptr; if (_wfopen_s(&f, path.c_str(), L"rb") || !f) return false;
         std::map<std::string, std::string> n; char line[512];
         auto trim = [](std::string s) { size_t a = s.find_first_not_of(" \t\r\n\xEF\xBB\xBF"), b = s.find_last_not_of(" \t\r\n"); return a == std::string::npos ? std::string() : s.substr(a, b - a + 1); };
         while (fgets(line, sizeof line, f)) {

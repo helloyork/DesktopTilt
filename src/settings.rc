@@ -1,0 +1,14 @@
+#pragma code_page(65001)
+#include <winver.h>
+1 RCDATA "..\\bin\\DesktopTilt.ini"
+1 VERSIONINFO
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+{
+  BLOCK "StringFileInfo" { BLOCK "080404B0" {
+    VALUE "FileDescription", L"DesktopTilt 设置"
+    VALUE "ProductName", L"DesktopTilt"
+    VALUE "OriginalFilename", L"DesktopTiltSettings.exe"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x0804, 1200 }
+}

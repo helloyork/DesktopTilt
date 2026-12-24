@@ -1,0 +1,12 @@
+helloyork/micula
+v0.12.0 and two commits after it that are not in a release yet
+commit b09f8a0df299869bf2c98c6d3f8c8455eaaacf0b
+path   include
+
+A copy, so that this repository builds from what is on disk. To update it, copy
+include/micula/*.h over, the whole directory, and rewrite the lines above.
+Used by DesktopTiltSettings.exe only. MIT, (c) helloyork, LICENSE beside this file.
+
+One change here that micula itself does not have: get_ProviderOptions in window.h also answers
+ProviderOptions_UseComThreading. Without it UI Automation calls controls on a thread of its own
+instead of the window's, and what a click starts there (a timer, a keyboard hook) never runs.

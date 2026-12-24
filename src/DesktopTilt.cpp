@@ -31,7 +31,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 
 enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_REC, WM_APP_NAV, WM_APP_HOLD };
-enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_REC, HK_NAV /* and the next four */ };
+enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_REC, HK_NAV /* and the next five */ };
 enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_REC, CMD_NAV, CMD_PICK, CMD_STEP };
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
 
@@ -112,7 +112,7 @@ struct Renderer {
     Spring main, layoutS, deskS; int layout = 0; bool open = false, closing = false;
     struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; float setH[kSets] = {}; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
     Tex icon[3];   // close, pin, unpin
-    HWND navWin = nullptr; bool navPin = false, navTab = false, pickPend = false; int navAt = -1, navPend = 0; HWND chosen = nullptr; double chosenAt = -1e9; int hotBtn = 0;   // chosen with the keyboard
+    HWND navWin = nullptr; bool navPin = false, navTab = false, pickPend = false; int navAt = -1, navPend = 0; HWND chosen = nullptr; double chosenAt = -1e9; bool pickLeave = false; int hotBtn = 0;   // chosen with the keyboard
     std::mutex setM; CardSet sets[kSets]; bool setReady[kSets] = {}; int setGen[kSets] = {}; Spring scroll[kSets];
     Tex label[kMaxDesks], wall[kMaxDesks]; Pic pic[kMaxDesks]; Spring tile[kMaxDesks], tileHover[kMaxDesks]; float tileDelay[kMaxDesks] = {};
     // curDesk: where the view is going. live: the desktop the captured picture shows, -1 while a
@@ -312,9 +312,10 @@ struct Renderer {
     void ToggleRecording() {
         if (g_rec.Busy()) { g_rec.Stop(); return; } // The size and format come from a first picture, as when the view opens: it may never have been up, or the display mode has changed since.
         if (!open) { int r = CAP_NONE; if (OpenDup()) for (int i = 0; i < 20 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break; if (r != CAP_NEW && r != CAP_ECHO) { Log(L"recording: no desktop picture (%d)", r); dup.Reset(); PostMessageW(g_hwnd, WM_APP_REC, 0, 0); return; } }
-        std::wstring dir; { std::string s = cfg.S("record_folder", ""); if (!s.empty()) { const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0); dir.resize(n); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &dir[0], n); } else { PWSTR v = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v))) dir = std::wstring(v) + L"\\DesktopTilt"; CoTaskMemFree(v); } }
+        Config rc; rc.Reload();   // as the file is now; the view may not have been up since it changed
+        std::wstring dir; { std::string s = rc.S("record_folder", ""); if (!s.empty()) { const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0); dir.resize(n); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &dir[0], n); } else { PWSTR v = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v))) dir = std::wstring(v) + L"\\DesktopTilt"; CoTaskMemFree(v); } }
         SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr); SYSTEMTIME t0; GetLocalTime(&t0); wchar_t name[64]; swprintf_s(name, L"\\DesktopTilt %04d-%02d-%02d %02d-%02d-%02d.mp4", t0.wYear, t0.wMonth, t0.wDay, t0.wHour, t0.wMinute, t0.wSecond);
-        g_rec.Start(dev.Get(), W, H, (int)cfg.F("record_fps", 60, 10, 240), cfg.F("record_mbps", 40, 2, 300), dir + name); recAt = {-1, -1}; recNew = recFresh = !open;
+        g_rec.Start(dev.Get(), W, H, (int)rc.F("record_fps", 60, 10, 240), rc.F("record_mbps", 40, 2, 300), dir + name); recAt = {-1, -1}; recNew = recFresh = !open;
     }
     void RecordPicture(ID3D11Texture2D* from) {
         if (!g_rec.Fits(W, H)) { g_rec.Stop(); return; } if (!recT) { CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_B8G8R8A8_TYPELESS, W, H, 1, 1, D3D11_BIND_RENDER_TARGET); CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB); if (FAILED(dev->CreateTexture2D(&td, nullptr, &recT)) || FAILED(dev->CreateRenderTargetView(recT.Get(), &rd, &recR))) { g_rec.Stop(); return; } }
@@ -426,9 +427,12 @@ struct Renderer {
     void Choose(const Card& k) {
         if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true);
     }
-    void Pick() { std::shared_ptr<Card> k; { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; } if (k) Choose(*k); }
+    void Pick(bool leave) {   // leave: with nothing chosen, go back
+        std::shared_ptr<Card> k; if (!(leave && layout)) { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; }
+        if (k) Choose(*k); else if (leave) SetClosing(true);
+    }
     void NavDue() {   // keys pressed before the cards were there
-        if (!navPend || closing) return; { std::lock_guard<std::mutex> l(setM); if (desks.empty() || !setReady[curDesk] || !setReady[kSetPin]) return; while (navPend) { const int d = navPend > 0 ? 1 : -1; navPend -= d; Nav(d, navTab); } } if (pickPend) { pickPend = false; Pick(); }
+        if (!navPend || closing) return; { std::lock_guard<std::mutex> l(setM); if (desks.empty() || !setReady[curDesk] || !setReady[kSetPin]) return; while (navPend) { const int d = navPend > 0 ? 1 : -1; navPend -= d; Nav(d, navTab); } } if (pickPend) { pickPend = false; Pick(pickLeave); }
     }
     // Asks the window, as its own close button would. The card goes when the window has gone.
     void CloseCard(Card& k) {
@@ -541,7 +545,7 @@ struct Renderer {
         case CMD_DESK: if (!closing && !layout) SwitchTo(c.a); break;
         case CMD_STEP: if (!closing && !layout) SwitchTo(curDesk + c.a); break;
         case CMD_NAV: if (!closing && !layout) { navPend += c.a; navTab = c.b != 0; NavDue(); } break;
-        case CMD_PICK: if (closing) break; if (navPend) pickPend = true; else Pick(); break;
+        case CMD_PICK: if (closing) break; if (navPend) { pickPend = true; pickLeave = c.a != 0; } else Pick(c.a != 0); break;
         case CMD_DESKS: Install(); break;
         case CMD_DESKSYNC: if (live >= 0 && c.a >= 0 && c.a < deskN && c.a != live) { pic[live].stale = true; live = curDesk = c.a; pic[live].frozen = false; deskS = Spring{}; deskS.x = deskS.target = (float)live; } break;   // switched from outside: the picture is there already
         case CMD_WHEEL: { std::lock_guard<std::mutex> l(setM); float px, py; const bool op = !layout && Unproject(PinPlane(), (float)g_mx, (float)g_my, (float)W, (float)H, px, py) && std::fabs(px) < t.pinW * S * .5f + 8 * S; const int q = layout ? kSetB : op ? kSetPin : curDesk; scroll[q].target = std::clamp(scroll[q].target - c.a / 120.f * 160 * S, 0.f, MaxScroll(q)); break; }

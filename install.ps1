@@ -8,8 +8,10 @@ if (!([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.Win
   $a = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -User `"$User`""; if ($Uninstall) { $a += ' -Uninstall' }; if ($Quiet) { $a += ' -Quiet' }
   try { $p = Start-Process powershell -Verb RunAs -ArgumentList $a -PassThru -Wait; exit $p.ExitCode } catch { Write-Host '没有得到管理员确认，什么都没改。'; exit 1 }
 }
-$dir = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'DesktopTilt'; $exe = "$dir\DesktopTilt.exe"; $src = "$PSScriptRoot\bin"; $task = 'DesktopTilt'; $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DesktopTilt.lnk"
+$dir = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'DesktopTilt'; $exe = "$dir\DesktopTilt.exe"; $src = "$PSScriptRoot\bin"; $task = 'DesktopTilt'; $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DesktopTilt.lnk"; $menuSet = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DesktopTilt 设置.lnk"
 function Stop-Running {   # any copy: only one can run
+  $w = @(Get-Process DesktopTiltSettings -ErrorAction SilentlyContinue); foreach ($p in $w) { $null = $p.CloseMainWindow() }   # it saves what is waiting
+  foreach ($p in $w) { if (!$p.WaitForExit(3000)) { $p | Stop-Process -Force; Start-Sleep -Milliseconds 300 } }
   $quit = if (Test-Path $exe) { $exe } elseif (Test-Path "$src\DesktopTilt.exe") { "$src\DesktopTilt.exe" }
   if (!(Get-Process DesktopTilt -ErrorAction SilentlyContinue)) { return }
   if ($quit) { $null = Start-Process $quit --quit -PassThru }
@@ -24,6 +26,7 @@ function Merge-Settings($old, $new) {
     $k = @($have['hotkey'] -split ',' | ForEach-Object { $_.Trim() }); if (!$have.ContainsKey('take_win_tab')) { $have['take_win_tab'] = "$([int]($k -contains 'Win+Tab'))" }
     $k = @($k | Where-Object { $_ -and $_ -ne 'Win+Tab' }); $have['hotkey'] = "$($k[0])"; $have['hotkey_spare'] = "$($k[1])"
   }
+  if ("$($have['layout_key'])" -eq 'Tab' -and !$have.ContainsKey('key_leave')) { $have.Remove('layout_key') }   # Tab has another use now
   ($new -split "`r?`n" | ForEach-Object {
     if ($_ -match '^([a-z_0-9]+)(\s*=\s*)([^#;]*?)(\s*)([#;].*)?$' -and $have.ContainsKey($Matches[1]) -and $have[$Matches[1]] -ne $Matches[3]) { $Matches[1] + $Matches[2] + $have[$Matches[1]] + $(if ($Matches[5]) { '    ' + $Matches[5] }) } else { $_ }
   }) -join "`r`n"
@@ -33,13 +36,13 @@ try {
   if ($Uninstall) {
     Stop-Running
     if (Get-ScheduledTask $task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $task -Confirm:$false }
-    foreach ($f in 'DesktopTilt.exe', 'DesktopTilt.ini', 'DesktopTilt.ini.bak', 'DesktopTilt.log', 'DesktopTilt.prev.log') { if (Test-Path "$dir\$f") { Remove-Item "$dir\$f" -Force } }
-    if (Test-Path $menu) { Remove-Item $menu }
+    foreach ($f in 'DesktopTilt.exe', 'DesktopTiltSettings.exe', 'DesktopTilt.ini', 'DesktopTilt.ini.bak', 'DesktopTilt.log', 'DesktopTilt.prev.log') { if (Test-Path "$dir\$f") { Remove-Item "$dir\$f" -Force } }
+    foreach ($m in $menu, $menuSet) { if (Test-Path $m) { Remove-Item $m } }
     if ((Test-Path $dir) -and !(Get-ChildItem $dir -Force)) { Remove-Item $dir }
     Write-Host '已卸载。录制的视频没有动。'
   } else {
-    if (!(Test-Path "$src\DesktopTilt.exe")) { throw "找不到 $src\DesktopTilt.exe，先运行 build.ps1 main。" }
-    Stop-Running; $null = New-Item -ItemType Directory $dir -Force; Copy-Item "$src\DesktopTilt.exe" $exe -Force
+    foreach ($f in 'DesktopTilt.exe', 'DesktopTiltSettings.exe') { if (!(Test-Path "$src\$f")) { throw "找不到 $src\$f，先运行 build.ps1。" } }
+    Stop-Running; $null = New-Item -ItemType Directory $dir -Force; Copy-Item "$src\DesktopTilt.exe" $exe -Force; Copy-Item "$src\DesktopTiltSettings.exe" $dir -Force
     $ini = "$dir\DesktopTilt.ini"
     if (Test-Path $ini) {
       $was = [IO.File]::ReadAllText($ini); $now = Merge-Settings $was ([IO.File]::ReadAllText("$src\DesktopTilt.ini"))
@@ -49,9 +52,10 @@ try {
     $null = Register-ScheduledTask $task -Force -Description '桌面后退：登录时启动' -Action (New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) -Principal (New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest) -Settings $s
     $l = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)   # to start it again after leaving it: through the task, so without a prompt
     $l.TargetPath = "$env:SystemRoot\System32\schtasks.exe"; $l.Arguments = "/run /tn $task"; $l.IconLocation = "$exe,0"; $l.WindowStyle = 7; $l.Save()
+    $l = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\settings.lnk"); $l.TargetPath = "$dir\DesktopTiltSettings.exe"; $l.WorkingDirectory = $dir; $l.Save(); Move-Item "$dir\settings.lnk" $menuSet -Force   # not under its own name: that fails where the system's code page has no Chinese
     Start-ScheduledTask $task; for ($i = 0; $i -lt 25 -and !(Get-Process DesktopTilt -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
     if (!(Get-Process DesktopTilt -ErrorAction SilentlyContinue)) { throw '装好了，但没有启动起来。看看任务计划程序里的 DesktopTilt。' }
-    Write-Host "已安装到 $dir 并启动，以后登录时自动启动。从托盘退出后，可以在开始菜单里再打开。"
+    Write-Host "已安装到 $dir 并启动，以后登录时自动启动。从托盘退出后，可以在开始菜单里再打开。右键点托盘图标可以打开设置。"
   }
 } catch { Write-Host "失败：$_"; $code = 1 }
 if (!$Quiet) { $null = Read-Host '按回车关闭' }

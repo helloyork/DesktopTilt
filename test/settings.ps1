@@ -1,0 +1,57 @@
+﻿# The settings window, worked like a person would: UI Automation finds the controls, keys come from
+# vdprobe-style input. In the VM, after "Deploy -Keys" and with DesktopTiltSettings.exe beside it.
+cd C:\r; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class N {
+ [DllImport("user32")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+ [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int i, uint m, uint v); [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int i); [DllImport("user32")] static extern bool SetProcessDPIAware();
+ public static bool Free(uint m, uint v) { bool f = RegisterHotKey(IntPtr.Zero, 5, m, v); if (f) UnregisterHotKey(IntPtr.Zero, 5); return f; }
+ public static void Keys(params byte[] k) { foreach (var b in k) { keybd_event(b, 0, (uint)(b == 0x5B ? 1 : 0), UIntPtr.Zero); Thread.Sleep(30); } for (int i = k.Length - 1; i >= 0; i--) { keybd_event(k[i], 0, (uint)(2 | (k[i] == 0x5B ? 1 : 0)), UIntPtr.Zero); Thread.Sleep(30); } }
+ public static bool Up() { return IsWindowVisible(FindWindow("DesktopTilt.overlay", null)); } public static IntPtr Win() { return FindWindow("DesktopTilt.settings", null); }
+}
+'@
+$script:bad = 0; $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]
+function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what $more" } }
+function Ini($k) { if ((gc C:\r\DesktopTilt.ini -raw -Encoding UTF8) -match "(?m)^$k[ ]*=[ ]*([^#;\r\n]*?)[ ]*([#;].*)?\r?$") { $Matches[1] } else { '(none)' } }
+function Open($page) { Start-Process .\DesktopTiltSettings.exe "--page $page"; for ($i = 0; $i -lt 50 -and [N]::Win() -eq [IntPtr]::Zero; $i++) { Start-Sleep -m 100 }; Start-Sleep -m 700; $script:w = $A::FromHandle([N]::Win()) }
+function Close-It { $null = [N]::PostMessage([N]::Win(), 0x10, 0, 0); for ($i = 0; $i -lt 40 -and (gps DesktopTiltSettings -ea 0); $i++) { Start-Sleep -m 100 } }
+function Item($name, $n = 0) { $all = @($w.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $name))) | ? { $_.Current.ControlType.ProgrammaticName -notmatch 'Text|Group' }); $all[$n] }
+function Press($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -m 250 }
+function Flip($e) { $e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
+function Slide($e, $v) { $e.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).SetValue($v) }
+function Says($e) { $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+$keep = gc DesktopTilt.ini -raw -Encoding UTF8
+try {
+  Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
+  Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (gps DesktopTilt).Id
+  # ---- keys
+  Open 0; $k = Item '后退 / 返回'; Check 'shows the key' ((Says $k) -eq 'Win + Shift + Q') (Says $k)
+  Press $k; [N]::Keys(0x11, 0x12, 0x47); Start-Sleep 1; Check 'a new key: saved' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey); Check 'and works at once, the old one is free' ((![N]::Free(3, 0x47)) -and [N]::Free(12, 0x51))
+  [N]::Keys(0x11, 0x12, 0x47); Start-Sleep 1; Check 'it opens the view' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
+  Press $k; [N]::Keys(0x5B, 0x09); Start-Sleep -m 700; Check 'Win+Tab while waiting: neither view nor taken' (!([N]::Up()) -and (Ini hotkey) -eq 'Ctrl+Alt+G')
+  Press $k; [N]::Keys(0x47); Start-Sleep -m 700; Check 'a bare letter is refused' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
+  Press $k; [N]::Keys(0x5B, 0x45); Start-Sleep 1; Check 'Win+E, taken by Windows, is refused' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
+  Press $k; [N]::Keys(0x1B); Start-Sleep -m 500; Check 'Esc cancels and the window stays' ((Ini hotkey) -eq 'Ctrl+Alt+G' -and (gps DesktopTiltSettings -ea 0))
+  $u = Item '选上一张卡片'; Press $u; [N]::Keys(0x53); Start-Sleep -m 700; Check 'a key in use is refused' ((Ini key_up) -eq 'W') (Ini key_up)
+  Press $u; [N]::Keys(0x26); Start-Sleep -m 900; Check 'arrow up' ((Ini key_up) -eq 'Up') (Ini key_up)
+  $l = Item '切换小组件布局'; Check 'layout key' ((Says $l) -eq 'Shift') (Says $l); Press $l; [N]::Keys(0x11); Start-Sleep -m 900; Check 'a lone Ctrl for the layout' ((Ini layout_key) -eq 'Ctrl') (Ini layout_key); Press $u; [N]::Keys(0x10); Start-Sleep -m 700; Check 'but not for the others' ((Ini key_up) -eq 'Up') (Ini key_up)
+  Press (Item '不用：备用键'); Start-Sleep -m 900; Check 'a key not used' ((Ini hotkey_spare) -eq '') (Ini hotkey_spare)
+  Flip (Item '用 Win+Tab 打开'); Start-Sleep 1; Check 'Win+Tab off: saved' ((Ini take_win_tab) -eq '0'); [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'and left to Windows' (!([N]::Up())); [N]::Keys(0x1B); Start-Sleep 1
+  Check 'keys for Win kept down are greyed' (!(Item '选下一张').Current.IsEnabled)
+  Press (Item '不用：后退 / 返回'); Start-Sleep -m 700; Check 'the last way in cannot be removed' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
+  Flip (Item '用 Win+Tab 打开'); Start-Sleep 1; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'Win+Tab on again' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
+  # ---- written by somebody else meanwhile
+  $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^key_down = S', 'key_down = J'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 2; Check 'a change made in Notepad shows' ((Says (Item '选下一张卡片')) -eq 'J')
+  Press (Item '这一页恢复默认'); Start-Sleep -m 500; Press (Item '恢复默认'); Start-Sleep 1; Check 'page back to the defaults' ("$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)" -eq 'Win+Shift+Q Ctrl+Alt+D W S') "$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)"
+  Close-It; Check 'closes' (!(gps DesktopTiltSettings -ea 0))
+  # ---- looks: sizes that used to need a restart
+  Open 1; Slide (Item '宽度') 600; Slide (Item '大小') 0.5; Close-It; Check 'closing right after a change still saves it' ((Ini column_width) -eq '600' -and (Ini a_scale) -eq '0.5') "$(Ini column_width) $(Ini a_scale)"
+  Open 1; Press (Item '试一下'); Start-Sleep 2; Check 'the button opens the view' ([N]::Up()); 'SHOT'; Start-Sleep 5; [N]::Keys(0x1B); Start-Sleep 1; Check 'back to the settings window' ([N]::GetForegroundWindow() -eq [N]::Win())
+  Start-Process .\DesktopTiltSettings.exe; Start-Sleep 1; Check 'only one window' (@(gps DesktopTiltSettings).Count -eq 1); Close-It
+  Check 'the program was never restarted for this' ((gps DesktopTilt).Id -eq $id)
+  # ---- the one that needs a restart
+  Open 4; Flip (Item '阻止别的软件注入'); Start-Sleep 4; $n = @(gps DesktopTilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
+  Check 'no left-over file' (!(Test-Path DesktopTilt.ini.new)); $d = Compare-Object ($keep -split "`r?`n") ((gc DesktopTilt.ini -raw -Encoding UTF8) -split "`r?`n"); Check 'only the changed lines differ' (@($d | ? { $_.SideIndicator -eq '=>' }).Count -eq 3) ($d | Out-String)
+} catch { $script:bad++; "FAIL: $_ $($_.InvocationInfo.ScriptLineNumber)" } finally { Close-It; Start-Process .\DesktopTilt.exe --quit -Wait; Start-Sleep 1; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $keep) }
+"$script:bad failed"

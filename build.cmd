@@ -7,8 +7,13 @@ if not exist obj mkdir obj
 set F=/nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /MT /DUNICODE /D_UNICODE /DNOMINMAX /Foobj\
 if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
+if "%1"=="settings" goto settings
 cl %F% src\DesktopTilt.cpp /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
 if "%1"=="main" exit /b 0
+:settings
+rc /nologo /fo obj\settings.res src\settings.rc || exit /b 1
+cl %F% /Ivendor\micula\include src\settings.cpp obj\settings.res /Fe:bin\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+if "%1"=="settings" exit /b 0
 :probe
 cl %F% test\probe.cpp /Fe:obj\probe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0

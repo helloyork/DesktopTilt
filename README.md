@@ -6,7 +6,7 @@
 
 长期使用：`powershell -ExecutionPolicy Bypass -File install.ps1`，确认一次管理员权限。它装到 `Program Files\DesktopTilt`，登录时以管理员权限自动启动，不再弹确认；从托盘退出后，在开始菜单里再打开。更新就再运行一次，改过的参数会搬到新的参数文件里，旧的留成 `.bak`；卸载加 `-Uninstall`。
 
-在终端里试用：`powershell -ExecutionPolicy Bypass -File run.ps1`，按 Ctrl+C 退出。它运行的是 `app\` 里的副本，不影响编译；更新时先退出，再把 `bin` 里的 exe 复制过去（`app` 有自己的 ini）。
+在终端里试用：`powershell -ExecutionPolicy Bypass -File run.ps1`，按 Ctrl+C 退出。它运行的是 `app\` 里的副本，不影响编译；更新时先退出，再把 `bin` 里的两个 exe 复制过去（`app` 有自己的 ini）。
 
 也可以直接运行 `bin\DesktopTilt.exe`。这两种方式是普通权限，不改系统设置，也不写注册表。
 
@@ -15,23 +15,26 @@
 | Win+Tab，或 Win+Shift+Q | 后退 / 返回（中途再按会掉头）。Win+Shift+Q 被占用时改用 Ctrl+Alt+D，会弹通知 |
 | 按住 Win，Tab 之后再按 Tab / Shift+Tab | 选下一张 / 上一张卡片，松开 Win 就切过去。第一次按直接选中上一个用过的窗口，像 Alt+Tab。只按一次 Tab 就松开则停在后退状态 |
 | W / S，空格 | 选上一张 / 下一张卡片（走完右侧列接着走固定列），切到选中的窗口 |
+| Tab（没按住 Win） | 切到选中的窗口；没有选中的就返回桌面 |
 | A / D | 切到左边 / 右边的桌面 |
 | 卡片右上角的叉 | 请窗口关闭，等它真的没了卡片才消失。2.5 秒还没关掉（多半在问要不要保存）就加橙色边框；已经弹着对话框的，直接切过去 |
 | 叉左边的图钉 | 固定到大画面右边的一列，切到哪个桌面都在；再点一次取消。程序退出后不保留 |
 | Ctrl+Alt+F9，或托盘菜单 | 开始 / 停止录制，存到 `视频\DesktopTilt`，没有声音 |
 | Esc，或点左侧大画面 | 返回 |
-| Tab（后退状态下） | 切换布局 A / B |
+| Shift 单独按一下 | 切换小组件布局（布局 B）。和别的键一起按、按住超过 0.6 秒都不算 |
 | 点底部的桌面 | 真的切到那个虚拟桌面，返回时就落在那里。用 Ctrl+Win+方向键切也会跟上 |
 | 点右侧卡片 | 切到那个窗口并返回，最小化的先还原。布局 B 的卡片还是占位，只有选中反馈 |
 | 滚轮 | 窗口多时滚动右侧列 |
 
 **退出程序**：托盘图标 → 退出，或 `DesktopTilt.exe --quit`。
 
-后退时键盘焦点留在原来的窗口上（抢走焦点会让标题栏变灰，起止就对不齐了），所以除了 Esc、Tab 和快捷键，敲的字仍会进原来的窗口。切到别的虚拟桌面后，焦点由系统交给那个桌面上的窗口。
+后退时键盘焦点留在原来的窗口上（抢走焦点会让标题栏变灰，起止就对不齐了），所以除了 Esc 和上面这些键，敲的字仍会进原来的窗口。切到别的虚拟桌面后，焦点由系统交给那个桌面上的窗口。
 
 ## 参数
 
-全在 `bin\DesktopTilt.ini`，每项有注释。存盘后下次按快捷键生效，标「重启」的要重开程序。
+右键点托盘图标 → 设置（`DesktopTiltSettings.exe`）。改动自动保存：按键马上生效，外观和动画下次后退时生效；「阻止别的软件注入」改动后主程序会自己重新启动一次。
+
+设置程序改的就是 exe 旁边的 `DesktopTilt.ini`，每项有注释，也可以直接用记事本改，两边都改不会互相覆盖。安装版的这个文件只有管理员能改：从托盘打开设置不用确认，从开始菜单打开会弹一次确认。
 
 ## 出问题时
 
@@ -61,6 +64,10 @@
 - 后退期间工作线程每 0.25 秒对一次窗口列表（刚点过叉或图钉的几秒里 40 毫秒一次），只动有变化的卡片；没变化时一帧都不画。卡片高度在打开时定下，期间不变。
 - W、S、A、D、空格这些键只在后退期间用 `RegisterHotKey` 占用，一开始返回就放开，不会吃掉接着打的字。
 - 手势里的“上一个窗口”按真实使用顺序选（`g_recent`，听系统的前台切换事件），不能用叠放顺序：置顶窗口永远排第一。画面飞回途中再按 Win+Tab 算重新打开，不算返回，否则连着快按会选不到窗口。
+- 单独的 Shift 注册不了热键，也靠键盘钩子（`LayoutTap`），所以关掉 Win+Tab 后钩子仍在，只是不拦。按下 Shift 后补一个没人用的键（0xE8），免得后面窗口的输入法切换中英文。
+- 设置程序（`src\settings.cpp`）用 micula 做界面，源码在 `vendor\micula`，有一处自己的改动，见那里的 `PROVENANCE.txt`。界面上的项目写在几张表里，默认值取自编译进去的 `bin\DesktopTilt.ini`；加参数时两边都要加，`DesktopTiltSettings.exe --check <结果.txt>` 会查漏。保存时先重读文件、只换改动的那一行，再整体替换。
+- 主程序每 0.2 秒看一眼参数文件的修改时间（`CheckSettings`），后退期间不看。
+- 录新按键时设置程序用自己的键盘钩子吃掉所有按键，否则 Win+Tab 之类会先触发原来的功能。
 - 键盘钩子截下的键在 Windows 看来不算用户按过本程序，切窗口会被拒绝，所以 `BringToFront` 先发一个空的鼠标事件。
 - 刚点下去时抓到的画面可能还是旧桌面，所以先定格旧画面、新位置放合成图，切换完成 40 ms 后才换回实时画面。
 - 切完桌面后，系统稍晚才激活那边的窗口；这时已经切去下一个的话，会被拽回来。所以每次等焦点落定再切下一个（连点只保留最后一个），切完 0.4 秒内被拽走就切回去。
@@ -85,14 +92,13 @@
 
 目标：做一个比系统更好、更不卡的 Win+Tab。
 
-- 设置程序：用 micula（`D:\Dev\helloyork\micula`）做界面，读写 `DesktopTilt.ini`。参数已经是一项一值、名字固定；按键类和标「重启」的要重开程序才生效。
 - 固定的窗口在程序重启后保留。
 
 ## 开发备忘
 
 概念验证 2026-12-23 通过。曾用名 recede、StepBack，2026-12-23 改为 DesktopTilt。
 
-- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`（两个都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
+- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`，Tab 和单独的 Shift 是 `vdprobe leave`，设置程序是 `test\settings.ps1`（用 UI Automation 操作界面；`DesktopTiltSettings.exe` 也要放进虚拟机）（都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
 - 主机基准（RTX 5080，2560×1440，180 Hz，HDR 关，改名前的同一份代码）：按键到第一帧上屏中位 14.8 ms；帧间隔中位 5.56、p99 5.71 ms。原始数据在 `bin\bench.txt`、`bin\bench-frames.csv`。
 - 已知：每次打开后 33–54 ms 处固定有一帧晚到（11.2 ms），原因没查。怀疑是窗口捕获启动，或系统切换显示方式。
 - 预览里多一个鼠标、右上角弹 NVIDIA 提示，这两个现象只在主机上出现过，虚拟机里复现不了；对应的 `own_pointer`、`block_injected` 要在主机上确认效果。

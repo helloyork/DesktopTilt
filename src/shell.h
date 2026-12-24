@@ -2,15 +2,8 @@
 #pragma once
 static std::wstring g_hkName, g_recName; static bool g_escOk = false; static UINT g_taskbarMsg;
 
-static const std::pair<const char*, UINT> kNames[] = {{"UP", VK_UP}, {"DOWN", VK_DOWN}, {"LEFT", VK_LEFT}, {"RIGHT", VK_RIGHT}, {"ENTER", VK_RETURN}, {"ESC", VK_ESCAPE}, {"HOME", VK_HOME}, {"END", VK_END}, {"PAGEUP", VK_PRIOR}, {"PAGEDOWN", VK_NEXT}, {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE}, {"BACKSPACE", VK_BACK}};
-struct Key { UINT mod = 0, vk = 0; }; static Key g_layKey;
-static bool ParseKey(std::string s, UINT& mod, UINT& key) {
-    mod = 0; key = 0; for (auto& c : s) c = (char)toupper((unsigned char)c); size_t i = 0;
-    while (i <= s.size()) { size_t e = s.find('+', i); if (e == std::string::npos) e = s.size(); std::string t = s.substr(i, e - i); t.erase(0, t.find_first_not_of(' ')); while (!t.empty() && t.back() == ' ') t.pop_back(); i = e + 1;
-        if (t == "CTRL") mod |= MOD_CONTROL; else if (t == "ALT") mod |= MOD_ALT; else if (t == "SHIFT") mod |= MOD_SHIFT; else if (t == "WIN") mod |= MOD_WIN; else if (t == "TAB") key = VK_TAB; else if (t == "SPACE") key = VK_SPACE; else if (t == "`") key = VK_OEM_3; else if (auto n = std::find_if(std::begin(kNames), std::end(kNames), [&](auto& p) { return t == p.first; }); n != std::end(kNames)) key = n->second;
-        else if (t.size() == 1 && isalnum((unsigned char)t[0])) key = t[0]; else if (t[0] == 'F' && atoi(t.c_str() + 1) >= 1 && atoi(t.c_str() + 1) <= 24) key = VK_F1 + atoi(t.c_str() + 1) - 1; else return false; }
-    return key != 0;
-}
+#include "keys.h"
+static Key g_layKey;
 static std::wstring Exe(HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return L"?"; wchar_t b[MAX_PATH] = {}; DWORD n = MAX_PATH; QueryFullProcessImageNameW(p, 0, b, &n); CloseHandle(p); std::wstring s = b; return s.substr(s.find_last_of(L'\\') + 1); }
 // block_fullscreen: 1 = only a game that owns the screen, nothing can be shown over it; 2 = any full-screen window.
 static bool FullscreenForeground(std::wstring& why) {
@@ -26,16 +19,25 @@ static bool FullscreenForeground(std::wstring& why) {
 // window run as administrator is in front; the registered hotkey still works then.
 // Win kept down after opening the view: Tab and Shift+Tab (hold_next, hold_prev) go through the cards,
 // letting go of Win takes the chosen one. With a single Tab the view just stays.
-static Key g_holdKey[2];
+static std::atomic<Key> g_holdKey[2]; static std::atomic<UINT> g_layTap{0}; static std::atomic<bool> g_takeTab{false};
+// Shift (or Ctrl) pressed and let go of with nothing in between, while the view is up: the layout key.
+static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
+    static bool tap = false, held = false; static double at = 0; const UINT lay = g_layTap; if (!lay || k.vkCode == 0xE8) return; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
+    const bool mine = lay == VK_SHIFT ? k.vkCode == VK_LSHIFT || k.vkCode == VK_RSHIFT || k.vkCode == VK_SHIFT : k.vkCode == VK_LCONTROL || k.vkCode == VK_RCONTROL || k.vkCode == VK_CONTROL; if (!mine) { if (down) tap = false; return; }
+    if (!down) { held = false; if (tap && g_visible && !g_closing && NowMs() - at < 600) PostMessageW(g_hwnd, WM_HOTKEY, HK_LAYOUT, 0); tap = false; return; }
+    if (held) return; held = true; at = NowMs(); tap = g_visible && !g_closing && !on(VK_LWIN) && !on(VK_RWIN) && !on(VK_MENU) && !on(lay == VK_SHIFT ? VK_CONTROL : VK_SHIFT);
+    if (tap) { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); }   // an unused key, or the input method of the window behind would switch language
+}
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     static bool win = false, hold = false; static DWORD held = 0; static int steps = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
+    LayoutTap(*k, w == WM_KEYDOWN || w == WM_SYSKEYDOWN);
     if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) { if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { if (!win) hold = false; win = true; } else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } win = hold = false; } return CallNextHookEx(nullptr, code, w, l); }
-    if (k->vkCode != VK_TAB && k->vkCode != g_holdKey[0].vk && k->vkCode != g_holdKey[1].vk) return CallNextHookEx(nullptr, code, w, l);
+    const Key hk[2] = {g_holdKey[0], g_holdKey[1]}; if (k->vkCode != VK_TAB && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) return CallNextHookEx(nullptr, code, w, l);
     const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
     if (!down) { if (held != k->vkCode) return CallNextHookEx(nullptr, code, w, l); held = 0; return 1; } if (held == k->vkCode) return 1;
     if (!(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU)) return CallNextHookEx(nullptr, code, w, l);
-    const bool shift = on(VK_SHIFT); int go = 0; if (hold && (g_visible || NowMs() - at < 1000)) for (int i = 0; i < 2; ++i) if (k->vkCode == g_holdKey[i].vk && shift == ((g_holdKey[i].mod & MOD_SHIFT) != 0)) go = i ? -1 : 1;
-    const bool more = go != 0; if (!more && (k->vkCode != VK_TAB || shift)) return CallNextHookEx(nullptr, code, w, l);
+    const bool shift = on(VK_SHIFT); int go = 0; if (hold && (g_visible || NowMs() - at < 1000)) for (int i = 0; i < 2; ++i) if (k->vkCode == hk[i].vk && shift == ((hk[i].mod & MOD_SHIFT) != 0)) go = i ? -1 : 1;
+    const bool more = go != 0; if (!more && (k->vkCode != VK_TAB || shift || !g_takeTab)) return CallNextHookEx(nullptr, code, w, l);
     std::wstring why; if (!more && !g_visible && g_r.t.blockFs && FullscreenForeground(why)) return CallNextHookEx(nullptr, code, w, l);   // a game keeps the system's Win+Tab
     held = k->vkCode; INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT));   // an unused key, or letting go of Win would open Start
     if (more) { ++steps; PostMessageW(g_hwnd, WM_APP_HOLD, go > 0 ? 1 : 2, 0); }   // after the message that opens the view
@@ -43,14 +45,20 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
         steps = 0; at = NowMs(); PostMessageW(g_hwnd, WM_HOTKEY, HK_TOGGLE, 0); } return 1;
 }
 static DWORD WINAPI HookThread(void* ok) {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0); *(int*)ok = h ? 1 : -1; if (!h) return 0; MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
+    MSG q; PeekMessageW(&q, nullptr, 0, 0, PM_NOREMOVE); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0); *(int*)ok = h ? 1 : -1; if (!h) return 0; MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); UnhookWindowsHookEx(h); return 0;
 }
-// Up, down, left, right, choose, and the layout key: plain keys, so only while the view is up and not
+static HANDLE g_hook; static DWORD g_hookId;
+static bool Hook(bool on) {   // true: it is there
+    if (on == (g_hook != nullptr)) return on;
+    if (!on) { PostThreadMessageW(g_hookId, WM_QUIT, 0, 0); WaitForSingleObject(g_hook, 1000); CloseHandle(g_hook); g_hook = nullptr; return false; }
+    static int hooked; hooked = 0; g_hook = CreateThread(nullptr, 0, HookThread, &hooked, 0, &g_hookId); for (int w = 0; !*(volatile int*)&hooked && w < 200; ++w) Sleep(5); if (hooked > 0) return true; CloseHandle(g_hook); g_hook = nullptr; return false;
+}
+// Up, down, left, right, choose, choose or leave, and the layout key unless it is a lone Shift: plain keys, so only while the view is up and not
 // on its way back.
-static Key g_navKey[5]; static bool g_navOn = false;
+static const int kNavKeys = 6; static Key g_navKey[kNavKeys]; static bool g_navOn = false;
 static void NavKeys(bool on) {
     if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
-    for (int i = 0; i < 5; ++i) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 2 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
+    for (int i = 0; i < kNavKeys; ++i) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 2 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
 }
 static void ViewKeys(bool on) {
     if (on) { if (!g_escOk) { g_escOk = RegisterHotKey(g_hwnd, HK_ESC, MOD_NOREPEAT, VK_ESCAPE) != 0; if (!g_escOk) Log(L"Esc is taken by another program; the watchdog polls it instead"); } }
@@ -64,10 +72,11 @@ static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
     NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = LoadIconW(nullptr, IDI_APPLICATION); swprintf_s(n.szTip, L"DesktopTilt（%ls）%ls", g_hkName.c_str(), g_rec.Busy() ? L" · 正在录制" : L"");
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
+static void CheckSettings();
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     switch (m) {
-    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_CLOSE); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); else if (w == HK_REC) Post(CMD_REC); else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_STEP, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4) Post(CMD_PICK); return 0;
+    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_CLOSE); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); else if (w == HK_REC) Post(CMD_REC); else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_STEP, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_CLOSE); return 0;
@@ -76,8 +85,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_REC: { std::unique_ptr<std::wstring> f((std::wstring*)l); if (!g_quit) Tray(NIM_MODIFY, w ? (L"录制已保存：" + *f).c_str() : L"录制失败，见 DesktopTilt.log。", !w); return 0; }
     case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT && w != CMD_REC) return 0;   // any program may send this
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); AppendMenuW(u, MF_STRING, 3, ((g_rec.Busy() ? L"停止录制" : L"开始录制演示") + g_recName).c_str()); AppendMenuW(u, MF_STRING, 1, L"打开参数文件"); AppendMenuW(u, MF_STRING, 2, L"退出"); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (r == 3) Post(CMD_REC); } return 0;
-    case WM_TIMER: g_uiBeat = NowMs(); if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
+    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); AppendMenuW(u, MF_STRING, 3, ((g_rec.Busy() ? L"停止录制" : L"开始录制演示") + g_recName).c_str()); AppendMenuW(u, MF_STRING, 1, L"设置…"); AppendMenuW(u, MF_STRING, 2, L"退出"); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (r == 3) Post(CMD_REC); } return 0;
+    case WM_TIMER: g_uiBeat = NowMs(); CheckSettings(); if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
     case WM_MOUSEMOVE: { g_over = true; g_mx = GET_X_LPARAM(l); g_my = GET_Y_LPARAM(l); TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
@@ -101,14 +110,19 @@ static DWORD WINAPI Watchdog(void*) {
 }
 static LONG WINAPI Crash(EXCEPTION_POINTERS*) { TerminateProcess(GetCurrentProcess(), 100); return EXCEPTION_EXECUTE_HANDLER; }
 
-// Every key is a setting of its own, empty = not used. Read once, at the start.
-static void SetupKeys() {
-    const Config& c = g_r.cfg; std::string bad; auto name = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+// Every key is a setting of its own, empty = not used. Again when the file has changed.
+static bool g_traySet = false;
+static void SetupKeys(const Config& c) {
+    UnregisterHotKey(g_hwnd, HK_TOGGLE); UnregisterHotKey(g_hwnd, HK_REC); g_hkName.clear(); g_recName.clear(); g_hkMod = g_hkKey = 0;
+    std::string bad; auto name = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
     auto get = [&](const char* k, const char* def) { Key r; const std::string s = c.S(k, def); if (!s.empty() && !ParseKey(s, r.mod, r.vk)) { r = {}; bad += std::string(k) + " "; } return r; };
-    g_layKey = get("layout_key", "Tab"); const char* nav[5][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}}; for (int i = 0; i < 5; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
+    std::string lay = c.S("layout_key", "Shift"); if (lay == "Tab" && !c.kv.count("key_leave")) lay = "Shift";   // a file from before Tab had another use
+    g_layTap = LoneMod(lay); g_layKey = {}; if (!g_layTap && !lay.empty() && !ParseKey(lay, g_layKey.mod, g_layKey.vk)) { g_layKey = {}; bad += "layout_key "; }
+    const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
     std::wstring hook; bool ok = false; std::string tried;
-    if (c.F("take_win_tab", 1) != 0) { static int hooked = 0; CloseHandle(CreateThread(nullptr, 0, HookThread, &hooked, 0, nullptr)); for (int w = 0; !*(volatile int*)&hooked && w < 200; ++w) Sleep(5); if (hooked > 0) hook = L"Win+Tab"; else tried += "Win+Tab "; }
+    g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(g_takeTab || g_layTap); if (!hooked && g_layTap) tried += lay + " ";
+    if (g_takeTab) { if (hooked) hook = L"Win+Tab"; else tried += "Win+Tab "; }
     // One key and a spare; a list, as in older settings files, works too.
     std::string list = c.S("hotkey", "Win+Shift+Q") + "," + c.S("hotkey_spare", "Ctrl+Alt+D");
     for (size_t i = 0; i < list.size() && !ok;) {
@@ -119,12 +133,30 @@ static void SetupKeys() {
     if (!hook.empty()) { g_hkName = ok ? hook + L" / " + g_hkName : hook; if (!ok) { g_hkMod = MOD_WIN; g_hkKey = VK_TAB; } ok = true; }
     { const Key r = get("record_key", "Ctrl+Alt+F9"); if (r.vk) { const std::string s = c.S("record_key", "Ctrl+Alt+F9"); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = L"（" + name(s) + L"）"; else Log(L"record key %hs unavailable", s.c_str()); } }
     Log(L"hotkey %ls (unavailable: %hs)", ok ? g_hkName.c_str() : L"none", tried.empty() ? "-" : tried.c_str()); if (!bad.empty()) Log(L"keys not understood: %hs", bad.c_str());
-    Tray(NIM_ADD); if (!ok) Tray(NIM_MODIFY, L"没有可用的快捷键。在 DesktopTilt.ini 里改 hotkey，然后重新启动。"); else if (!bad.empty()) Tray(NIM_MODIFY, (L"这些键位看不懂，没有生效：" + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (L"首选快捷键被占用，改用 " + g_hkName).c_str());
+    Tray(g_traySet ? NIM_MODIFY : NIM_ADD); g_traySet = true; if (!ok) Tray(NIM_MODIFY, L"没有可用的快捷键。右键点这个图标，在设置里换一个。"); else if (!bad.empty()) Tray(NIM_MODIFY, (L"这些键位看不懂，没有生效：" + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (L"首选快捷键被占用，改用 " + g_hkName).c_str());
+}
+// The settings file, looked at five times a second: only its time, which costs next to nothing. Keys
+// count at once; how things look is read on every opening anyway. block_injected holds for the life of a
+// process, so that one starts the program again.
+static HANDLE g_mutex; static std::wstring g_args; static Config g_uiCfg;
+static void CheckSettings() {
+    static FILETIME last{}; if (g_visible || g_quit || !g_traySet) return; WIN32_FILE_ATTRIBUTE_DATA d{}; if (!GetFileAttributesExW(g_uiCfg.path.c_str(), GetFileExInfoStandard, &d)) return;
+    const bool still = !CompareFileTime(&d.ftLastWriteTime, &last); last = d.ftLastWriteTime; if (!still) return;   // being written: the next time
+    static bool again = false; const std::map<std::string, std::string> old = g_uiCfg.kv;
+    if (g_uiCfg.Reload()) {
+        auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
+        bool keys = false; for (const char* k : {"take_win_tab", "hotkey", "hotkey_spare", "record_key", "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
+        if (differs("block_injected")) again = true;
+    }
+    if (!again || g_rec.Busy()) return; again = false;
+    Log(L"starting again, for block_injected"); Hook(false); UnregisterHotKey(g_hwnd, HK_TOGGLE); UnregisterHotKey(g_hwnd, HK_REC); CloseHandle(g_mutex); g_mutex = nullptr;
+    std::wstring args = g_args; if (const size_t u = args.find(L"--unsealed"); u != std::wstring::npos) args.erase(u, 10); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else { g_mutex = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); SetupKeys(g_uiCfg); }
 }
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
     HANDLE mx = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED) {   // denied: the installed one, run as administrator
-        if (HWND h = FindWindowW(L"DesktopTilt.overlay", nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : has(L"--record") ? CMD_REC : CMD_TOGGLE, 0); return 0; } (void)mx;
+        if (HWND h = FindWindowW(L"DesktopTilt.overlay", nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : has(L"--record") ? CMD_REC : CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
     if (has(L"--quit") || has(L"--record")) return 0;   // these talk to a running one
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); SetUnhandledExceptionFilter(Crash); SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Never run throttled just because whatever started it was.
@@ -147,7 +179,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, L"Direct3D 初始化失败，见 DesktopTilt.log。", L"DesktopTilt", MB_ICONERROR); return 1; }
-    SetupKeys();
+    g_uiCfg.Reload(); SetupKeys(g_uiCfg);
     g_rec.done = [](bool ok, const std::wstring& f) { PostMessageW(g_hwnd, WM_APP_REC, ok, (LPARAM) new std::wstring(f)); };
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
     g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks");

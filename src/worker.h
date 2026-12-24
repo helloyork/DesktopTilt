@@ -70,9 +70,9 @@ struct Wallpapers {
 };
 static void WorkerMain() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    Painter p; if (!p.Init(g_r.dev.Get())) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; const float gap = g_r.t.colGap;
+    Painter p; if (!p.Init(g_r.dev.Get())) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
     Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); wp.Get(L""); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
-    { CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, g_r.t.colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }
+    auto layoutB = [&] { CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }; layoutB();
     CardPainter sp{p, S, g_r.t.pinW}; { const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A); std::lock_guard<std::mutex> k(g_r.setM); g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; }
     g_workReady = true; int seen = 0;
     // One pass over all windows. The first after opening makes the cards; the later ones, four times a
@@ -84,6 +84,7 @@ static void WorkerMain() {
             if (g_quit) return; seen = g_workGen; g_workSoon = false;
         }
         if (!g_visible && !g_r.open) continue;
+        sp.W = g_r.t.pinW; if (cp.W != g_r.t.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = g_r.t.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); }   // settings changed since the last opening
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
         auto valid = [&] { if (!g_r.open || gen <= g_r.openGen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening and the same desktops
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
