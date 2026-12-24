@@ -54,6 +54,19 @@ struct IniFile {
         if (!tail.empty()) head.append(head.size() + 1 < e ? e - head.size() : 1, ' ');      // the comment stays where it was
         l = head + tail; if (at >= 0) v[at] = l; else { while (!v.empty() && v.back().empty()) v.pop_back(); v.push_back(l); v.push_back(""); }
     }
+    // An update: the new file, with its comments and entries, and the values the old one had. The only
+    // place where the rules for older files are written down; test\setup.ps1 has the cases.
+    static std::string Merge(const std::string& old, const std::string& fresh) {
+        std::map<std::string, std::string> have; std::string k, x; for (auto& l : Lines(old)) if (Split(l, k, x)) have[k] = x;
+        if (have["hotkey"].find(',') != std::string::npos) {   // it used to be a list, with Win+Tab in it
+            bool tab = false; std::vector<std::string> v; const std::string list = have["hotkey"]; for (size_t i = 0; i <= list.size();) { size_t e = list.find(',', i); if (e == std::string::npos) e = list.size(); const std::string t = Trim(list.substr(i, e - i)); i = e + 1; if (t == "Win+Tab") tab = true; else if (!t.empty()) v.push_back(t); }
+            if (!have.count("take_win_tab")) have["take_win_tab"] = tab ? "1" : "0"; have["hotkey"] = v.empty() ? "" : v[0]; have["hotkey_spare"] = v.size() > 1 ? v[1] : "";
+        } else if (have["hotkey"].empty() && !Has(old, "hotkey")) have.erase("hotkey");
+        if (have.count("layout_key") && have.count("record_key") && have["record_key"] == "Ctrl+Alt+F9") have.erase("record_key");   // the default of the versions that had a layout_key; none is set now
+        bool bom, crlf; auto v = Lines(fresh, &bom, &crlf); const auto ship = v; for (auto& h : have) if (Find(ship, h.first, x) && x != h.second) Put(v, ship, h.first, h.second);
+        std::string t = bom ? "\xEF\xBB\xBF" : ""; for (size_t i = 0; i < v.size(); ++i) { t += v[i]; if (i + 1 < v.size()) t += crlf ? "\r\n" : "\n"; } return t;
+    }
+    static bool Has(const std::string& text, const std::string& key) { std::string v; return Find(Lines(text), key, v); }
     // All or nothing: written beside the file, then put in its place.
     bool Save() {
         if (pending.empty()) return true; Load(); const auto ship = Lines(shipped); for (auto& p : pending) Put(lines, ship, p.first, p.second);

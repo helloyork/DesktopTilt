@@ -1,0 +1,21 @@
+// Icon and file properties, the same for every program. Include it after #define DT_FILE and DT_DESC.
+// English: what Explorer and Task Manager show is one text for everybody.
+#include <winver.h>
+#include "version.h"
+#include "..\\assets\\icon\\icon.rc"
+1 VERSIONINFO
+FILEVERSION DT_VERSION_MAJOR, DT_VERSION_MINOR, DT_VERSION_PATCH, 0
+PRODUCTVERSION DT_VERSION_MAJOR, DT_VERSION_MINOR, DT_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+{
+  BLOCK "StringFileInfo" { BLOCK "040904B0" {
+    VALUE "CompanyName", DT_COMPANY
+    VALUE "FileDescription", DT_DESC
+    VALUE "FileVersion", DT_VERSION
+    VALUE "ProductName", "DesktopTilt"
+    VALUE "ProductVersion", DT_VERSION
+    VALUE "OriginalFilename", DT_FILE
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x0409, 1200 }
+}

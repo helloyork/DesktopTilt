@@ -8,6 +8,7 @@ public static class N {
  [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int i, uint m, uint v); [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int i); [DllImport("user32")] static extern bool SetProcessDPIAware();
  public static bool Free(uint m, uint v) { bool f = RegisterHotKey(IntPtr.Zero, 5, m, v); if (f) UnregisterHotKey(IntPtr.Zero, 5); return f; }
  public static void Keys(params byte[] k) { foreach (var b in k) { keybd_event(b, 0, (uint)(b == 0x5B ? 1 : 0), UIntPtr.Zero); Thread.Sleep(30); } for (int i = k.Length - 1; i >= 0; i--) { keybd_event(k[i], 0, (uint)(2 | (k[i] == 0x5B ? 1 : 0)), UIntPtr.Zero); Thread.Sleep(30); } }
+ [DllImport("user32")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32")] public static extern int GetMenuItemCount(IntPtr m); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr m, uint i, System.Text.StringBuilder s, int n, uint f);
  public static bool Up() { return IsWindowVisible(FindWindow("DesktopTilt.overlay", null)); } public static IntPtr Win() { return FindWindow("DesktopTilt.settings", null); }
 }
 '@
@@ -20,8 +21,14 @@ function Item($name, $n = 0) { $all = @($w.FindAll($T::Descendants, (New-Object 
 function Press($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -m 250 }
 function Flip($e) { $e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
 function Slide($e, $v) { $e.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).SetValue($v) }
+function Names { @($w.FindAll($T::Descendants, [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name } | ? { $_ }) }
+function Pick($e, $down) { Press $e; Start-Sleep -m 300; for ($i = 0; $i -lt 3; $i++) { [N]::Keys(0x26) }; for ($i = 0; $i -lt $down; $i++) { [N]::Keys(0x28) }; [N]::Keys(0x0D); Start-Sleep 2 }   # opens the list, up to its top, down, Enter
+function Tray-Menu {   # the texts of the tray menu, and closes it
+  $null = [N]::PostMessage([N]::FindWindow('DesktopTilt.overlay', [NullString]::Value), 0x8002, [IntPtr]1, [IntPtr]0x205); Start-Sleep -m 900; $h = [N]::FindWindow('#32768', [NullString]::Value); $r = ''
+  if ($h -ne [IntPtr]::Zero) { $m = [N]::SendMessage($h, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero); for ($i = 0; $i -lt [N]::GetMenuItemCount($m); $i++) { $b = New-Object Text.StringBuilder 200; $null = [N]::GetMenuString($m, $i, $b, 200, 0x400); $r += "$b|" }; $null = [N]::PostMessage($h, 0x100, [IntPtr]0x1B, [IntPtr]::Zero); Start-Sleep -m 400 }; $r
+}
 function Says($e) { $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
-$keep = gc DesktopTilt.ini -raw -Encoding UTF8
+$first = gc DesktopTilt.ini -raw -Encoding UTF8; $keep = $first -replace '(?m)^language = auto', 'language = zh'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $keep)   # this Windows is English, the names below are not
 try {
   Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
   Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (gps DesktopTilt).Id
@@ -55,5 +62,12 @@ try {
   # ---- the one that needs a restart
   Open 4; Flip (Item '阻止第三方组件注入'); Start-Sleep 4; $n = @(gps DesktopTilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
   Check 'no left-over file' (!(Test-Path DesktopTilt.ini.new)); $d = Compare-Object ($keep -split "`r?`n") ((gc DesktopTilt.ini -raw -Encoding UTF8) -split "`r?`n"); Check 'only the changed lines differ' (@($d | ? { $_.SideIndicator -eq '=>' }).Count -eq 3) ($d | Out-String)
-} catch { $script:bad++; "FAIL: $_ $($_.InvocationInfo.ScriptLineNumber)" } finally { Close-It; Start-Process .\DesktopTilt.exe --quit -Wait; Start-Sleep 1; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $keep) }
+  # ---- the other language, chosen in the window: both programs change where they stand
+  $id = (gps DesktopTilt).Id; $m = Tray-Menu; Check 'tray menu in Chinese' ($m -match '开始录制' -and $m -match '设置' -and $m -match '退出') $m
+  Open 5; $set = (gps DesktopTiltSettings).Id; Pick (Item '语言') 2; Check 'English: saved' ((Ini language) -eq 'en') (Ini language); $script:w = $A::FromHandle([N]::Win()); Check 'the window speaks it' ($w.Current.Name -eq 'DesktopTilt Settings' -and (Item 'Language')) $w.Current.Name
+  $han = @(Names | ? { $_ -match '[\u4e00-\u9fff]' -and $_ -notmatch '^(简体中文|语言)$' }); Check 'nothing Chinese is left on the page' (!$han) ($han -join ' / '); Check 'no restart of either' ((gps DesktopTilt).Id -eq $id -and (gps DesktopTiltSettings).Id -eq $set); $m = Tray-Menu; Check 'tray menu in English' ($m -match 'Start recording' -and $m -match 'Settings' -and $m -match 'Exit') $m
+  Close-It; foreach ($p in 0..5) { Open $p; $han = @(Names | ? { $_ -match '[\u4e00-\u9fff]' -and $_ -notmatch '^(简体中文|语言)$' }); Check "page $p is English" (!$han) ($han -join ' / '); if ($p -lt 5) { Close-It } }
+  $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^language = en', 'language = zh'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 3; $script:w = $A::FromHandle([N]::Win()); Check 'changed in Notepad: back to Chinese' ($w.Current.Name -eq 'DesktopTilt 设置' -and (Item '语言')) $w.Current.Name
+  Pick (Item '语言') 0; $script:w = $A::FromHandle([N]::Win()); Check 'as Windows: English here' ((Ini language) -eq 'auto' -and $w.Current.Name -eq 'DesktopTilt Settings') "$(Ini language) $($w.Current.Name)"; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'and the keys still work' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
+} catch { $script:bad++; "FAIL: $_ $($_.InvocationInfo.ScriptLineNumber)" } finally { Close-It; Start-Process .\DesktopTilt.exe --quit -Wait; Start-Sleep 1; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $first) }
 "$script:bad failed"

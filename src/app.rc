@@ -1,0 +1,3 @@
+#define DT_FILE "DesktopTilt.exe"
+#define DT_DESC "DesktopTilt"
+#include "version.rc"

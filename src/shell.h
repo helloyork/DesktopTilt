@@ -68,8 +68,10 @@ static void ViewKeys(bool on) {
 static void Toggle() {
     if (!g_visible) { std::wstring w; if (g_r.t.blockFs && FullscreenForeground(w)) { Log(L"ignored: full screen (%ls)", w.c_str()); return; } g_uiBeat = NowMs(); ViewKeys(true); } Post(CMD_TOGGLE);
 }
+static std::wstring WithKey(std::wstring text, const std::wstring& key) { return key.empty() ? text : text + TR(L"（", L" (") + key + TR(L"）", L")"); }
 static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
-    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = LoadIconW(nullptr, IDI_APPLICATION); swprintf_s(n.szTip, L"DesktopTilt（%ls）%ls", g_hkName.c_str(), g_rec.Busy() ? L" · 正在录制" : L"");
+    static const HICON icon = [] { const UINT d = GetDpiForSystem(); return (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kAppIcon), IMAGE_ICON, GetSystemMetricsForDpi(SM_CXSMICON, d), GetSystemMetricsForDpi(SM_CYSMICON, d), 0); }();
+    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; swprintf_s(n.szTip, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), g_rec.Busy() ? TR(L" · 正在录制", L" · Recording") : L"");
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
 static void CheckSettings();
@@ -82,10 +84,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_ESC: Post(CMD_CLOSE); return 0;
     case WM_APP_HOLD: if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
-    case WM_APP_REC: { std::unique_ptr<std::wstring> f((std::wstring*)l); if (!g_quit) Tray(NIM_MODIFY, w ? (L"录制已保存：" + *f).c_str() : L"录制失败，见 DesktopTilt.log。", !w); return 0; }
+    case WM_APP_REC: { std::unique_ptr<std::wstring> f((std::wstring*)l); if (!g_quit) Tray(NIM_MODIFY, w ? (TR(L"录制已保存：", L"Recording saved: ") + *f).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !w); return 0; }
     case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT && w != CMD_REC) return 0;   // any program may send this
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); AppendMenuW(u, MF_STRING, 3, ((g_rec.Busy() ? L"停止录制" : L"开始录制演示") + g_recName).c_str()); AppendMenuW(u, MF_STRING, 1, L"设置…"); AppendMenuW(u, MF_STRING, 2, L"退出"); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (r == 3) Post(CMD_REC); } return 0;
+    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str()); AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (r == 3) Post(CMD_REC); } return 0;
     case WM_TIMER: g_uiBeat = NowMs(); CheckSettings(); if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
@@ -131,9 +133,9 @@ static void SetupKeys(const Config& c) {
         if (!(g_hkMod == (MOD_CONTROL | MOD_ALT) && g_hkKey == 'J') && RegisterHotKey(g_hwnd, HK_TOGGLE, g_hkMod | MOD_NOREPEAT, g_hkKey)) { ok = true; g_hkName = name(k); } else tried += k + " ";
     }
     if (!hook.empty()) { g_hkName = ok ? hook + L" / " + g_hkName : hook; if (!ok) { g_hkMod = MOD_WIN; g_hkKey = VK_TAB; } ok = true; }
-    { const Key r = get("record_key", ""); if (r.vk) { const std::string s = c.S("record_key", ""); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = L"（" + name(s) + L"）"; else Log(L"record key %hs unavailable", s.c_str()); } }
+    { const Key r = get("record_key", ""); if (r.vk) { const std::string s = c.S("record_key", ""); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = name(s); else Log(L"record key %hs unavailable", s.c_str()); } }
     Log(L"hotkey %ls (unavailable: %hs)", ok ? g_hkName.c_str() : L"none", tried.empty() ? "-" : tried.c_str()); if (!bad.empty()) Log(L"keys not understood: %hs", bad.c_str());
-    Tray(g_traySet ? NIM_MODIFY : NIM_ADD); g_traySet = true; if (!ok) Tray(NIM_MODIFY, L"没有可用的快捷键。右键点这个图标，在设置里换一个。"); else if (!bad.empty()) Tray(NIM_MODIFY, (L"这些键位看不懂，没有生效：" + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (L"首选快捷键被占用，改用 " + g_hkName).c_str());
+    Tray(g_traySet ? NIM_MODIFY : NIM_ADD); g_traySet = true; if (!ok) Tray(NIM_MODIFY, TR(L"没有可用的快捷键。请右键单击此图标，在“设置”中更改。", L"No shortcut is available. Right-click this icon and choose another one in Settings.")); else if (!bad.empty()) Tray(NIM_MODIFY, (TR(L"以下快捷键设置无效，未生效：", L"These shortcut settings are not valid and are not used: ") + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (TR(L"首选快捷键已被占用，已改用 ", L"The preferred shortcut is in use. Using instead: ") + g_hkName).c_str());
 }
 // The settings file, looked at five times a second: only its time, which costs next to nothing. Keys
 // count at once; how things look is read on every opening anyway. block_injected holds for the life of a
@@ -145,6 +147,7 @@ static void CheckSettings() {
     static bool again = false; const std::map<std::string, std::string> old = g_uiCfg.kv;
     if (g_uiCfg.Reload()) {
         auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
+        if (differs("language")) { g_zh = ZhFor(g_uiCfg.S("language", "auto")); Tray(NIM_MODIFY); }
         bool keys = false; for (const char* k : {"take_win_tab", "hotkey", "hotkey_spare", "record_key", "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
         if (differs("block_injected")) again = true;
     }
@@ -156,7 +159,7 @@ static void CheckSettings() {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
     HANDLE mx = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED) {   // denied: the installed one, run as administrator
-        if (HWND h = FindWindowW(L"DesktopTilt.overlay", nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : has(L"--record") ? CMD_REC : CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
+        if (HWND h = FindWindowW(kOverlayClass, nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : has(L"--record") ? CMD_REC : CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
     if (has(L"--quit") || has(L"--record")) return 0;   // these talk to a running one
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); SetUnhandledExceptionFilter(Crash); SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Never run throttled just because whatever started it was.
@@ -167,8 +170,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     // which display drivers are, may load. If a driver is not, start again without this.
     bool sealed = false; { Config c; c.Reload(); if (c.F("block_injected", 1) != 0 && !has(L"--unsealed")) { PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sp{}; sp.MicrosoftSignedOnly = 1; sealed = SetProcessMitigationPolicy(ProcessSignaturePolicy, &sp, sizeof sp) != 0; } }
     winrt::init_apartment(winrt::apartment_type::single_threaded); MoveFileExW((ExeDir() + L"DesktopTilt.log").c_str(), (ExeDir() + L"DesktopTilt.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
-    g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
-    WNDCLASSW wc{}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"DesktopTilt.overlay"; RegisterClassW(&wc);
+    g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_zh = ZhFor(g_r.cfg.S("language", "auto")); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    WNDCLASSW wc{}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kOverlayClass; RegisterClassW(&wc);
     // Never activated: taking the focus would grey out the title bar of the active window, which
     // would be visible in the picture at both ends. Keys come in as hotkeys while it is up.
     g_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"DesktopTilt", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, inst, nullptr);
@@ -178,7 +181,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_testPlain = has(L"--align ");
     if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
-        MessageBoxW(nullptr, L"Direct3D 初始化失败，见 DesktopTilt.log。", L"DesktopTilt", MB_ICONERROR); return 1; }
+        MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
     g_uiCfg.Reload(); SetupKeys(g_uiCfg);
     g_rec.done = [](bool ok, const std::wstring& f) { PostMessageW(g_hwnd, WM_APP_REC, ok, (LPARAM) new std::wstring(f)); };
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops

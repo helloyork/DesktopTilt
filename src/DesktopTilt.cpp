@@ -3,7 +3,9 @@
 // Threads: UI (window, hotkeys, tray), render (capture, animation, drawing), worker (window
 // list, card textures, window captures), desks (virtual desktops), watchdog (kills the process if the overlay is up and
 // something stopped moving).
+#include "app.h"
 #include "cards.h"
+#include "lang.h"
 #include "shaders.h"
 #include <array>
 #include <avrt.h>
@@ -33,6 +35,7 @@
 enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_REC, WM_APP_NAV, WM_APP_HOLD };
 enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_REC, HK_NAV /* and the next five */ };
 enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_REC, CMD_NAV, CMD_PICK, CMD_STEP };
+static_assert(WM_APP_CMD == WM_APP_COMMAND && CMD_TOGGLE == kCommandToggle && CMD_QUIT == kCommandQuit);   // the other programs send these
 static constexpr bool kWidgets = false;   // the second layout, with cards for a clock, music and volume: only placeholders so far, so not in the first version
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
 

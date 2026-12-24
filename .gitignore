@@ -5,5 +5,6 @@
 /bin/*
 # the settings file ships with the program; the benchmark is quoted in the README
 !/bin/DesktopTilt.ini
+!/bin/DesktopTilt.en.ini
 !/bin/bench.txt
 !/bin/bench-frames.csv

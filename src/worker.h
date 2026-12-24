@@ -95,7 +95,7 @@ static void WorkerMain() {
         auto sync = [&](int q, const std::vector<const WinInfo*>& mine) {
             CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; if (!fresh) old = g_r.sets[q]; h = g_r.setH[q]; }
             if (fresh && q != kSetPin) { const float m = std::max(1.f, (float)std::count_if(mine.begin(), mine.end(), [&](const WinInfo* w) { return !isPin(w->h); })); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
-            Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? L"桌面 " + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
+            Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? TR(L"桌面 ", L"Desktop ") + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
             std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || now[i]->title != w.title || now[i]->minimized != w.minimized) now[i] = q == kSetPin ? sp.Small(w) : cp.Window(w, h); }
 
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;

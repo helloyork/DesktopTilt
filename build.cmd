@@ -8,7 +8,8 @@ set F=/nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /MT /DUNICODE /D_UNICODE /DNOMINMA
 if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
 if "%1"=="settings" goto settings
-cl %F% src\DesktopTilt.cpp /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+rc /nologo /fo obj\app.res src\app.rc || exit /b 1
+cl %F% src\DesktopTilt.cpp obj\app.res /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
 if "%1"=="main" exit /b 0
 :settings
 rc /nologo /fo obj\settings.res src\settings.rc || exit /b 1
