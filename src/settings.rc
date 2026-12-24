@@ -2,5 +2,10 @@
 #define DT_DESC "DesktopTilt Settings"
 #include "version.rc"
 // The settings file as it ships, with Chinese and with English comments: the defaults.
+#ifdef DESKTOPTILT_RECORDING
+1 RCDATA "..\\bin-recording\\DesktopTilt.ini"
+2 RCDATA "..\\bin-recording\\DesktopTilt.en.ini"
+#else
 1 RCDATA "..\\bin\\DesktopTilt.ini"
 2 RCDATA "..\\bin\\DesktopTilt.en.ini"
+#endif

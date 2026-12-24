@@ -32,9 +32,9 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_REC, WM_APP_NAV, WM_APP_HOLD };
-enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_REC, HK_NAV /* and the next five */ };
-enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_REC, CMD_NAV, CMD_PICK, CMD_STEP };
+enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD IF_RECORDING(, WM_APP_REC) };
+enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_NAV /* and the next five */ IF_RECORDING(, HK_REC = HK_NAV + 6) };
+enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_NAV, CMD_PICK, CMD_STEP IF_RECORDING(, CMD_REC) };
 static_assert(WM_APP_CMD == WM_APP_COMMAND && CMD_TOGGLE == kCommandToggle && CMD_QUIT == kCommandQuit);   // the other programs send these
 static constexpr bool kWidgets = false;   // the second layout, with cards for a clock, music and volume: only placeholders so far, so not in the first version
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
@@ -59,8 +59,14 @@ struct Recent {
 };
 static Recent g_recent;
 #include "desks.h"
+#ifdef DESKTOPTILT_RECORDING
 #include "record.h"
 static Recorder g_rec;
+// What became of a recording, for the notice. It waits here and WM_APP_REC only says "look": any program
+// can send a message, so none carries a pointer.
+static struct { std::mutex m; std::deque<std::pair<bool, std::wstring>> q; } g_recEnd;
+static void RecordingEnded(bool ok, const std::wstring& file) { { std::lock_guard<std::mutex> l(g_recEnd.m); g_recEnd.q.push_back({ok, file}); } PostMessageW(g_hwnd, WM_APP_REC, 0, 0); }
+#endif
 
 // ---------------------------------------------------------------- tunables (defaults = DesktopTilt.ini as shipped)
 struct Tune {
@@ -102,7 +108,7 @@ struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4]; };
 struct Renderer {
     Config cfg; Tune t{};
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IDXGIAdapter1> adapter; ComPtr<IDXGIOutput5> out; DXGI_OUTPUT_DESC1 od{};
-    ComPtr<ID3D11VertexShader> vs, vsFull; ComPtr<ID3D11PixelShader> psMain, psExact, psBlur, psBack, psRec; ComPtr<ID3D11Buffer> cb;
+    ComPtr<ID3D11VertexShader> vs, vsFull; ComPtr<ID3D11PixelShader> psMain, psExact, psBlur, psBack IF_RECORDING(, psRec); ComPtr<ID3D11Buffer> cb;
     ComPtr<ID3D11SamplerState> smp; ComPtr<ID3D11BlendState> blend; ComPtr<ID3D11RasterizerState> rast;
     ComPtr<IDXGISwapChain3> swap; HANDLE frameWait = nullptr; bool mustWait = false; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; int W = 0, H = 0; float D = 1, S = 1;
     ComPtr<IDXGIOutputDuplication> dup; double dupRetry = 0; int echo = 0; double echoT = 0;
@@ -153,7 +159,7 @@ struct Renderer {
         auto comp = [&](const char* e, const char* p) { ComPtr<ID3DBlob> b, m; if (FAILED(D3DCompile(kShader, sizeof kShader - 1, "DesktopTilt", nullptr, nullptr, e, p, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &m))) Log(L"shader %hs: %hs", e, m ? (char*)m->GetBufferPointer() : "?"); return b; };
         auto V = [&](const char* e, ComPtr<ID3D11VertexShader>& o) { auto b = comp(e, "vs_5_0"); return b && SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o)); };
         auto P = [&](const char* e, ComPtr<ID3D11PixelShader>& o) { auto b = comp(e, "ps_5_0"); return b && SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o)); };
-        if (!V("vs", vs) || !V("vsFull", vsFull) || !P("ps", psMain) || !P("psExact", psExact) || !P("psBlur", psBlur) || !P("psBack", psBack) || !P("psRec", psRec)) return false;
+        if (!V("vs", vs) || !V("vsFull", vsFull) || !P("ps", psMain) || !P("psExact", psExact) || !P("psBlur", psBlur) || !P("psBack", psBack) IF_RECORDING(|| !P("psRec", psRec))) return false;
         CD3D11_BUFFER_DESC bd(sizeof(CB), D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE); dev->CreateBuffer(&bd, nullptr, &cb);
         CD3D11_SAMPLER_DESC s(D3D11_DEFAULT); s.Filter = D3D11_FILTER_ANISOTROPIC; s.MaxAnisotropy = 8; dev->CreateSamplerState(&s, &smp);
         CD3D11_BLEND_DESC b(D3D11_DEFAULT); auto& r = b.RenderTarget[0]; r.BlendEnable = TRUE; r.SrcBlend = D3D11_BLEND_ONE; r.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; r.SrcBlendAlpha = D3D11_BLEND_ONE; r.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; dev->CreateBlendState(&b, &blend);
@@ -165,7 +171,7 @@ struct Renderer {
     }
     bool EnsureSwap(DXGI_FORMAT f, int w, int h) {   // f: what the desktop is composed in
         if (swap && f == fmt && w == W && h == H) return true;
-        rtv.Reset(); recT.Reset(); recR.Reset(); for (auto& p : pic) p = Pic{}; if (frameWait) CloseHandle(frameWait); frameWait = nullptr; swap.Reset(); ctx->ClearState(); ctx->Flush();
+        rtv.Reset(); IF_RECORDING(recT.Reset(); recR.Reset();) for (auto& p : pic) p = Pic{}; if (frameWait) CloseHandle(frameWait); frameWait = nullptr; swap.Reset(); ctx->ClearState(); ctx->Flush();
         fmt = f; W = w; H = h; S = H / 1440.f; const bool f16 = f == DXGI_FORMAT_R16G16B16A16_FLOAT;
         ComPtr<IDXGIFactory2> fac; adapter->GetParent(IID_PPV_ARGS(&fac)); DXGI_SWAP_CHAIN_DESC1 sd{}; sd.Width = W; sd.Height = H; sd.Format = f16 ? f : DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT; sd.BufferCount = 3; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE; sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -201,7 +207,7 @@ struct Renderer {
         if (fi.LastPresentTime.QuadPart) {
             ComPtr<ID3D11Texture2D> src; r.As(&src); D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd);
             if (first) { if (!EnsureSwap(sd.Format, sd.Width, sd.Height)) { dup->ReleaseFrame(); return CAP_LOST; } }
-            else if (sd.Format != fmt || (int)sd.Width != W || (int)sd.Height != H) { dup->ReleaseFrame(); if (open) Post(CMD_ABORT); else { dup.Reset(); g_rec.Stop(); } return CAP_LOST; }
+            else if (sd.Format != fmt || (int)sd.Width != W || (int)sd.Height != H) { dup->ReleaseFrame(); if (open) Post(CMD_ABORT); else { dup.Reset(); IF_RECORDING(g_rec.Stop();) } return CAP_LOST; }
             // Every Present of ours makes DWM recompose and hands us a frame marked dirty all over.
             // Counting those as news would keep the scene rendering forever, so they are matched
             // against our own presents.
@@ -310,12 +316,13 @@ struct Renderer {
     void PutPointer(const Pointer& k, POINT at) { ctx->OMSetBlendState(blend.Get(), nullptr, ~0u); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); Bind(vs.Get(), psMain.Get(), nullptr);
         Quad(Base(MakePlane(Pose{}, (float)W, (float)H, D), at.x - k.hx + k.w * .5f - W * .5f, at.y - k.hy + k.h * .5f - H * .5f, k.w * .5f, k.h * .5f, 0, 0, 6), k.srv.Get()); }
 
+#ifdef DESKTOPTILT_RECORDING
     // ---- recording. What the screen shows, with the mouse pointer: the view's own picture while it is
     // up, the captured desktop otherwise.
     ComPtr<ID3D11Texture2D> recT; ComPtr<ID3D11RenderTargetView> recR; std::map<HCURSOR, Pointer> sysPtr; POINT recAt{-1, -1}; HCURSOR recCur = nullptr;
     void ToggleRecording() {
         if (g_rec.Busy()) { g_rec.Stop(); return; } // The size and format come from a first picture, as when the view opens: it may never have been up, or the display mode has changed since.
-        if (!open) { int r = CAP_NONE; if (OpenDup()) for (int i = 0; i < 20 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break; if (r != CAP_NEW && r != CAP_ECHO) { Log(L"recording: no desktop picture (%d)", r); dup.Reset(); PostMessageW(g_hwnd, WM_APP_REC, 0, 0); return; } }
+        if (!open) { int r = CAP_NONE; if (OpenDup()) for (int i = 0; i < 20 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break; if (r != CAP_NEW && r != CAP_ECHO) { Log(L"recording: no desktop picture (%d)", r); dup.Reset(); RecordingEnded(false, L""); return; } }
         Config rc; rc.Reload();   // as the file is now; the view may not have been up since it changed
         std::wstring dir; { std::string s = rc.S("record_folder", ""); if (!s.empty()) { const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0); dir.resize(n); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &dir[0], n); } else { PWSTR v = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v))) dir = std::wstring(v) + L"\\DesktopTilt"; CoTaskMemFree(v); } }
         SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr); SYSTEMTIME t0; GetLocalTime(&t0); wchar_t name[64]; swprintf_s(name, L"\\DesktopTilt %04d-%02d-%02d %02d-%02d-%02d.mp4", t0.wYear, t0.wMonth, t0.wDay, t0.wHour, t0.wMinute, t0.wSecond);
@@ -342,6 +349,7 @@ struct Renderer {
         if (recNew && g_rec.Wants()) { recNew = false; recAt = c.ptScreenPos; recCur = c.hCursor; RecordPicture(desk.Get()); }
     }
     bool recNew = false, recFresh = false;
+#endif
 
     void Draw() { DrawScene(); DrawPointer(); }
     void DrawScene() {
@@ -531,14 +539,14 @@ struct Renderer {
         if (anim) { const double now = NowMs(); double el = now - last + carry; last = now; int n = std::max(1, (int)std::lround(el / period)); carry = std::clamp(el - n * period, -period, period); if (n * period > 60) { n = std::max(1, (int)(60 / period)); carry = 0; } dirty = Step(float(n * period / 1000)); }
         Draw(); if (tq) { ctx->End(q1[q].Get()); ctx->End(qd[q].Get()); qbusy[q] = true; }
         if (!dumpNext.empty()) { SaveDump(dumpNext); dumpNext.clear(); }
-        if (g_rec.Wants()) { ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); RecordPicture(bb.Get()); recNew = recFresh = true; }
+        IF_RECORDING(if (g_rec.Wants()) { ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); RecordPicture(bb.Get()); recNew = recFresh = true; })
         const double c = NowMs(); swap->Present(1, 0); mustWait = true; echo = std::min(echo + 1, 3); echoT = NowMs(); const double e = NowMs(); UINT id = 0; swap->GetLastPresentCount(&id);
         if (!sess.firstPresent) { sess.firstPresent = e; sess.firstId = id; } else if (!sess.moveId && main.x > 0) sess.moveId = id;
         DXGI_FRAME_STATISTICS fs; if (SUCCEEDED(swap->GetFrameStatistics(&fs)) && (sess.s.empty() || sess.s.back().id != fs.PresentCount)) sess.s.push_back({fs.PresentCount, fs.PresentRefreshCount, QpcToMs(fs.SyncQPCTime.QuadPart)});
         sess.f.push_back({a, c - a, e, main.x, id, anim, rested}); rested = false; lastRender = e; g_renderBeat = NowMs();
     }
     void Handle(const Cmd& c) {
-        if (c.id == CMD_REC) { ToggleRecording(); return; }
+        IF_RECORDING(if (c.id == CMD_REC) { ToggleRecording(); return; })
         if (!open) { if (c.id == CMD_TOGGLE) { if (Open(c)) { PostMessageW(g_hwnd, WM_APP_STATE, 1, 0); Aim(); } else PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); } return; }
         auto close = [&](bool x) { SetClosing(x); };
         switch (c.id) {
@@ -568,7 +576,7 @@ struct Renderer {
         DWORD ti = 0; AvSetMmThreadCharacteristicsW(L"Games", &ti); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         Warm(); int again = 30;   // started at sign-in, there may be no desktop to capture yet
         while (!g_quit) {
-            if (!open) { if (!g_rec.Busy()) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } else if (g_rec.On()) RecordDesktop(); else Sleep(5); }
+            if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
             for (;;) { Cmd c; { std::lock_guard<std::mutex> l(g_cmdM); if (g_cmds.empty()) break; c = g_cmds.front(); g_cmds.pop_front(); } if (c.id == CMD_QUIT) return; Handle(c); }
             if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); NavDue(); Aim(); Hover(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest(); if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f); }

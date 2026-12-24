@@ -1,6 +1,8 @@
 # Recording without the view, in the VM: started before the view was ever up, quit half-way, a change
 # of resolution before and during a recording. Leaves C:\r\video\*.mp4, sizes to be checked with ffprobe.
+# With the special build: build.ps1 recording, Deploy -Keys -Recording.
 cd C:\r
+if (!((gc DesktopTilt.ini -raw) -match '(?m)^record_folder')) { 'FAIL: needs the special build: build.ps1 recording, Deploy -Keys -Recording'; exit 1 }
 Remove-Item video -Recurse -ea 0; New-Item -ItemType Directory video | Out-Null
 $ini = gc DesktopTilt.ini -raw -Encoding UTF8; ($ini -replace '(?m)^record_folder =[^\r\n#]*', 'record_folder = C:\r\video ') | Set-Content DesktopTilt.ini -Encoding UTF8
 Add-Type 'using System;using System.Runtime.InteropServices;public static class M{[StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]public struct D{[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string n;public ushort sv,dv,sz,ex;public uint f;public int x,y;public uint o,fo;public short c,du,yr,tt,co;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string fn;public ushort lp;public uint bpp,w,h,df,hz,a,b,cc,d,e,g,i,j;}

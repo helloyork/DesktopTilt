@@ -1,6 +1,6 @@
 // UI thread: window, hotkeys, tray icon, full-screen check, watchdog, command line.
 #pragma once
-static std::wstring g_hkName, g_recName; static bool g_escOk = false; static UINT g_taskbarMsg;
+static std::wstring g_hkName IF_RECORDING(, g_recName); static bool g_escOk = false; static UINT g_taskbarMsg;
 
 #include "keys.h"
 static Key g_layKey;
@@ -71,23 +71,25 @@ static void Toggle() {
 static std::wstring WithKey(std::wstring text, const std::wstring& key) { return key.empty() ? text : text + TR(L"（", L" (") + key + TR(L"）", L")"); }
 static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
     static const HICON icon = [] { const UINT d = GetDpiForSystem(); return (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kAppIcon), IMAGE_ICON, GetSystemMetricsForDpi(SM_CXSMICON, d), GetSystemMetricsForDpi(SM_CYSMICON, d), 0); }();
-    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; swprintf_s(n.szTip, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), g_rec.Busy() ? TR(L" · 正在录制", L" · Recording") : L"");
+    NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; const wchar_t* state = L""; IF_RECORDING(if (g_rec.Busy()) state = TR(L" · 正在录制", L" · Recording");) swprintf_s(n.szTip, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), state);
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
 static void CheckSettings();
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     switch (m) {
-    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_CLOSE); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); else if (w == HK_REC) Post(CMD_REC); else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_STEP, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5); return 0;
+    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_CLOSE); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_STEP, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_CLOSE); return 0;
     case WM_APP_HOLD: if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
-    case WM_APP_REC: { std::unique_ptr<std::wstring> f((std::wstring*)l); if (!g_quit) Tray(NIM_MODIFY, w ? (TR(L"录制已保存：", L"Recording saved: ") + *f).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !w); return 0; }
-    case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT && w != CMD_REC) return 0;   // any program may send this
+#ifdef DESKTOPTILT_RECORDING
+    case WM_APP_REC: { decltype(g_recEnd.q) q; { std::lock_guard<std::mutex> k(g_recEnd.m); q.swap(g_recEnd.q); } for (auto& e : q) if (!g_quit) Tray(NIM_MODIFY, e.first ? (TR(L"录制已保存：", L"Recording saved: ") + e.second).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !e.first); return 0; }
+#endif
+    case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT IF_RECORDING(&& w != CMD_REC)) return 0;   // any program may send this
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str()); AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); if (r == 3) Post(CMD_REC); } return 0;
+    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); IF_RECORDING(AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str());) AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && (INT_PTR)ShellExecuteW(nullptr, L"open", (ExeDir() + L"DesktopTiltSettings.exe").c_str(), nullptr, ExeDir().c_str(), SW_SHOWNORMAL) <= 32) ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_r.cfg.path + L"\"").c_str(), nullptr, SW_SHOWNORMAL); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); IF_RECORDING(if (r == 3) Post(CMD_REC);) } return 0;
     case WM_TIMER: g_uiBeat = NowMs(); CheckSettings(); if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
@@ -115,7 +117,7 @@ static LONG WINAPI Crash(EXCEPTION_POINTERS*) { TerminateProcess(GetCurrentProce
 // Every key is a setting of its own, empty = not used. Again when the file has changed.
 static bool g_traySet = false;
 static void SetupKeys(const Config& c) {
-    UnregisterHotKey(g_hwnd, HK_TOGGLE); UnregisterHotKey(g_hwnd, HK_REC); g_hkName.clear(); g_recName.clear(); g_hkMod = g_hkKey = 0;
+    UnregisterHotKey(g_hwnd, HK_TOGGLE); g_hkName.clear(); IF_RECORDING(UnregisterHotKey(g_hwnd, HK_REC); g_recName.clear();) g_hkMod = g_hkKey = 0;
     std::string bad; auto name = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
     auto get = [&](const char* k, const char* def) { Key r; const std::string s = c.S(k, def); if (!s.empty() && !ParseKey(s, r.mod, r.vk)) { r = {}; bad += std::string(k) + " "; } return r; };
     const std::string lay = kWidgets ? c.S("layout_key", "Shift") : "";
@@ -133,7 +135,9 @@ static void SetupKeys(const Config& c) {
         if (!(g_hkMod == (MOD_CONTROL | MOD_ALT) && g_hkKey == 'J') && RegisterHotKey(g_hwnd, HK_TOGGLE, g_hkMod | MOD_NOREPEAT, g_hkKey)) { ok = true; g_hkName = name(k); } else tried += k + " ";
     }
     if (!hook.empty()) { g_hkName = ok ? hook + L" / " + g_hkName : hook; if (!ok) { g_hkMod = MOD_WIN; g_hkKey = VK_TAB; } ok = true; }
+#ifdef DESKTOPTILT_RECORDING
     { const Key r = get("record_key", ""); if (r.vk) { const std::string s = c.S("record_key", ""); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = name(s); else Log(L"record key %hs unavailable", s.c_str()); } }
+#endif
     Log(L"hotkey %ls (unavailable: %hs)", ok ? g_hkName.c_str() : L"none", tried.empty() ? "-" : tried.c_str()); if (!bad.empty()) Log(L"keys not understood: %hs", bad.c_str());
     Tray(g_traySet ? NIM_MODIFY : NIM_ADD); g_traySet = true; if (!ok) Tray(NIM_MODIFY, TR(L"没有可用的快捷键。请右键单击此图标，在“设置”中更改。", L"No shortcut is available. Right-click this icon and choose another one in Settings.")); else if (!bad.empty()) Tray(NIM_MODIFY, (TR(L"以下快捷键设置无效，未生效：", L"These shortcut settings are not valid and are not used: ") + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (TR(L"首选快捷键已被占用，已改用 ", L"The preferred shortcut is in use. Using instead: ") + g_hkName).c_str());
 }
@@ -148,19 +152,21 @@ static void CheckSettings() {
     if (g_uiCfg.Reload()) {
         auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
         if (differs("language")) { g_zh = ZhFor(g_uiCfg.S("language", "auto")); Tray(NIM_MODIFY); }
-        bool keys = false; for (const char* k : {"take_win_tab", "hotkey", "hotkey_spare", "record_key", "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
+        bool keys = false; for (const char* k : {"take_win_tab", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
         if (differs("block_injected")) again = true;
     }
-    if (!again || g_rec.Busy()) return; again = false;
-    Log(L"starting again, for block_injected"); Hook(false); UnregisterHotKey(g_hwnd, HK_TOGGLE); UnregisterHotKey(g_hwnd, HK_REC); CloseHandle(g_mutex); g_mutex = nullptr;
+    if (!again IF_RECORDING(|| g_rec.Busy())) return; again = false;
+    Log(L"starting again, for block_injected"); Hook(false); UnregisterHotKey(g_hwnd, HK_TOGGLE); IF_RECORDING(UnregisterHotKey(g_hwnd, HK_REC);) CloseHandle(g_mutex); g_mutex = nullptr;
     std::wstring args = g_args; if (const size_t u = args.find(L"--unsealed"); u != std::wstring::npos) args.erase(u, 10); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
     if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else { g_mutex = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); SetupKeys(g_uiCfg); }
 }
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
+    // A switch that this build does not have does nothing: it neither opens the view of a running one nor starts one.
+    for (size_t i = args.find(L"--"); i != std::wstring::npos; i = args.find(L"--", i + 2)) if (!i || args[i - 1] == L' ') { const std::wstring a = args.substr(i, args.find(L' ', i) - i); bool known = a.compare(0, 7, L"--test-") == 0; for (const wchar_t* k : {L"--quit", L"--layout", IF_RECORDING(L"--record",) L"--bench", L"--align", L"--livealign", L"--desks", L"--deskshots", L"--pointer", L"--ptrshots", L"--shots", L"--force", L"--unsealed"}) known |= a == k; if (!known) return 2; }
     HANDLE mx = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED) {   // denied: the installed one, run as administrator
-        if (HWND h = FindWindowW(kOverlayClass, nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : has(L"--record") ? CMD_REC : CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
-    if (has(L"--quit") || has(L"--record")) return 0;   // these talk to a running one
+        if (HWND h = FindWindowW(kOverlayClass, nullptr)) PostMessageW(h, WM_APP_CMD, has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : IF_RECORDING(has(L"--record") ? CMD_REC :) CMD_TOGGLE, 0); return 0; } g_mutex = mx; g_args = args;
+    if (has(L"--quit") IF_RECORDING(|| has(L"--record"))) return 0;   // these talk to a running one
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); SetUnhandledExceptionFilter(Crash); SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Never run throttled just because whatever started it was.
     SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS); DWORD_PTR pm, sm; if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) SetProcessAffinityMask(GetCurrentProcess(), sm);
@@ -183,13 +189,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
     g_uiCfg.Reload(); SetupKeys(g_uiCfg);
-    g_rec.done = [](bool ok, const std::wstring& f) { PostMessageW(g_hwnd, WM_APP_REC, ok, (LPARAM) new std::wstring(f)); };
+    IF_RECORDING(g_rec.done = RecordingEnded;)
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
     g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
     if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
     g_recent.Used(GetForegroundWindow()); SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { g_recent.Used(h); }, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     SetTimer(g_hwnd, 1, 200, nullptr); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-    ShowWindow(g_hwnd, SW_HIDE); g_visible = false; g_rec.Finish(6000);   // a file that is not finished cannot be played
+    ShowWindow(g_hwnd, SW_HIDE); g_visible = false; IF_RECORDING(g_rec.Finish(6000);)   // a file that is not finished cannot be played
     g_quit = true; Post(CMD_QUIT); { std::lock_guard<std::mutex> l(g_workM); } g_workCv.notify_all(); { std::lock_guard<std::mutex> l(g_desks.m); } g_desks.cv.notify_all(); desks.detach(); Tray(NIM_DELETE); ViewKeys(false); render.detach(); worker.detach(); if (test.joinable()) test.detach(); Sleep(150); TerminateProcess(GetCurrentProcess(), 0); return 0;
 }

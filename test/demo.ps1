@@ -1,6 +1,7 @@
 # Records a tour of the program inside the VM: C:\r\video\*.mp4. Deploy with the shipped hotkeys
-# (Deploy -Keys) and put vdprobe.exe in C:\r.
+# of the special build (build.ps1 recording, Deploy -Keys -Recording) and put vdprobe.exe in C:\r.
 cd C:\r
+if (!((gc DesktopTilt.ini -raw) -match '(?m)^record_folder')) { 'FAIL: needs the special build: build.ps1 recording, Deploy -Keys -Recording'; exit 1 }
 Remove-Item video -Recurse -ea 0; New-Item -ItemType Directory video | Out-Null
 $ini = gc DesktopTilt.ini -raw -Encoding UTF8; ($ini -replace '(?m)^record_folder =[^\r\n#]*', 'record_folder = C:\r\video ') | Set-Content DesktopTilt.ini -Encoding UTF8
 .\vdprobe.exe make 3 | Out-Null

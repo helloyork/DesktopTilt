@@ -7,6 +7,6 @@ $old = Get-Process DesktopTilt -ErrorAction SilentlyContinue
 if ($old -and $old[0].Path -notlike "$PSScriptRoot\*") { Write-Host '已安装的 DesktopTilt 正在运行，同时只能开一个。先从托盘菜单退出它，再运行这个脚本。'; exit 1 }
 if ($old) { Stop-Tilt $old[0] }   # only one can run
 $p = [Diagnostics.Process]::Start($exe)
-Write-Host 'DesktopTilt 已启动。Win+Tab（或 Win+Shift+Q）后退 / 返回，Esc 返回，W / S 选窗口，Tab 切过去或返回。右键点托盘图标可以录制和打开设置。在这里按 Ctrl+C 退出。'
+Write-Host 'DesktopTilt 已启动。Win+Tab（或 Win+Shift+Q）后退 / 返回，Esc 返回，W / S 选窗口，Tab 切过去或返回。右键点托盘图标可以打开设置。在这里按 Ctrl+C 退出。'
 try { while (!$p.HasExited) { Start-Sleep -Milliseconds 200 }; Write-Host "程序已退出（代码 $($p.ExitCode)）。" }
 finally { if (!$p.HasExited) { Stop-Tilt $p } }

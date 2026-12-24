@@ -75,10 +75,9 @@ float4 psExact(V i) : SV_Target {
     return float4(c, 1);
 }
 
-// For recordings: any desktop format to ordinary 8 bits, SDR white = 1.
-float4 psRec(V i) : SV_Target { return float4(saturate(tex.Load(int3(i.pos.xy, 0)).rgb / scr.x), 1); }
-
-float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
+)"
+IF_RECORDING("float4 psRec(V i) : SV_Target { return float4(saturate(tex.Load(int3(i.pos.xy, 0)).rgb / scr.x), 1); }\n")   // any desktop format to ordinary 8 bits, SDR white = 1
+R"(float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
     float3 c = 0; float n = 0;
     [loop] for (int k = -6; k <= 6; ++k) { float g = exp(-k * k / 14.0); c += g * min(tex.SampleLevel(smp, saturate(i.uv + uvx.xy * k), prm.x).rgb, scr.x); n += g; }
     return float4(c / n, 1);

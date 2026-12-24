@@ -54,7 +54,7 @@ struct Row : Card {
 // ---------------------------------------------------------------- a key
 
 // Shows a key; a click waits for a new one. While it waits, a keyboard hook takes everything typed, or
-// Win+Tab and the like would do what they do now instead of being recorded.
+// Win+Tab and the like would do what they do now instead of being shown here.
 struct KeyBox;
 static struct Capture { KeyBox *box = nullptr; HHOOK hook = nullptr; UINT mod = 0; std::set<DWORD> down; bool done = false; int presses = 0; HWND wnd = nullptr; } g_cap;
 struct KeyBox : Button {
@@ -111,7 +111,9 @@ static const KeyItem kKeys[] = {
     { "key_right", {L"切换到右侧桌面", L"Switch to the desktop on the right"}, {L"", L""}, Role::View },
     { "hold_next", {L"选择下一个窗口", L"Select the next window"}, {L"松开 Win 键后切换到所选窗口", L"Release Win to switch to the selected window"}, Role::Hold },
     { "hold_prev", {L"选择上一个窗口", L"Select the previous window"}, {L"", L""}, Role::Hold },
+#ifdef DESKTOPTILT_RECORDING
     { "record_key", {L"开始或停止录制", L"Start or stop recording"}, {L"全局快捷键；也可通过托盘菜单操作", L"Global shortcut. Also available from the tray icon menu"}, Role::Global },
+#endif
 };
 enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, Mbps, Rate };
 struct NumItem { const char *key; Txt title, detail; float lo, hi, step; Show show; };
@@ -143,7 +145,9 @@ static const NumItem kNums[] = {
     { "stagger_ms", {L"进入间隔", L"Entrance interval"}, {L"相邻卡片依次进入的时间间隔", L"Time between one card and the next"}, 0, 200, 2, Show::Ms },
     { "card_slide", {L"滑动距离", L"Slide distance"}, {L"", L""}, 0, 1000, 10, Show::Px },
     { "desk_ms", {L"切换时长", L"Switching duration"}, {L"", L""}, 60, 1500, 20, Show::Ms },
+#ifdef DESKTOPTILT_RECORDING
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
+#endif
     { "idle_max_fps", {L"静止时的最高帧率", L"Maximum frame rate when still"}, {L"动画结束后，仅在桌面内容变化时刷新", L"After an animation, updates only when the desktop changes"}, 10, 240, 5, Show::Fps },
     { "card_update_ms", {L"窗口卡片刷新间隔", L"Window card refresh interval"}, {L"间隔越短，画面越流畅，显卡占用越高", L"Shorter intervals look smoother and use more of the GPU"}, 0, 500, 1, Show::Ms },
     { "hdr_card_gain", {L"HDR 窗口卡片亮度", L"Window card brightness in HDR"}, {L"仅在显示器启用 HDR 时生效", L"Applies only when HDR is on for the display"}, .3f, 3, .05f, Show::Rate },
@@ -156,7 +160,7 @@ static const SwitchItem kSwitches[] = {
     { "block_injected", {L"阻止第三方组件注入", L"Block third-party components"}, {L"避免 NVIDIA 等软件的叠加层干扰显示；更改后程序将自动重启", L"Keeps overlays such as NVIDIA's out. DesktopTilt restarts after a change"} },
 };
 static const char *kLanguages[] = { "auto", "zh", "en" };
-static const char *kOther[] = { "language", "record_fps", "record_folder", "block_fullscreen" };
+static const char *kOther[] = { "language", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen" };
 
 static std::string NumText(float v, float step) {   // as short as the step allows: 0.66, 0.435, 520
     char b[32]; const int d = step >= 1 ? 0 : step >= .05f ? 2 : 3; sprintf_s(b, "%.*f", d, v); std::string s = b; if (s.find('.') != std::string::npos) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s;
@@ -259,12 +263,14 @@ struct Settings : Window {
             d->onResult = [this, keys](int r) { if (r == 1) for (auto &k : keys) Set(k, g_ini.Default(k)); }; content->Add(d); content->InvalidateLayout(); }));
     }
     static void Start() { ShellExecuteW(nullptr, L"open", (Dir() + L"DesktopTilt.exe").c_str(), nullptr, Dir().c_str(), SW_SHOWNORMAL); }
+#ifdef DESKTOPTILT_RECORDING
     static std::wstring Folder() { std::wstring f = W(g_ini.Get("record_folder")); if (!f.empty()) return f; PWSTR v = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v))) f = std::wstring(v) + L"\\DesktopTilt"; CoTaskMemFree(v); return f; }
     std::wstring Pick() {
         std::wstring out; IFileOpenDialog *d = nullptr; if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out; DWORD o = 0; d->GetOptions(&o); d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
         IShellItem *at = nullptr; if (SUCCEEDED(SHCreateItemFromParsingName(Folder().c_str(), nullptr, IID_PPV_ARGS(&at)))) { d->SetFolder(at); at->Release(); }
         IShellItem *i = nullptr; if (SUCCEEDED(d->Show(hwnd)) && SUCCEEDED(d->GetResult(&i))) { PWSTR p = nullptr; if (SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); } i->Release(); } d->Release(); return out;
     }
+#endif
 
     // ---- pages
     void Build() {
@@ -277,11 +283,13 @@ struct Settings : Window {
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s); group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
           group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
         { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
+#ifdef DESKTOPTILT_RECORDING
         { auto *s = Page(Glyph(L"\uE714"), TR(L"录制", L"Recording")); KeyRow(s, "record_key"); Row *r = Line(s, TR(L"帧率", L"Frame rate")); const int now = atoi(g_ini.Get("record_fps").c_str()); std::vector<int> f{ 30, 60, 120 }; if (std::find(f.begin(), f.end(), now) == f.end()) f.push_back(now); std::sort(f.begin(), f.end()); std::vector<std::wstring> n; for (int x : f) n.push_back(std::to_wstring(x));
           auto *g = r->Set(new Segmented(n, 0, [this, f](int i) { Set("record_fps", std::to_string(f[(size_t)i])); })); Bind([g, f] { const auto i = std::find(f.begin(), f.end(), atoi(g_ini.Get("record_fps").c_str())); if (i != f.end()) g->selected = (int)(i - f.begin()); }); Number(s, "record_mbps");
           Row *d = Line(s, TR(L"保存位置", L"Save to")); Bind([d] { d->detail = Folder(); }); d->Set(new Button(TR(L"更改", L"Change"), ButtonStyle::Standard, [this, d] { const std::wstring p = Pick(); if (p.empty()) return; if (p.find_first_of(L"#;") != std::wstring::npos) { d->Say(TR(L"文件夹路径不能包含 # 或 ;", L"The folder path cannot contain # or ;")); return; } if (U(p).size() > 400) { d->Say(TR(L"文件夹路径过长", L"The folder path is too long")); return; } d->Quiet(); Set("record_folder", U(p)); }));
           d->Add(new Button(TR(L"打开", L"Open"), ButtonStyle::Standard, [d] { if ((INT_PTR)ShellExecuteW(nullptr, L"open", Folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) d->Say(TR(L"文件夹尚未创建，首次录制时将自动创建", L"The folder does not exist yet. It is created with the first recording")); }));
           s->Add(new Label(TR(L"录制内容包含鼠标指针，不包含声音。", L"Recordings include the mouse pointer but no sound."), TextRole::Caption))->secondary = true; Reset(s, { "record_key", "record_fps", "record_mbps", "record_folder" }); }
+#endif
         { auto *s = Page(glyph::kSettings, TR(L"高级", L"Advanced")); Switch(s, "live"); Row *r = Line(s, TR(L"全屏程序运行时", L"When a full-screen app is in front"), TR(L"概览无法显示在独占全屏的程序上方", L"The overview cannot appear over apps in exclusive full screen")); auto *w = r->Set(new DropDown({ TR(L"始终允许打开", L"Always open"), TR(L"独占全屏时不打开", L"Not in exclusive full screen"), TR(L"任何全屏时不打开", L"Not in any full screen") }, 0, [this](int i) { Set("block_fullscreen", std::to_string(i)); })); Bind([w] { w->selected = std::clamp(atoi(g_ini.Get("block_fullscreen").c_str()), 0, 2); });
           Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "hdr_card_gain", "own_pointer", "block_injected" }); }
         { auto *s = Page(glyph::kInfo, TR(L"关于", L"About"));
@@ -320,7 +328,7 @@ static int Check(const std::wstring &out, HINSTANCE inst) {
     { auto merged = [&](const std::string &old) { return IniFile::Lines(IniFile::Merge(old, g_ini.shipped)); }; auto val = [&](const std::vector<std::string> &v, const char *k) { std::string x = "(none)"; IniFile::Find(v, k, x); return x; };
       auto m = merged("enter_ms = 333 # x\nkey_up = I\nnot_ours = 1\nb_x = 0.2\n"); check(val(m, "enter_ms") == "333" && val(m, "key_up") == "I" && val(m, "not_ours") == "(none)" && val(m, "b_x") == "(none)" && val(m, "hotkey") == "Win+Shift+Q" && val(m, "language") == "auto" && m.size() == IniFile::Lines(g_ini.shipped).size(), "merge: values kept, unknown ones gone");
       m = merged("hotkey = Win+Tab, Win+Shift+Q, Ctrl+Alt+D\n"); check(val(m, "take_win_tab") == "1" && val(m, "hotkey") == "Win+Shift+Q" && val(m, "hotkey_spare") == "Ctrl+Alt+D", "merge: the old list"); m = merged("hotkey = Ctrl+Alt+K, Ctrl+Alt+D\n"); check(val(m, "take_win_tab") == "0" && val(m, "hotkey") == "Ctrl+Alt+K", "merge: the old list without Win+Tab");
-      m = merged("layout_key = Tab\nrecord_key = Ctrl+Alt+F9\n"); check(val(m, "record_key").empty() && val(m, "key_leave") == "Tab", "merge: the old recording key goes"); m = merged("record_key = Ctrl+Alt+F9\nhotkey = \n"); check(val(m, "record_key") == "Ctrl+Alt+F9" && val(m, "hotkey").empty(), "merge: a chosen one stays, and one switched off"); check(IniFile::Merge("\xEF\xBB\xBF" + g_ini.shipped, g_ini.shipped) == g_ini.shipped, "merge: nothing to change"); }
+      m = merged("hotkey = \nkey_leave = X\n"); check(val(m, "hotkey").empty() && val(m, "key_leave") == "X", "merge: one switched off stays so"); check(IniFile::Merge("\xEF\xBB\xBF" + g_ini.shipped, g_ini.shipped) == g_ini.shipped, "merge: nothing to change"); }
     for (auto &n : kNums) { const float v = (float)atof(g_ini.Default(n.key).c_str()); check(v >= n.lo && v <= n.hi, std::string("default out of range: ") + n.key); const float r = std::round(v / n.step) * n.step; check(std::fabs(r - v) < 1e-4f, std::string("default between two steps: ") + n.key); check(NumText(v, n.step) == NumText((float)atof(NumText(v, n.step).c_str()), n.step) && std::fabs(atof(NumText(v, n.step).c_str()) - v) < 1e-5, std::string("number: ") + n.key); }
     for (auto &k : kKeys) { UINT m = 0, v = 0; const std::string d = g_ini.Default(k.key); const bool ok = ParseKey(d, m, v); check(d.empty() || (ok && KeyText(m, v) == d), std::string("key: ") + k.key + " " + d + " " + KeyText(m, v)); }
     for (UINT v = 1; v < 255; ++v) for (UINT m = 0; m < 16; ++m) { const std::string t = KeyText(m, v); UINT m2 = 0, v2 = 0; if (!t.empty()) check(ParseKey(t, m2, v2) && m2 == m && v2 == v, "round trip: " + t); }

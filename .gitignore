@@ -1,6 +1,7 @@
 /video/
 /app/
 /obj/
+/bin-recording/
 /shots/
 /bin/*
 # the settings file ships with the program; the benchmark is quoted in the README

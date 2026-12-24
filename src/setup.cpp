@@ -16,6 +16,9 @@
 #include <shellapi.h>
 #include <thread>
 #include "install.h"
+#ifdef DESKTOPTILT_RECORDING
+#error The installer is for the build without recording.
+#endif
 using namespace micula;
 using inst::Outcome; using inst::Request; using inst::Step;
 static constexpr UINT WM_APP_STEP = WM_APP + 31, WM_APP_END = WM_APP + 32, WM_APP_RAISE = WM_APP + 20;
@@ -76,7 +79,7 @@ struct Setup : Window {
             body->Add(new Mark(true, uninstall ? TR(L"DesktopTilt 已卸载。", L"DesktopTilt has been uninstalled.") : !was.empty() && !same ? TR(L"DesktopTilt 已更新。", L"DesktopTilt has been updated.") : TR(L"DesktopTilt 已安装。", L"DesktopTilt has been installed.")));
             std::string ini, tab = "1"; if (IniFile::Read(inst::Folder() + L"\\" + inst::kIni, ini, nullptr)) IniFile::Find(IniFile::Lines(ini), "take_win_tab", tab); const bool key = tab != "0";   // not told to somebody who left Win+Tab to Windows
             if (!uninstall) Say(out.restarted ? key ? TR(L"程序已重新启动。按 Win+Tab 打开概览；右键单击托盘图标可打开设置。", L"It is running again. Press Win+Tab to open the overview. Right-click the tray icon for settings.") : TR(L"程序已重新启动。右键单击托盘图标可打开设置。", L"It is running again. Right-click the tray icon for settings.") : key ? TR(L"启动后，按 Win+Tab 打开概览；右键单击托盘图标可打开设置。", L"Once started, press Win+Tab to open the overview. Right-click the tray icon for settings.") : TR(L"启动后，右键单击托盘图标可打开设置。", L"Once started, right-click the tray icon for settings."), TextRole::Body, true);
-        } else if (uninstall) Say(TR(L"程序和设置将从此电脑中删除，录制的视频会保留。", L"The program and its settings will be removed from this PC. Recorded videos are kept."), TextRole::Body, true);
+        } else if (uninstall) Say(TR(L"程序和设置将从此电脑中删除。", L"The program and its settings will be removed from this PC."), TextRole::Body, true);
         else Say(was.empty() ? TR(L"按 Win+Tab，桌面后退一步，所有窗口和虚拟桌面一目了然。", L"Press Win+Tab and the desktop steps back to show all your windows and virtual desktops.") : same ? TR(L"已安装此版本。重新安装将保留现有设置。", L"This version is already installed. Reinstalling keeps your settings.") : was == L"?" ? TR(L"将更新已安装的版本，并保留现有设置。", L"The installed version will be updated. Your settings are kept.") : g_zh ? (L"将从 " + was + L" 更新到 " DT_VERSION L"，并保留现有设置。").c_str() : (L"Version " + was + L" will be updated to " DT_VERSION L". Your settings are kept.").c_str(), TextRole::Body, true);
         body->Add(new Blank(0, 4));
         if (!done && !uninstall) { auto *c = body->Add(new Card(TR(L"登录时启动", L"Start at sign-in"), TR(L"以管理员权限运行，无需每次确认", L"Runs as administrator without asking each time"))); auto *t = c->Set(new ToggleSwitch(L"", logon, [this](bool on) { logon = on; })); t->enabled = !busy; }

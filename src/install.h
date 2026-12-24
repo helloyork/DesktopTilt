@@ -95,7 +95,7 @@ inline bool Running() {   // its window, or a copy in another session, whose win
 inline HRESULT StartProgram() {   // through the task: no prompt, and with the rights of the person at the desktop whoever asks
     ComPtr<IRegisteredTask> t; HRESULT hr = GetTask(t); ComPtr<IRunningTask> r; if (SUCCEEDED(hr)) hr = t->Run(None(), &r); if (FAILED(hr)) return hr; for (int i = 0; i < 50; ++i) { if (Running()) return S_OK; Sleep(100); } return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
 }
-inline bool EndAll(bool* had) {   // the settings window saves what is waiting, the program finishes a recording
+inline bool EndAll(bool* had) {   // the settings window saves what is waiting
     const std::wstring d = Folder() + L"\\"; return EndWindow(kSettingsClass, WM_CLOSE, 0, 3000, nullptr) && EndWindow(kOverlayClass, WM_APP_COMMAND, kCommandQuit, 10000, had) && EndFrom(d + kSet, nullptr) && EndFrom(d + kExe, had);
 }
 

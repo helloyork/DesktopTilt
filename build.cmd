@@ -9,6 +9,7 @@ if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
 if "%1"=="settings" goto settings
 if "%1"=="setup" goto setup
+if "%1"=="recording" goto recording
 rc /nologo /fo obj\app.res src\app.rc || exit /b 1
 cl %F% src\DesktopTilt.cpp obj\app.res /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
 if "%1"=="main" exit /b 0
@@ -17,6 +18,8 @@ rc /nologo /fo obj\settings.res src\settings.rc || exit /b 1
 cl %F% /Ivendor\micula\include src\settings.cpp obj\settings.res /Fe:bin\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
 if "%1"=="settings" exit /b 0
 :setup
+rem Never with recording: what is installed runs as administrator (src\app.h).
+findstr /m /i "record_ mfreadwrite" bin\DesktopTilt.exe bin\DesktopTiltSettings.exe && (echo bin\ holds a build with recording & exit /b 1)
 rem Carries the two programs just built. Loads DLLs from System32 only: it runs elevated from the Downloads folder.
 rc /nologo /fo obj\setup.res src\setup.rc || exit /b 1
 cl %F% /Ivendor\micula\include src\setup.cpp obj\setup.res /Fe:bin\DesktopTiltSetup.exe /link /SUBSYSTEM:WINDOWS /DEPENDENTLOADFLAG:0x800 || exit /b 1
@@ -26,3 +29,14 @@ cl %F% test\probe.cpp /Fe:obj\probe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0
 :vdprobe
 cl %F% test\vdprobe.cpp /Fe:obj\vdprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
+exit /b 0
+:recording
+rem The special build that can record, in a folder of its own. Its settings files are the ordinary ones and four entries more.
+if not exist bin-recording mkdir bin-recording
+if not exist obj\recording mkdir obj\recording
+for %%f in (DesktopTilt.ini DesktopTilt.en.ini) do copy /b /y bin\%%f + src\recording\%%f bin-recording\%%f >nul || exit /b 1
+set R=%F:/Foobj\=/Foobj\recording\% /DDESKTOPTILT_RECORDING
+rc /nologo /fo obj\recording\app.res src\app.rc || exit /b 1
+cl %R% src\DesktopTilt.cpp obj\recording\app.res /Fe:bin-recording\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+rc /nologo /dDESKTOPTILT_RECORDING /fo obj\recording\settings.res src\settings.rc || exit /b 1
+cl %R% /Ivendor\micula\include src\settings.cpp obj\recording\settings.res /Fe:bin-recording\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
