@@ -62,6 +62,10 @@ float4 ps(V i) : SV_Target {
         float m = tex.SampleBias(smp, i.uv, -.5).a;
         return float4(col.rgb * scr.x, 1) * (m * a);
     }
+    if (mode == 6) {            // mouse pointer, one texel per pixel, straight alpha
+        float4 c = tex.SampleLevel(smp, i.uv, 0);
+        return float4(c.rgb * scr.x, 1) * (c.a * a);
+    }
     return float4(col.rgb * scr.x, 1) * (cov * a);
 }
 // The identity frame: one texel per pixel, no filtering at all.
@@ -70,6 +74,9 @@ float4 psExact(V i) : SV_Target {
     if (prm.x > 0) c = c <= .04045 ? c / 12.92 : pow((c + .055) / 1.055, 2.4);   // tests only (force_format = 16)
     return float4(c, 1);
 }
+
+// For recordings: any desktop format to ordinary 8 bits, SDR white = 1.
+float4 psRec(V i) : SV_Target { return float4(saturate(tex.Load(int3(i.pos.xy, 0)).rgb / scr.x), 1); }
 
 float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
     float3 c = 0; float n = 0;

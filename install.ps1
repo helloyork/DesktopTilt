@@ -1,0 +1,43 @@
+﻿# 安装 / 更新：install.ps1      卸载：install.ps1 -Uninstall
+# 装到 Program Files，登录时以管理员权限自动启动（任务计划程序里的任务 DesktopTilt）。
+param([switch]$Uninstall, [string]$User, [switch]$Quiet)
+$ErrorActionPreference = 'Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent(); if (!$User) { $User = $me.Name }
+if (!([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  # The user is passed on: the administrator who confirms may be someone else.
+  $a = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -User `"$User`""; if ($Uninstall) { $a += ' -Uninstall' }; if ($Quiet) { $a += ' -Quiet' }
+  try { $p = Start-Process powershell -Verb RunAs -ArgumentList $a -PassThru -Wait; exit $p.ExitCode } catch { Write-Host '没有得到管理员确认，什么都没改。'; exit 1 }
+}
+$dir = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'DesktopTilt'; $exe = "$dir\DesktopTilt.exe"; $src = "$PSScriptRoot\bin"; $task = 'DesktopTilt'; $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DesktopTilt.lnk"
+function Stop-Running {   # any copy: only one can run
+  $quit = if (Test-Path $exe) { $exe } elseif (Test-Path "$src\DesktopTilt.exe") { "$src\DesktopTilt.exe" }
+  if (!(Get-Process DesktopTilt -ErrorAction SilentlyContinue)) { return }
+  if ($quit) { $null = Start-Process $quit --quit -PassThru }
+  for ($i = 0; $i -lt 50 -and (Get-Process DesktopTilt -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }   # it may be finishing a recording
+  Get-Process DesktopTilt -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Milliseconds 300
+}
+$code = 0
+try {
+  if ($Uninstall) {
+    Stop-Running
+    if (Get-ScheduledTask $task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $task -Confirm:$false }
+    foreach ($f in 'DesktopTilt.exe', 'DesktopTilt.ini', 'DesktopTilt.log', 'DesktopTilt.prev.log') { if (Test-Path "$dir\$f") { Remove-Item "$dir\$f" -Force } }
+    if (Test-Path $menu) { Remove-Item $menu }
+    if ((Test-Path $dir) -and !(Get-ChildItem $dir -Force)) { Remove-Item $dir }
+    Write-Host '已卸载。录制的视频没有动。'
+  } else {
+    if (!(Test-Path "$src\DesktopTilt.exe")) { throw "找不到 $src\DesktopTilt.exe，先运行 build.ps1 main。" }
+    Stop-Running; $null = New-Item -ItemType Directory $dir -Force; Copy-Item "$src\DesktopTilt.exe" $exe -Force
+    if (!(Test-Path "$dir\DesktopTilt.ini")) { Copy-Item "$src\DesktopTilt.ini" $dir }   # an update keeps the settings
+    $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew   # the defaults: stopped after three days, low priority, not on battery
+    $null = Register-ScheduledTask $task -Force -Description '桌面后退：登录时启动' -Action (New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) -Principal (New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest) -Settings $s
+    $l = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)   # to start it again after leaving it: through the task, so without a prompt
+    $l.TargetPath = "$env:SystemRoot\System32\schtasks.exe"; $l.Arguments = "/run /tn $task"; $l.IconLocation = "$exe,0"; $l.WindowStyle = 7; $l.Save()
+    Start-ScheduledTask $task; for ($i = 0; $i -lt 25 -and !(Get-Process DesktopTilt -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+    if (!(Get-Process DesktopTilt -ErrorAction SilentlyContinue)) { throw '装好了，但没有启动起来。看看任务计划程序里的 DesktopTilt。' }
+    Write-Host "已安装到 $dir 并启动，以后登录时自动启动。从托盘退出后，可以在开始菜单里再打开。"
+  }
+} catch { Write-Host "失败：$_"; $code = 1 }
+if (!$Quiet) { $null = Read-Host '按回车关闭' }
+exit $code

@@ -13,4 +13,5 @@ function PSG([string]$body,[switch]$I){
  ri $p,"$env:TEMP\rg-$id.txt" -ea 0
 }
 function Shot($n){& $cli $x MKS captureScreenshot $n 2>&1|out-null;if(Test-Path $n){"$n"}}
-function Deploy{ Put D:\Dev\tools\desktop-tilt\bin\DesktopTilt.exe C:\r\DesktopTilt.exe; Put D:\Dev\tools\desktop-tilt\bin\DesktopTilt.ini C:\r\DesktopTilt.ini }
+function Deploy([switch]$Keys){ Put D:\Dev\tools\desktop-tilt\bin\DesktopTilt.exe C:\r\DesktopTilt.exe; # the test scripts press Ctrl+Alt+D; "Deploy -Keys" keeps the shipped hotkeys
+ $i="$env:TEMP\rg-tilt.ini"; $t=[IO.File]::ReadAllText('D:\Dev\tools\desktop-tilt\bin\DesktopTilt.ini'); if(!$Keys){$t=$t -replace '(?m)^hotkey = [^#]*','hotkey = Ctrl+Alt+D, Ctrl+Alt+R, Ctrl+Shift+F9 '}; [IO.File]::WriteAllText($i,$t); Put $i C:\r\DesktopTilt.ini; ri $i }

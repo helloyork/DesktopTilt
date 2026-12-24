@@ -166,6 +166,25 @@ struct Painter {
     }
 };
 
+// ---- mouse pointer, as the user has set it up (scheme and size)
+struct Pointer { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0, hx = 0, hy = 0; };
+inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out);
+inline bool LoadPointer(ID3D11Device* dev, const wchar_t* regName, const wchar_t* idc, UINT dpi, Pointer& out) {
+    DWORD base = 32, n = sizeof base; RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize", RRF_RT_REG_DWORD, nullptr, &base, &n); const int size = std::clamp(MulDiv((int)base, dpi, 96), 16, 256);
+    wchar_t raw[MAX_PATH] = {}, path[MAX_PATH] = {}; n = sizeof raw; HCURSOR own = nullptr; if (!RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", regName, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, raw, &n) && raw[0] && ExpandEnvironmentStringsW(raw, path, MAX_PATH)) own = (HCURSOR)LoadImageW(nullptr, path, IMAGE_CURSOR, size, size, LR_LOADFROMFILE);
+    const bool ok = PointerPicture(dev, own ? own : LoadCursorW(nullptr, idc), out); if (own) DestroyCursor(own); return ok;
+}
+inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
+    ICONINFO ii{}; if (!cur || !GetIconInfo(cur, &ii)) return false; BITMAP bm{}; GetObjectW(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof bm, &bm); const int w = bm.bmWidth, h = ii.hbmColor ? bm.bmHeight : bm.bmHeight / 2; if (ii.hbmColor) DeleteObject(ii.hbmColor); DeleteObject(ii.hbmMask);
+    // Drawn on black and on white: the difference is the transparency, whatever kind of cursor it is.
+    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB}; std::vector<uint8_t> px[2]; HDC dc = CreateCompatibleDC(nullptr);
+    for (int k = 0; k < 2; ++k) { void* bits = nullptr; HBITMAP b = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0); if (!b) continue; HGDIOBJ o = SelectObject(dc, b); memset(bits, k ? 255 : 0, size_t(w) * h * 4); DrawIconEx(dc, 0, 0, cur, w, h, 0, nullptr, DI_NORMAL); GdiFlush(); px[k].assign((uint8_t*)bits, (uint8_t*)bits + size_t(w) * h * 4); SelectObject(dc, o); DeleteObject(b); }
+    DeleteDC(dc); if (px[0].empty() || px[1].empty()) return false; bool any = false;
+    for (size_t i = 0; i < px[0].size(); i += 4) { const int a = std::clamp(255 - (px[1][i + 1] - px[0][i + 1]), 0, 255); for (int c = 0; c < 3; ++c) px[0][i + c] = a ? (uint8_t)std::min(255, px[0][i + c] * 255 / a) : 0; px[0][i + 3] = (uint8_t)a; any |= a > 0; }
+    CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE); D3D11_SUBRESOURCE_DATA sd{px[0].data(), (UINT)w * 4, 0}; ComPtr<ID3D11Texture2D> t; if (!any || FAILED(dev->CreateTexture2D(&td, &sd, &t)) || FAILED(dev->CreateShaderResourceView(t.Get(), nullptr, &out.srv))) return false;
+    out.w = w; out.h = h; out.hx = ii.xHotspot; out.hy = ii.yHotspot; return true;
+}
+
 // ---- window list, in Alt+Tab terms
 struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; };   // desk: -1 = on all of them
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.

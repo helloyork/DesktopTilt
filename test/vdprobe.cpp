@@ -2,9 +2,16 @@
 // vdprobe            run everything, print findings
 // vdprobe make N     make sure there are at least N desktops, print the current one
 // vdprobe go N       switch to desktop N
-// vdprobe child R    a window (R = red, G = green) that repaints ten times a second
+// vdprobe cards      click cards with the real mouse; DesktopTilt must be running (2560x1440, default
+//                    settings, Ctrl+Alt+D) and there must be three desktops
+// vdprobe keys       Win+Tab: does the view come and go, and stay clear of Task View and Start
+// vdprobe tab | q    press Win+Tab or Win+Shift+Q once, say whether the view is up
+// vdprobe fs         an exclusive full-screen game for 15 seconds
+// vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
+// vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
 #include "../src/cards.h"
 #include "../src/vdesk.h"
+#include <shobjidl_core.h>
 #include <thread>
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "d3d11.lib")
@@ -25,10 +32,10 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h, m, w, l);
 }
-static int Child(bool red) {
-    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = red ? L"VdRed" : L"VdGreen"; RegisterClassW(&c);
+static int Child(bool red, bool dialog) {
+    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
     const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
-    SetForegroundWindow(h); SetTimer(h, 1, 100, nullptr); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
+    SetForegroundWindow(h); SetTimer(h, 1, 100, nullptr); if (dialog) MessageBoxW(h, L"dialog", L"VdBox", MB_OK); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
 }
 static void Spawn(const wchar_t* a) { wchar_t p[MAX_PATH], c[600]; GetModuleFileNameW(nullptr, p, MAX_PATH); swprintf_s(c, L"\"%ls\" child %ls", p, a); STARTUPINFOW s{sizeof s}; PROCESS_INFORMATION i{}; if (CreateProcessW(nullptr, c, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &i)) { CloseHandle(i.hThread); CloseHandle(i.hProcess); } }
 static DWORD Cloak(HWND h) { DWORD c = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &c, sizeof c); return c; }
@@ -73,12 +80,77 @@ static void Window(Gpu& g, const wchar_t* cls) {   // does window capture work, 
     while (NowMs() - s < 2000) { if (c.Update(g.d.Get(), g.c.Get())) { if (!first) first = NowMs() - s; const uint32_t p = g.Pixel(c.tex.Get(), c.tw / 2, c.th / 2); if (p != last) { ++distinct; last = p; } } Sleep(5); }
     printf("%d frames, first after %.0f ms, %d different colours, last %06X (%s), %dx%d\n", c.frames, first, distinct, last, Name(last), c.tw, c.th);
 }
+// ---- cards
+static void Hot() { INPUT in[6]{}; const WORD k[6] = {VK_CONTROL, VK_MENU, 'D', 'D', VK_MENU, VK_CONTROL}; for (int i = 0; i < 6; ++i) { in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = k[i]; in[i].ki.dwFlags = i > 2 ? KEYEVENTF_KEYUP : 0; } SendInput(6, in, sizeof(INPUT)); }
+static void Click(int x, int y) { SetCursorPos(x, y); Sleep(120); INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE; in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP; SendInput(2, in, sizeof(INPUT)); }
+static bool Up() { return IsWindowVisible(FindWindowW(L"DesktopTilt.overlay", nullptr)) != 0; }
+static bool Until(bool up, int ms) { const double s = NowMs(); while (Up() != up) { if (NowMs() - s > ms) return false; Sleep(5); } return true; }
+static bool FindCard(VDesk& v, const wchar_t* cls, int& y, HWND& hwnd) {   // same list and layout as the program's
+    static ComPtr<IVirtualDesktopManager> vdm; if (!vdm) CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)); DeskList l; if (!v.List(l)) return false;
+    auto ws = ListWindows(l.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (size_t i = 0; i < l.d.size(); ++i) if (l.d[i].id == id) return (int)i; return -1; });
+    std::vector<HWND> mine; for (auto& w : ws) if (w.desk == l.current || w.desk < 0) mine.push_back(w.h); const float n = (float)mine.size(), h = std::clamp((1200 - (n - 1) * 22) / std::max(1.f, n), 200.f, 262.f), total = n * (h + 22) - 22, top = 720 + (total > 1200 ? -600 : -total / 2);
+    for (size_t i = 0; i < mine.size(); ++i) { wchar_t c[64] = {}; GetClassNameW(mine[i], c, 64); if (!wcscmp(c, cls)) { y = (int)(top + h / 2 + i * (h + 22)); hwnd = mine[i]; return y < 1290; } } return false;
+}
+static int Cards(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; auto cls = [](HWND h) { wchar_t c[64] = L"-"; if (h) GetClassNameW(h, c, 64); return std::wstring(c); };
+    auto pick = [&](const char* name, const wchar_t* c, int tile, bool close, auto good) {
+        HWND h = nullptr; int y = 0; Hot(); if (!Until(true, 2000)) { check(name, false); printf("      did not open\n"); return; } Sleep(900); if (tile) { Click(998 + (tile - 2) * 252, 1270); Sleep(tile == 3 ? 420 : 800); }
+        if (!FindCard(v, c, y, h)) { check(name, false); printf("      no card of %ls\n", c); Hot(); Until(false, 3000); return; }
+        if (close) { DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); Sleep(200); Click(2230, y); Sleep(700); check(name, Up()); Hot(); Until(false, 3000); Sleep(300); return; }
+        const double t = NowMs(); Click(2230, y); const bool gone = Until(false, 3000); const double back = NowMs() - t - 120; Sleep(250); HWND f = GetForegroundWindow(); const bool ok = gone && good(h, f); check(name, ok); printf("      back after %.0f ms, foreground %ls, minimised %d, maximised %d\n", back, cls(f).c_str(), IsIconic(h), IsZoomed(h));
+    };
+    DeskList l; v.List(l); if (l.d.size() < 3) { printf("needs three desktops\n"); return 1; } auto front = [](HWND h, HWND f) { return f == h && !IsIconic(h); };
+    v.Switch(l.d[2].id); Sleep(700); Spawn(L"D"); Sleep(1200); v.Switch(l.d[0].id); Sleep(700); Spawn(L"R"); Sleep(900); Spawn(L"G"); Sleep(1200);
+    pick("window behind another", L"VdRed", 0, false, front);
+    ShowWindowAsync(FindWindowW(L"VdGreen", nullptr), SW_MINIMIZE); Sleep(500); pick("minimised window", L"VdGreen", 0, false, front);
+    { HWND g = FindWindowW(L"VdGreen", nullptr); ShowWindowAsync(g, SW_MAXIMIZE); Sleep(400); ShowWindowAsync(g, SW_MINIMIZE); Sleep(500); } pick("minimised from maximised", L"VdGreen", 0, false, [&](HWND h, HWND f) { return front(h, f) && IsZoomed(h); });
+    pick("another desktop, in a hurry, with a dialog", L"VdDialog", 3, false, [&](HWND h, HWND f) { DeskList n; return v.List(n) && n.current == 2 && GetWindow(f, GW_OWNER) == h; });
+    v.Switch(l.d[0].id); Sleep(700);
+    if (IsUserAnAdmin()) {   // injected input only gets past Task Manager from here
+        ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL); Sleep(3000); HWND m = FindWindowW(L"TaskManagerWindow", nullptr); ShowWindowAsync(m, SW_MINIMIZE); Sleep(600); printf("      Task Manager minimised: %d\n", IsIconic(m));
+        pick("Task Manager, minimised", L"TaskManagerWindow", 0, false, front); PostMessageW(m, WM_CLOSE, 0, 0); Sleep(700);
+    }
+    pick("window closed meanwhile: the view stays", L"VdRed", 0, true, front);
+    printf("%d failed\n", bad); return bad;
+}
+// ---- Win+Tab and the demo
+static void Keys(std::initializer_list<WORD> k) { std::vector<INPUT> in; for (WORD v : k) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = v; in.push_back(i); } for (size_t n = in.size(); n-- > 0;) { INPUT i = in[n]; i.ki.dwFlags = KEYEVENTF_KEYUP; in.push_back(i); } for (auto& i : in) { SendInput(1, &i, sizeof i); Sleep(15); } }
+static int KeyTest() {
+    auto where = [] { wchar_t c[64] = L"-"; if (HWND f = GetForegroundWindow()) GetClassNameW(f, c, 64); return std::wstring(c); }; int bad = 0; const auto home = where();
+    auto step = [&](const char* n, bool up) { Sleep(900); const auto w = where(); const bool ok = Up() == up && w == home; bad += !ok; printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", w.c_str()); };
+    Keys({VK_LWIN, VK_TAB}); step("Win+Tab opens the view, not Task View", true); Keys({VK_LWIN, VK_TAB}); step("Win+Tab goes back, Start stays closed", false); Keys({VK_LWIN, VK_SHIFT, 'Q'}); step("Win+Shift+Q opens", true); Keys({VK_LWIN, VK_SHIFT, 'Q'}); step("and goes back", false);
+    { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = VK_LWIN; SendInput(1, &i, sizeof i); for (int k = 0; k < 8; ++k) { INPUT t{INPUT_KEYBOARD}; t.ki.wVk = VK_TAB; SendInput(1, &t, sizeof t); Sleep(40); } INPUT u[2]{}; u[0].type = u[1].type = INPUT_KEYBOARD; u[0].ki.wVk = VK_TAB; u[1].ki.wVk = VK_LWIN; u[0].ki.dwFlags = u[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, u, sizeof(INPUT)); } step("holding it down opens once", true); Keys({VK_ESCAPE}); step("Esc goes back", false); printf("%d failed\n", bad); return bad;
+}
+static int PressOnce(bool tab) { if (tab) Keys({VK_LWIN, VK_TAB}); else Keys({VK_LWIN, VK_SHIFT, 'Q'}); Sleep(1000); wchar_t c[64] = L"-"; if (HWND f = GetForegroundWindow()) GetClassNameW(f, c, 64); printf("%s: view %s, foreground %ls\n", tab ? "Win+Tab" : "Win+Shift+Q", Up() ? "up" : "down", c); return 0; }
+static int Game() {
+    WNDCLASSW c{}; c.lpfnWndProc = DefWindowProcW; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = L"VdGame"; RegisterClassW(&c); HWND h = CreateWindowW(L"VdGame", L"VdGame", WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, c.hInstance, nullptr); SetForegroundWindow(h);
+    DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferDesc.Width = GetSystemMetrics(SM_CXSCREEN); sd.BufferDesc.Height = GetSystemMetrics(SM_CYSCREEN); sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2; sd.OutputWindow = h; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    ComPtr<ID3D11Device> d; ComPtr<ID3D11DeviceContext> x; ComPtr<IDXGISwapChain> s; D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &s, &d, nullptr, &x); const HRESULT hr = s->SetFullscreenState(TRUE, nullptr); s->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, sd.Flags);
+    ComPtr<ID3D11Texture2D> t; s->GetBuffer(0, IID_PPV_ARGS(&t)); ComPtr<ID3D11RenderTargetView> r; d->CreateRenderTargetView(t.Get(), nullptr, &r); int n = 0; const double a = NowMs(); bool said = false;
+    while (NowMs() - a < 15000) { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m); const float k[4] = {.1f, .3f, (n++ % 120) / 120.f, 1}; x->ClearRenderTargetView(r.Get(), k); s->Present(1, 0); if (!said && NowMs() - a > 2000) { said = true; BOOL fs = FALSE; s->GetFullscreenState(&fs, nullptr); QUERY_USER_NOTIFICATION_STATE q{}; SHQueryUserNotificationState(&q); printf("game: 0x%08X, full screen %d, the system says %d (3 = exclusive)\n", (unsigned)hr, fs, q); fflush(stdout); } }
+    s->SetFullscreenState(FALSE, nullptr); return 0;
+}
+static void Glide(int x, int y, int ms) {
+    POINT a; GetCursorPos(&a); const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); const double s = NowMs();
+    for (double t = 0; t < 1;) { t = std::min(1.0, (NowMs() - s) / ms); const double e = t * t * t * (t * (6 * t - 15) + 10); INPUT i{INPUT_MOUSE}; i.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE; i.mi.dx = (LONG)((a.x + (x - a.x) * e + .5) * 65536 / W); i.mi.dy = (LONG)((a.y + (y - a.y) * e + .5) * 65536 / H); SendInput(1, &i, sizeof i); Sleep(5); }
+}
+static void Press() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE; in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP; SendInput(1, in, sizeof(INPUT)); Sleep(60); SendInput(1, in + 1, sizeof(INPUT)); }
+static int Demo(VDesk& v) {
+    auto view = [] { Keys({VK_LWIN, VK_TAB}); }; auto card = [&](const wchar_t* c) { int y = 720; HWND h; if (!FindCard(v, c, y, h)) printf("no card of %ls\n", c); Glide(2230, y, 800); Sleep(350); Press(); Until(false, 3000); };
+    Glide(1500, 800, 10); Sleep(1200); view(); Sleep(1700); Glide(998, 1270, 900); Sleep(300); Press(); Sleep(1500); Glide(1250, 1270, 500); Sleep(200); Press(); Sleep(1500); Glide(746, 1270, 700); Sleep(200); Press(); Sleep(1300);
+    card(L"Notepad"); Sleep(1300); view(); Sleep(1300); card(L"CabinetWClass"); Sleep(1200); view(); Sleep(1300); Glide(900, 600, 700); Sleep(300); Press(); Until(false, 3000); Sleep(1000); return 0;
+}
 int wmain(int argc, wchar_t** argv) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R');
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { Microsoft::WRL::ComPtr<IShellDesktop> d; printf("create desktop 0x%08X\n", (unsigned)v.m->CreateDesktop(&d)); Sleep(500); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) { Microsoft::WRL::ComPtr<IShellDesktop> d; v.m->CreateDesktop(&d); } v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
     if (argc > 2 && !wcscmp(argv[1], L"go")) { const int i = _wtoi(argv[2]) - 1; return i >= 0 && i < (int)l.d.size() && v.Switch(l.d[i].id) ? 0 : 1; }
+    if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
+    if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
+    if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
+    if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();
+    if (argc > 1 && !wcscmp(argv[1], L"demo")) return Demo(v);
     const double t2 = NowMs(); if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } printf("%zu desktops, current %d, listed in %.1f ms\n", l.d.size(), l.current, NowMs() - t2); for (auto& d : l.d) printf("  %08lX name '%ls' wallpaper '%ls'\n", d.id.Data1, d.name.c_str(), d.wallpaper.c_str()); if (l.d.size() < 2) return 1;
     Gpu g; if (!g.Init()) { printf("no gpu\n"); return 1; } const GUID a = l.d[0].id, b = l.d[1].id;
     v.Switch(b); Sleep(800); Spawn(L"G"); Sleep(1200); v.Switch(a); Sleep(800); Spawn(L"R"); Sleep(1200);

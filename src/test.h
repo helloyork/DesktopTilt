@@ -1,5 +1,6 @@
 // Self-measurement. --bench: latency, frame pacing, load. --shots: key frames as PNG.
 // --desks: virtual desktop switching, needs two desktops or more.
+// --pointer: is the mouse pointer missing from the preview, as it should be.
 // --align: is the first / last frame identical to the screen, seen from outside.
 #pragma once
 static std::wstring ArgAfter(const std::wstring& a, const wchar_t* k) { size_t i = a.find(k); if (i == std::wstring::npos) return L""; i = a.find_first_not_of(L' ', i + wcslen(k)); if (i == std::wstring::npos) return L""; return a.substr(i, a.find(L' ', i) - i); }
@@ -9,7 +10,7 @@ static bool UserActive() { LASTINPUTINFO l{sizeof l}; GetLastInputInfo(&l); retu
 static void Press(UINT mod, UINT key) {
     if (UserActive()) { Log(L"someone is using the computer, test stopped"); g_quit = true; Post(CMD_ABORT); Sleep(200); TerminateProcess(GetCurrentProcess(), 3); }
     INPUT in[10]{}; int n = 0; auto k = [&](WORD v, bool up) { in[n].type = INPUT_KEYBOARD; in[n].ki.wVk = v; in[n].ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; ++n; };
-    if (mod & MOD_CONTROL) k(VK_CONTROL, false); if (mod & MOD_ALT) k(VK_MENU, false); if (mod & MOD_SHIFT) k(VK_SHIFT, false); const int c = n; k((WORD)key, false); k((WORD)key, true); if (mod & MOD_SHIFT) k(VK_SHIFT, true); if (mod & MOD_ALT) k(VK_MENU, true); if (mod & MOD_CONTROL) k(VK_CONTROL, true);
+    if (mod & MOD_WIN) k(VK_LWIN, false); if (mod & MOD_CONTROL) k(VK_CONTROL, false); if (mod & MOD_ALT) k(VK_MENU, false); if (mod & MOD_SHIFT) k(VK_SHIFT, false); const int c = n; k((WORD)key, false); k((WORD)key, true); if (mod & MOD_SHIFT) k(VK_SHIFT, true); if (mod & MOD_ALT) k(VK_MENU, true); if (mod & MOD_CONTROL) k(VK_CONTROL, true); if (mod & MOD_WIN) k(VK_LWIN, true);
     SendInput(c, in, sizeof(INPUT)); g_injectAt = NowMs(); SendInput(n - c, in + c, sizeof(INPUT)); g_lastPress = GetTickCount();
 }
 static bool WaitVis(bool v, int ms) { for (int i = 0; i < ms / 5; ++i) { if (g_visible == v) return true; Sleep(5); } return g_visible == v; }
@@ -37,7 +38,7 @@ static void Bench(FILE* o) {
 static void Shots(const std::wstring& dir) {   // the render thread saves the frame it is about to present
     CreateDirectoryW(dir.c_str(), nullptr); auto dump = [&](const std::wstring& n) { { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); for (int i = 0; i < 400 && !g_r.dumpNext.empty(); ++i) Sleep(5); Sleep(30); };
     auto at = [&](float p, bool up) { for (int i = 0; i < 4000; ++i) { const float x = g_r.main.x; if (up ? x >= p : x <= p) return; Sleep(1); } }; const float ke = g_r.t.enter, kx = g_r.t.exit; g_r.t.enter = 2500; g_r.t.exit = 2500;
-    Press(g_hkMod, g_hkKey); WaitVis(true, 3000); at(.12f, true); dump(L"A1-enter-12"); at(.45f, true); dump(L"A2-enter-45"); at(.8f, true); dump(L"A3-enter-80"); at(.9999f, true); Sleep(1500); dump(L"A4-settled"); g_mx = (int)(g_r.W * .87f); g_my = (int)(g_r.H * .42f); Post(CMD_CLICK, g_mx, g_my); Sleep(400); dump(L"A5-selected"); g_mx = -1; Post(CMD_DESK, 1); Sleep(110); dump(L"A6-switching"); Sleep(1300); dump(L"A7-desktop2"); Post(CMD_DESK, 0); Sleep(1200);
+    Press(g_hkMod, g_hkKey); WaitVis(true, 3000); at(.12f, true); dump(L"A1-enter-12"); at(.45f, true); dump(L"A2-enter-45"); at(.8f, true); dump(L"A3-enter-80"); at(.9999f, true); Sleep(1500); dump(L"A4-settled"); g_mx = (int)(g_r.W * .87f); g_my = (int)(g_r.H * .42f); SetEvent(g_wake); Sleep(400); dump(L"A5-hover"); g_mx = -1; Post(CMD_DESK, 1); Sleep(110); dump(L"A6-switching"); Sleep(1300); dump(L"A7-desktop2"); Post(CMD_DESK, 0); Sleep(1200);
     Post(CMD_CLOSE); at(.5f, false); dump(L"A8-exit-50"); WaitVis(false, 6000); Sleep(300); Post(CMD_TOGGLE); WaitVis(true, 3000); Post(CMD_LAYOUT); at(.45f, true); dump(L"B1-enter-45"); at(.9999f, true); Sleep(1500); dump(L"B2-settled"); Post(CMD_LAYOUT); Sleep(130); dump(L"B3-to-A"); Sleep(900); g_r.t.enter = ke; g_r.t.exit = kx; Post(CMD_CLOSE); WaitVis(false, 4000);
 }
 struct Grab { Renderer r; std::vector<uint8_t> px; int w = 0, h = 0; DXGI_FORMAT f{}; 
@@ -57,6 +58,19 @@ static void Align(FILE* o) {
 static void AlignLive(FILE* o) {   // normal mode: is the live picture that lands still what the screen was
     Grab g; if (!g.Take()) return; auto a0 = g.px; g_hold = 1; Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(300); g.Take(); Diff(o, "live: capture with overlay up vs before", a0, g.px, g.w, g.h, g.f); g_hold = 0; Sleep(900); g_hold = 2; Post(CMD_CLOSE); Sleep(1300); g.Take(); Diff(o, "live: capture under the last frame vs before", a0, g.px, g.w, g.h, g.f); auto e = g.px; g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "live: after hiding vs under the last frame", e, g.px, g.w, g.h, g.f);
 }
+// Is the mouse pointer painted into the captured desktop? Moves it between two places and compares
+// the picture around each with and without it there.
+static void PointerTest(FILE* o, const std::wstring& dir) {
+    POINT old; GetCursorPos(&old); Post(CMD_TOGGLE); if (!WaitVis(true, 3000)) { fprintf(o, "FAIL: did not open\n"); return; } Sleep(1500); const int W = g_r.W, H = g_r.H; const POINT a{W * 3 / 10, H * 4 / 10}, b{W * 5 / 10, H * 6 / 10};
+    auto grab = [&](POINT p) { for (int k = 8; k >= 0; --k) { INPUT in{INPUT_MOUSE}; in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE; in.mi.dx = (p.x + k * 6) * 65536 / W + 1; in.mi.dy = (p.y + k * 3) * 65536 / H + 1; SendInput(1, &in, sizeof in); Sleep(12); } Sleep(300); int w, h; DXGI_FORMAT f; return g_r.Read(g_r.desk.Get(), w, h, f); };
+    auto differ = [&](const std::vector<uint8_t>& x, const std::vector<uint8_t>& y, POINT p) { int n = 0; const size_t bpp = x.size() / (size_t(W) * H); for (int j = p.y - 40; j < p.y + 40; ++j) for (int i = p.x - 40; i < p.x + 40; ++i) n += memcmp(&x[(size_t(j) * W + i) * bpp], &y[(size_t(j) * W + i) * bpp], bpp) != 0; return n; };
+    g_r.ptrApart = g_r.ptrBaked = 0; const auto x = grab(a), y = grab(b), z = grab(a); if (x.empty() || y.empty() || z.empty()) { fprintf(o, "FAIL: no picture\n"); return; }
+    const int still = differ(x, z, a) + differ(x, z, b), moved = differ(x, y, a) + differ(x, y, b); CURSORINFO ci{sizeof ci}; GetCursorInfo(&ci);
+    fprintf(o, "%s: pointer in the preview: %d pixels follow it (%d change by themselves); updates apart %d, not %d; system pointer %s\n", moved > still + 20 || (g_ownPtr && ci.hCursor) ? "FAIL" : "ok  ", moved, still, g_r.ptrApart, g_r.ptrBaked, ci.hCursor ? "shown" : "none");
+    { std::vector<double> iv; const size_t f0 = g_r.sess.f.size(); const double t0 = NowMs(); for (int k = 0; k < 200; ++k) { INPUT in{INPUT_MOUSE}; in.mi.dwFlags = MOUSEEVENTF_MOVE; in.mi.dx = k % 100 < 50 ? 3 : -3; SendInput(1, &in, sizeof in); Sleep(4); } const size_t n = g_r.sess.f.size() - f0; fprintf(o, "while the mouse moves: %.0f frames a second (refresh %.0f)\n", n * 1000 / (NowMs() - t0), 1000 / g_r.period); }
+    if (!dir.empty()) { CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\pointer.png"; } g_r.dirty = true; SetEvent(g_wake); Sleep(1500); }
+    Post(CMD_CLOSE); WaitVis(false, 4000); Sleep(300); ci = {sizeof ci}; GetCursorInfo(&ci); fprintf(o, "%s: the system pointer is back afterwards (flags %lu, %d)\n", ci.hCursor ? "ok  " : "FAIL", ci.flags, ci.hCursor != nullptr); SetCursorPos(old.x, old.y);
+}
 static int RealDesk() { VDesk v; DeskList l; return v.List(l) ? l.current : -1; }   // asks the shell, not the renderer
 static void DeskTest(FILE* o, const std::wstring& dir) {
     g_keepSessions = true; int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
@@ -67,7 +81,8 @@ static void DeskTest(FILE* o, const std::wstring& dir) {
     if (g_testHangDesks) { Post(CMD_DESK, (home + 1) % n); Sleep(50); check("a hung shell: gives up and stays", g_r.live < 0 && until([&] { return g_r.live == home; }, 2500)); Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); return; }
     std::vector<double> ms; for (int k = 1; k <= 2 * n; ++k) { const int to = (home + k) % n; const double t = NowMs(); Post(CMD_DESK, to); Sleep(3); const bool ok = until([&] { return g_r.live == to; }, 2000); ms.push_back(NowMs() - t); char b[64]; sprintf_s(b, "switch to %d", to + 1); check(b, ok && RealDesk() == to); if (k == 1) { Sleep(60); shot(L"2-sliding"); } Sleep(500); if (k == 1) { Sleep(500); shot(L"3-second"); } }
     fprintf(o, "click -> captured picture is the new desktop: median %.0f max %.0f ms\n", Pct(ms, .5), Pct(ms, 1));
-    for (int k = 0; k < 9; ++k) { Post(CMD_DESK, k % n); Sleep(25); } Post(CMD_DESK, n - 1); check("rapid clicks end on the last one", until([&] { return g_r.live == n - 1; }, 2500) && RealDesk() == n - 1);
+    { bool all = true; for (int round = 0; round < 8; ++round) { const int end = round % n; for (int k = 0; k < 9; ++k) { Post(CMD_DESK, (end + k) % n); Sleep(10 + 7 * round); } Post(CMD_DESK, end); Sleep(30); const bool seen = until([&] { return g_r.live == end; }, 2500); const int r0 = RealDesk(); Sleep(400); const int r1 = RealDesk(), l1 = g_r.live; if (!seen || r0 != end || r1 != end || l1 != end) { all = all && seen && r1 == end && l1 == end; fprintf(o, "      round %d, wanted %d: seen %d, really on %d, 0.4 s later on %d, view says %d\n", round, end + 1, seen, r0 + 1, r1 + 1, l1 + 1); } }
+      check("rapid clicks end on the last one, 8 rounds", all); Post(CMD_DESK, n - 1); until([&] { return g_r.live == n - 1; }, 2500); }
     { Sleep(400); INPUT in[6]{}; const WORD kv[6] = {VK_CONTROL, VK_LWIN, VK_LEFT, VK_LEFT, VK_LWIN, VK_CONTROL}; for (int i = 0; i < 6; ++i) { in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = kv[i]; in[i].ki.dwFlags = i > 2 ? KEYEVENTF_KEYUP : 0; } SendInput(6, in, sizeof(INPUT)); check("follows the system shortcut", until([&] { return g_r.live == n - 2; }, 2500) && RealDesk() == n - 2 && g_visible); }
     Sleep(800); Post(CMD_DESK, 0); Sleep(500); Post(CMD_DESK, n - 1); Sleep(30); Post(CMD_CLOSE); check("closes in mid-switch", WaitVis(false, 4000)); Sleep(300); check("and stays on the chosen desktop", RealDesk() == n - 1);
     Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(900); check("reopens there", g_r.live == n - 1); shot(L"4-last"); Post(CMD_LAYOUT); Sleep(700); shot(L"5-layout-b"); Post(CMD_LAYOUT); Sleep(300); Post(CMD_DESK, home); Sleep(700); Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); check("back where it started", RealDesk() == home);
@@ -78,6 +93,7 @@ static void TestMain(std::wstring args) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); while (!g_workReady) Sleep(50); Sleep(600); const bool force = args.find(L"--force") != std::wstring::npos; if (!force) for (int i = 0; IdleSec() < 30; ++i) { if (i > 1200) { Log(L"never idle, test skipped"); PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0); return; } Sleep(500); }
     std::wstring f; if (!(f = ArgAfter(args, L"--shots")).empty()) Shots(f); FILE* o = nullptr;
     if (!(f = ArgAfter(args, L"--bench")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Bench(o); fclose(o); } if (!(f = ArgAfter(args, L"--align")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Align(o); fclose(o); } if (!(f = ArgAfter(args, L"--livealign")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { AlignLive(o); fclose(o); }
+    if (!(f = ArgAfter(args, L"--pointer")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { PointerTest(o, ArgAfter(args, L"--ptrshots")); fclose(o); }
     if (!(f = ArgAfter(args, L"--desks")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { DeskTest(o, ArgAfter(args, L"--deskshots")); fclose(o); }
     PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0);
 }
