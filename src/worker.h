@@ -101,7 +101,7 @@ static void WorkerMain() {
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;
             for (auto& o : old) {
                 size_t i = 0; while (i < mine.size() && mine[i]->h != o->hwnd) ++i;
-                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; if (c->minimized == o->minimized) { c->cap = o->cap; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
+                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->hot[0] = o->hot[0]; c->hot[1] = o->hot[1]; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; if (c->minimized == o->minimized) { c->cap = o->cap; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
                 // Gone from the list. A window may drop out for a moment while desktops are being switched.
                 if (!known(o->hwnd) && IsWindow(o->hwnd) && IsWindowVisible(o->hwnd)) { if (!o->missing) o->missing = NowMs(); if (NowMs() - o->missing < 600) { v.push_back(o); continue; } }
                 change = true; if (o->want && o->in.x > .05f) { o->want = false; o->pos.x -= g_r.scroll[q].x; o->pos.v = 0; o->pos.target = o->pos.x; g_r.sets[kSetGone].push_back(o); }

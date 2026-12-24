@@ -66,9 +66,9 @@ float4 ps(V i) : SV_Target {
         float4 c = tex.SampleLevel(smp, i.uv, 0);
         return float4(c.rgb * scr.x, 1) * (c.a * a);
     }
-    if (mode == 7) {            // the top darkened, down to p3 and then fading over p4 px
-        float s = saturate((i.l.y - prm.w) / scr.w); s = 1 - s * s * (3 - 2 * s);
-        return float4(0, 0, 0, s * cov * a);
+    if (mode == 7) {            // darkened from the top edge, less and less over p3 px; p4 = how much there, evenly to the eye (hence the power)
+        float s = 1 - saturate((i.l.y + rect.w) / prm.w);
+        return float4(0, 0, 0, (1 - pow(1 - scr.w * a * s * s, 2.2)) * cov);
     }
     return float4(col.rgb * scr.x, 1) * (cov * a);
 }

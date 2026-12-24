@@ -99,7 +99,7 @@ struct Card {
     RECT rect{}; bool minimized = false, maximized = false;
     float y = 0, w = 0, h = 0;               // plane px, y = centre
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
-    Spring in, hover; float delay = 0; bool want = false; Spring fade; bool clickable = true;
+    Spring in, hover, hot[2]; float delay = 0; bool want = false; Spring fade; bool clickable = true;
     Spring pos; bool placed = false;         // where it is drawn, on its way to y
     bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
     int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list

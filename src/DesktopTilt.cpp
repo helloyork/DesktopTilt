@@ -127,7 +127,7 @@ struct Renderer {
     Tex icon[4];   // close, pin, unpin, add
     HWND navWin = nullptr; bool navPin = false, navTab = false, pickPend = false; int navAt = -1, navPend = 0; HWND chosen = nullptr; double chosenAt = -1e9; bool pickLeave = false; int hotBtn = 0;   // chosen with the keyboard
     std::mutex setM; CardSet sets[kSets]; bool setReady[kSets] = {}; int setGen[kSets] = {}; Spring scroll[kSets];
-    Tex label[kMaxDesks], wall[kMaxDesks]; Pic pic[kMaxDesks]; Spring tile[kMaxDesks], tileHover[kMaxDesks], tileX[kMaxDesks]; float tileDelay[kMaxDesks] = {};   // tileX: where a tile is drawn, on its way to its place
+    Tex label[kMaxDesks], wall[kMaxDesks]; Pic pic[kMaxDesks]; Spring tile[kMaxDesks], tileHover[kMaxDesks], tileShade[kMaxDesks], tileHot[kMaxDesks], tileX[kMaxDesks]; float tileDelay[kMaxDesks] = {};   // tileShade: the darkened top while the mouse is on it. tileHot: its cross. tileX: where it is drawn, on its way to its place
     // Adding and removing desktops: a button with a plus after the last desktop, and a cross on each tile. What was asked
     // for waits until nothing slides (rmPend, addPend), then goes to the shell (rmSent, until the new list is there).
     // instGen: the list of desktops the scene was last laid out for.
@@ -238,9 +238,9 @@ struct Renderer {
     void Ring(const Plane& p, float x, float y, float hw, float hh, float r, float wd, float a, float cr = .30f, float cg = .62f, float cbv = 1.f) { CB k = Base(p, x, y, hw, hh, r, wd + 3, 3); k.prm[3] = wd; k.col[0] = cr; k.col[1] = cg; k.col[2] = cbv; k.col[3] = a; Quad(k, nullptr); }
     // Every button of the view looks like this: only its icon, and once the mouse is on it (hot, 0..1) a ground
     // behind it, red for what closes something. h, ih: half the size of the button and of the icon.
-    void Face(const Plane& p, float x, float y, float h, float ih, float r, int ic, float hot, float a) {
+    void Face(const Plane& p, float x, float y, float h, float ih, float r, int ic, float hot, float a, float rest = .8f) {   // rest: how strong the icon is without the mouse
         if (hot > .001f) { CB k = Base(p, x, y, h, h, r, 2, 5); if (ic == 0) { k.col[0] = .55f; k.col[1] = .03f; k.col[2] = .02f; } k.col[3] = a * hot * (ic == 0 ? 1 : .15f); Quad(k, nullptr); }
-        if (auto* s = icon[ic].srv.Get()) { CB k = Base(p, x, y, ih, ih, 0, 0, 4); k.col[3] = a * (.8f + .2f * hot); Quad(k, s); }
+        if (auto* s = icon[ic].srv.Get()) { CB k = Base(p, x, y, ih, ih, 0, 0, 4); k.col[3] = a * (rest + (1 - rest) * hot); Quad(k, s); }
     }
     void Backdrop() {
         ctx->OMSetBlendState(nullptr, nullptr, ~0u); D3D11_VIEWPORT vp{0, 0, 160, 90, 0, 1}; ctx->RSSetViewports(1, &vp); ctx->RSSetState(rast.Get()); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -323,7 +323,7 @@ struct Renderer {
             // While the view is up: the desktops that were there keep their cards, their picture and their tile,
             // which glides to its new place. The worker draws the names again and finds the windows that moved.
             int from[kMaxDesks]; for (int q = 0; q < kMaxDesks; ++q) { from[q] = -1; if (q < (int)desks.size()) for (int o = 0; o < (int)was.size() && o < kMaxDesks; ++o) if (was[o].id == desks[q].id) from[q] = o; }
-            Remap(sets, from); Remap(setReady, from); Remap(setGen, from); Remap(setH, from); Remap(scroll, from); Remap(label, from); Remap(wall, from); Remap(pic, from); Remap(tile, from); Remap(tileHover, from); Remap(tileDelay, from); Remap(tileX, from);
+            Remap(sets, from); Remap(setReady, from); Remap(setGen, from); Remap(setH, from); Remap(scroll, from); Remap(label, from); Remap(wall, from); Remap(pic, from); Remap(tile, from); Remap(tileHover, from); Remap(tileShade, from); Remap(tileHot, from); Remap(tileDelay, from); Remap(tileX, from);
             AimRow(); for (int q = 0; q < kMaxDesks; ++q) { pic[q].frozen = false; pic[q].stale = q < deskN; if (from[q] < 0) { tileX[q].Snap(); if (q < deskN && open && !closing && !layout) tileDelay[q] = 120; } }   // a new one: when its picture is likely to be there
             auto there = [&](const GUID& id) { return std::any_of(desks.begin(), desks.end(), [&](const DeskInfo& d) { return d.id == id; }); };
             for (auto* v : {&rmPend, &rmSent}) v->erase(std::remove_if(v->begin(), v->end(), [&](const GUID& id) { return !there(id); }), v->end());
@@ -424,9 +424,11 @@ struct Renderer {
             Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1);
             if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, tw, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
-            if (canEdit && deskN > 1 && h > .01f && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
-                const Btn b = TileButton(tw, th); const bool hot = hotTile == i; const float v = a * h, bx = x + b.x * g, by = y + b.y * g, bh = b.h * g;
-                { CB k = Base(rp, x, y, w, he, rr, 2, 7); k.prm[3] = b.y * g + bh * .4f; k.scr[3] = bh * 3.2f; k.col[3] = v * .7f; Quad(k, nullptr); } Face(rp, bx, by, bh, bh, 6 * S, 0, hot, v);
+            if (canEdit && deskN > 1 && (h > .01f || tileShade[i].x > .01f) && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
+                const Btn b = TileButton(tw, th); const float v = a * h, bx = x + b.x * g, by = y + b.y * g, bh = b.h * g;
+                { CB k = Base(rp, x, y, w, he, rr, 2, 7); k.prm[3] = he * 1.7f; k.scr[3] = .3f; k.col[3] = a * tileShade[i].x; Quad(k, nullptr); }
+                if (auto* s = icon[0].srv.Get()) for (int e = 0; e < 4; ++e) { const float o = .9f * S; CB k = Base(rp, bx + (e == 0 ? -o : e == 1 ? o : 0), by + (e == 2 ? -o : e == 3 ? o : 0), bh, bh, 0, 0, 4); k.col[0] = k.col[1] = k.col[2] = 0; k.col[3] = .28f * v * (1 - tileHot[i].x); Quad(k, s); }   // a thin dark edge
+                Face(rp, bx, by, bh, bh, 6 * S, 0, tileHot[i].x, v, 1);
             }
         }
         if (const float a = std::clamp(plus.x * 1.4f, 0.f, 1.f) * vis; a > .001f) { const float h = PlusH(); Face(rp, plusX.x, (1 - plus.x) * 90 * S, h, h * .75f, 10 * S, 3, plusHover.x, a); }   // a new desktop
@@ -444,7 +446,7 @@ struct Renderer {
             if (c->hwnd && c->hover.x > .01f && q != kSetGone) {   // the buttons, over the end of the title
                 const float v = a * c->hover.x, lift = .035f * c->hover.x; const Btn b1 = Button(*c, 1), b2 = Button(*c, 2); const float x0 = (b2.x - b2.h - 5 * S) * g, x1 = (b1.x + b1.h) * g;
                 { CB k = Base(cp, x + (x0 + x1) * .5f, y + b1.y * g, (x1 - x0) * .5f, b1.h * g, 0, 2, 5); k.col[0] = .0137f + lift; k.col[1] = .0152f + lift; k.col[2] = .0194f + lift; k.col[3] = v; Quad(k, nullptr); }
-                for (int i = 1; i <= 2; ++i) { const Btn& b = i == 1 ? b1 : b2; Face(cp, x + b.x * g, y + b.y * g, b.h * g, b.h * g, 6 * S, i == 1 ? 0 : c->pin ? 2 : 1, hotBtn == i && c->hover.target > .5f && c == hotCard, v); }
+                for (int i = 1; i <= 2; ++i) { const Btn& b = i == 1 ? b1 : b2; Face(cp, x + b.x * g, y + b.y * g, b.h * g, b.h * g, 6 * S, i == 1 ? 0 : c->pin ? 2 : 1, c->hot[i - 1].x, v); }
             }
             if (c->stuck) Ring(cp, x, y, w + 2 * S, h + 2 * S, rr + 2 * S, 3 * S, a, 1, .42f, .03f);   // asked to close, but it wants something first
             const bool sel = c == selCard || Chosen(*c); if (sel) Ring(cp, x, y, w + 3 * S, h + 3 * S, rr + 3 * S, 3.5f * S, a);
@@ -526,11 +528,11 @@ struct Renderer {
         if (!out_) { if (main.Rest(1e-4f, 1e-3f)) main.Snap(); else mv = true; if (deskS.Rest(1e-4f, 1e-3f)) deskS.Snap(); else mv = true; } else mv = true;
         layoutS.target = (float)layout; layoutS.Step(dt, Spring::Omega(t.layout)); if (layoutS.Rest(1e-4f, 1e-3f)) layoutS.Snap(); else mv = true;
         auto ease = [&](Spring& s, float w) { s.Step(dt, w); if (s.Rest(5e-4f, 5e-3f)) s.Snap(); else mv = true; };
-        for (int i = 0; i < kMaxDesks; ++i) { if (tileDelay[i] > 0) { mv = true; if ((tileDelay[i] -= ms) <= 0) { tileDelay[i] = 0; tile[i].target = 1; } } ease(tile[i], Spring::Omega(tile[i].target > .5f ? t.card : t.card * .6f)); ease(tileHover[i], 34); }
+        for (int i = 0; i < kMaxDesks; ++i) { if (tileDelay[i] > 0) { mv = true; if ((tileDelay[i] -= ms) <= 0) { tileDelay[i] = 0; tile[i].target = 1; } } ease(tile[i], Spring::Omega(tile[i].target > .5f ? t.card : t.card * .6f)); ease(tileHover[i], 34); tileShade[i].target = tileHover[i].target; ease(tileShade[i], 16); tileHot[i].target = hotTile == i ? 1.f : 0.f; ease(tileHot[i], 34); }
         ease(plus, Spring::Omega(plus.target > .5f ? t.card : t.card * .6f)); ease(plusHover, 34); auto glide = [&](Spring& s) { s.Step(dt, Spring::Omega(t.card)); if (s.Rest(.05f, 2.f)) s.Snap(); else mv = true; }; for (auto& s : tileX) glide(s); glide(plusX);
         std::lock_guard<std::mutex> l(setM);
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else c->in.target = 0;
-            ease(c->in, Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); ease(c->hover, 34); c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
+            ease(c->in, Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
             c->pos.Step(dt, Spring::Omega(t.card)); if (c->pos.Rest(.05f, 2.f)) c->pos.Snap(); else mv = true; } }
         auto& gone = sets[kSetGone]; gone.erase(std::remove_if(gone.begin(), gone.end(), [](const std::shared_ptr<Card>& c) { return c->in.x < .02f; }), gone.end());
         return mv;
@@ -549,7 +551,7 @@ struct Renderer {
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         main = Spring{}; deskS = Spring{}; layoutS.x = layoutS.target = (float)layout; layoutS.v = 0; curDesk = live = backDesk = 0; deskN = 1; desks.clear(); closing = false; open = true; selCard = nullptr; g_desks.one = !t.live;
         { CURSORINFO c{sizeof c}; g_ownPtr = t.ownPtr && ptr[0].srv && !g_testPlain; g_over = GetCursorInfo(&c) && PtInRect(&od.DesktopCoordinates, c.ptScreenPos); }
-        for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = Spring{}; tileDelay[i] = 0; }
+        for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
         plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow();
         navWin = nullptr; navPend = 0; pickPend = false; navAt = -1;
         { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
