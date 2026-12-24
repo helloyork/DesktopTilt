@@ -3,9 +3,12 @@
 /obj/
 /bin-recording/
 /shots/
+/dist/
 /bin/*
 # the settings file ships with the program; the benchmark is quoted in the README
 !/bin/DesktopTilt.ini
 !/bin/DesktopTilt.en.ini
+# goes into the installer
+!/bin/licenses.txt
 !/bin/bench.txt
 !/bin/bench-frames.csv

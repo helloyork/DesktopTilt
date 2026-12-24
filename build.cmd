@@ -1,6 +1,9 @@
 @echo off
 setlocal
-call "D:\Program\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+rem The newest Visual Studio or its build tools, wherever they are.
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS=%%i
+if not defined VS (echo The C++ build tools of Visual Studio were not found & exit /b 1)
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"
 if not exist bin mkdir bin
 if not exist obj mkdir obj

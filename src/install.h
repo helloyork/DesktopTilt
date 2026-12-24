@@ -28,7 +28,7 @@ namespace inst {
 using Microsoft::WRL::ComPtr;
 static const wchar_t* const kTask = L"DesktopTilt";
 static const wchar_t* const kEntry = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DesktopTilt";
-static const wchar_t* const kExe = L"DesktopTilt.exe"; static const wchar_t* const kSet = L"DesktopTiltSettings.exe"; static const wchar_t* const kIni = L"DesktopTilt.ini"; static const wchar_t* const kSetup = L"DesktopTiltSetup.exe";
+static const wchar_t* const kExe = L"DesktopTilt.exe"; static const wchar_t* const kSet = L"DesktopTiltSettings.exe"; static const wchar_t* const kIni = L"DesktopTilt.ini"; static const wchar_t* const kSetup = L"DesktopTiltSetup.exe"; static const wchar_t* const kLicenses = L"licenses.txt";
 
 inline std::wstring Known(REFKNOWNFOLDERID id) { PWSTR p = nullptr; std::wstring s; if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) s = p; CoTaskMemFree(p); return s; }
 inline std::wstring Folder() { const std::wstring p = Known(FOLDERID_ProgramFiles); return p.empty() ? p : p + L"\\DesktopTilt"; }
@@ -135,7 +135,7 @@ inline HRESULT DropEntry() { const LSTATUS s = RegDeleteKeyExW(HKEY_LOCAL_MACHIN
 // Everything the programs ever leave in the folder. Anything else in there is somebody's, and stays.
 inline HRESULT DropFiles() {
     HRESULT first = S_OK; const std::wstring d = Folder() + L"\\"; auto drop = [&](const std::wstring& p) { const HRESULT hr = Drop(p); if (FAILED(hr) && SUCCEEDED(first)) first = hr; };
-    for (const wchar_t* n : {kExe, kSet, kIni, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) { drop(d + n); drop(d + n + L".new"); drop(d + n + L".old"); } drop(d + kSetup + L".new"); drop(d + kSetup + L".old"); if (!Same(Self(), d + kSetup)) drop(d + kSetup); return first;
+    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) { drop(d + n); drop(d + n + L".new"); drop(d + n + L".old"); } drop(d + kSetup + L".new"); drop(d + kSetup + L".old"); if (!Same(Self(), d + kSetup)) drop(d + kSetup); return first;
 }
 // The uninstaller cannot delete the file it runs from, but it can move it: to a new folder that only
 // administrators can write to, from where a command that waits for the end of this program deletes it.
@@ -156,15 +156,15 @@ struct Request { bool uninstall = false, logon = true, start = false; std::wstri
 
 inline Outcome Install(const Request& r, const Progress& at) {
     Outcome o; const std::wstring d = Folder(), ini = d + L"\\" + kIni; const bool fresh = !Exists(d + L"\\" + kExe); bool had = false;
-    auto fail = [&](Step s, HRESULT hr) { o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; for (const wchar_t* n : {kExe, kSet, kIni, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str()); if (fresh) { DropTask(); DropLinks(); DropEntry(); DropFiles(); RemoveDirectoryW(d.c_str()); } else if (had && s != Step::Start) o.restarted = SUCCEEDED(StartProgram()); return o; };   // a first installation leaves nothing behind, an update what was there
+    auto fail = [&](Step s, HRESULT hr) { o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str()); if (fresh) { DropTask(); DropLinks(); DropEntry(); DropFiles(); RemoveDirectoryW(d.c_str()); } else if (had && s != Step::Start) o.restarted = SUCCEEDED(StartProgram()); return o; };   // a first installation leaves nothing behind, an update what was there
     if (d.empty()) return fail(Step::Files, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)); at(Step::Files);
     if (!CreateDirectoryW(d.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return fail(Step::Files, Last());
-    const std::string exe = Resource(3), set = Resource(4); std::string self; if (exe.empty() || set.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = Same(Self(), d + L"\\" + kSetup);
-    for (auto& f : {std::pair{kExe, &exe}, std::pair{kSet, &set}, std::pair{kSetup, (const std::string*)&self}}) if (f.first != kSetup || !own) if (const HRESULT hr = Put(d + L"\\" + f.first, *f.second); FAILED(hr)) return fail(Step::Files, hr);
+    const std::string exe = Resource(3), set = Resource(4), lic = Resource(5); std::string self; if (exe.empty() || set.empty() || lic.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = Same(Self(), d + L"\\" + kSetup);
+    for (auto& f : {std::pair{kExe, &exe}, std::pair{kSet, &set}, std::pair{kLicenses, &lic}, std::pair{kSetup, (const std::string*)&self}}) if (f.first != kSetup || !own) if (const HRESULT hr = Put(d + L"\\" + f.first, *f.second); FAILED(hr)) return fail(Step::Files, hr);
     at(Step::Close); if (!EndAll(&had)) return fail(Step::Close, E_FAIL);
     at(Step::Files); std::string was; const bool have = IniFile::Read(ini, was, nullptr); std::string lang = "auto"; if (have) IniFile::Find(IniFile::Lines(was), "language", lang); const bool ask = !r.lang.empty(); if (ask) lang = r.lang == L"zh" ? "zh" : r.lang == L"en" ? "en" : "auto"; g_zh = ZhFor(lang);   // the settings are read after the settings window has saved
     std::string now = Resource(g_zh ? 1 : 2); if (have) now = IniFile::Merge(was, now); if (ask) now = IniFile::Merge("language = " + lang, now); if (now != was) { if (have && !CopyFileW(ini.c_str(), (ini + L".bak").c_str(), FALSE)) return fail(Step::Files, Last()); if (const HRESULT hr = Put(ini, now); FAILED(hr)) return fail(Step::Files, hr); }
-    if (const HRESULT hr = Commit({d + L"\\" + kExe, d + L"\\" + kSet, d + L"\\" + kSetup, ini}); FAILED(hr)) return fail(Step::Files, hr);
+    if (const HRESULT hr = Commit({d + L"\\" + kExe, d + L"\\" + kSet, d + L"\\" + kLicenses, d + L"\\" + kSetup, ini}); FAILED(hr)) return fail(Step::Files, hr);
     at(Step::Task); if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
     at(Step::Menu); if (const HRESULT hr = MakeLinks(); FAILED(hr)) return fail(Step::Menu, hr);
     at(Step::Entry); if (const HRESULT hr = MakeEntry(exe.size() + set.size() + self.size() + now.size()); FAILED(hr)) return fail(Step::Entry, hr);

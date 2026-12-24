@@ -42,7 +42,7 @@ function As-Admin($exe, $line = '') { $null = PSG "`$null = Register-ScheduledTa
 function Settings-Window { As-Admin "$home1\DesktopTiltSettings.exe"; Check 'the settings window is open' ((PSG '@(gps DesktopTiltSettings -ea 0).Count') -eq '1') }
 function Runs { (State).runs }
 $sid = PSG '([Security.Principal.NTAccount]"lab").Translate([Security.Principal.SecurityIdentifier]).Value'; $home1 = 'C:\Program Files\DesktopTilt'
-$full = 'DesktopTilt.exe,DesktopTilt.ini,DesktopTiltSettings.exe,DesktopTiltSetup.exe'
+$full = 'DesktopTilt.exe,DesktopTilt.ini,DesktopTiltSettings.exe,DesktopTiltSetup.exe,licenses.txt'
 
 Put "$root\bin\DesktopTiltSetup.exe" C:\r\DesktopTiltSetup.exe
 $null = PSG 'gps DesktopTilt,DesktopTiltSettings,DesktopTiltSetup -ea 0 | spps -force'; if ((State).files) { $null = Silent '--silent --uninstall'; Start-Sleep 2 }; Nothing-Left 'a clean start'
@@ -80,7 +80,7 @@ $null = UI 'Click Done'; Start-Sleep 3; Nothing-Left 'nothing left behind'
 $tmp = "$env:TEMP\dt-old"; $null = md $tmp -Force; cmd /c "git -C `"$root`" show $OldScript > `"$tmp\install.ps1`""; $null = PSG "ri C:\r\old -recurse -force -ea 0; md C:\r\old\bin"; Put "$tmp\install.ps1" C:\r\old\install.ps1; foreach ($f in 'DesktopTilt.exe', 'DesktopTiltSettings.exe', 'DesktopTilt.ini') { Put "$Old\$f" "C:\r\old\bin\$f" }; ri $tmp -recurse -force
 $t = PSG "powershell -NoProfile -ExecutionPolicy Bypass -File C:\r\old\install.ps1 -Quiet; `$i = '$home1\DesktopTilt.ini'; `$c = [IO.File]::ReadAllText(`$i) -replace '(?m)^enter_ms = \S+', 'enter_ms = 345' -replace '(?m)^key_up = \S+', 'key_up = I' -replace '(?m)^record_key =', 'record_key = Ctrl+Alt+F10'; [IO.File]::WriteAllText(`$i, `$c)"; $s = State; Check 'a copy from install.ps1' ($s.task -and !$s.entry -and $s.runs -match '^1\|') "$t $($s.runs)"
 Settings-Window; $c = Silent '--silent'; Check 'silent update: 0' ($c -eq '0') $c
-$s = State; Check 'files, and the old settings beside' (($s.files -replace ',DesktopTilt(\.prev)?\.log') -eq 'DesktopTilt.exe,DesktopTilt.ini,DesktopTilt.ini.bak,DesktopTiltSettings.exe,DesktopTiltSetup.exe' ) $s.files; Check 'running again, in the session of the person' ($s.runs -eq "1|1|$home1\DesktopTilt.exe") $s.runs; Check 'one name for the settings in the Start menu' ($s.links -eq 'DesktopTilt,DesktopTilt Settings') $s.links; Check 'task still for lab' ($s.task -match "^(lab|$sid)\|.*\|True\|Highest\|4\|PT0S\|False") $s.task
+$s = State; Check 'files, and the old settings beside' (($s.files -replace ',DesktopTilt(\.prev)?\.log') -eq 'DesktopTilt.exe,DesktopTilt.ini,DesktopTilt.ini.bak,DesktopTiltSettings.exe,DesktopTiltSetup.exe,licenses.txt' ) $s.files; Check 'running again, in the session of the person' ($s.runs -eq "1|1|$home1\DesktopTilt.exe") $s.runs; Check 'one name for the settings in the Start menu' ($s.links -eq 'DesktopTilt,DesktopTilt Settings') $s.links; Check 'task still for lab' ($s.task -match "^(lab|$sid)\|.*\|True\|Highest\|4\|PT0S\|False") $s.task
 $t = PSG "gc '$home1\DesktopTilt.ini' | sls '^(enter_ms|key_up|record_\w+|language|hotkey) '"; Check 'settings kept, those for recording gone' ($t -match 'enter_ms = 345' -and $t -match 'key_up = I' -and $t -notmatch 'record_' -and $t -match 'language = auto' -and $t -match 'hotkey = Win\+Shift\+Q') $t
 
 # ---- choices that an update has to leave alone, and the other language

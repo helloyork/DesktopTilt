@@ -1,4 +1,4 @@
-// DesktopTilt - the whole desktop steps back into the scene and returns. See README.md.
+// DesktopTilt - the whole desktop steps back into the scene and returns. See docs\development.md.
 //
 // Threads: UI (window, hotkeys, tray), render (capture, animation, drawing), worker (window
 // list, card textures, window captures), desks (virtual desktops), watchdog (kills the process if the overlay is up and

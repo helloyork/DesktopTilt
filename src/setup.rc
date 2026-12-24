@@ -5,3 +5,4 @@
 2 RCDATA "..\\bin\\DesktopTilt.en.ini"
 3 RCDATA "..\\bin\\DesktopTilt.exe"
 4 RCDATA "..\\bin\\DesktopTiltSettings.exe"
+5 RCDATA "..\\bin\\licenses.txt"
