@@ -100,6 +100,10 @@ struct Card {
     float y = 0, w = 0, h = 0;               // plane px, y = centre
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
     Spring in, hover; float delay = 0; bool want = false; Spring fade; bool clickable = true;
+    Spring pos; bool placed = false;         // where it is drawn, on its way to y
+    bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
+    int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list
+    double closeAt = 0; bool stuck = false, capTried = false; Spring dim;   // asked to close; and still there after a while
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -123,8 +127,8 @@ struct Painter {
         }
         void Disc(float x, float y, float r, uint32_t rgb, float a = 1) { Col(rgb, a); rt->FillEllipse(D2D1::Ellipse({x, y}, r, r), br.Get()); }
         // align: 0 left, 1 centre, 2 right; vertically centred in the box, one line, ellipsis
-        void Text(const std::wstring& s, float x, float y, float bw, float bh, float size, uint32_t rgb, float a = 1, int align = 0, int weight = 400) {
-            ComPtr<IDWriteTextFormat> f; p->dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f);
+        void Text(const std::wstring& s, float x, float y, float bw, float bh, float size, uint32_t rgb, float a = 1, int align = 0, int weight = 400, const wchar_t* font = L"Microsoft YaHei UI") {
+            ComPtr<IDWriteTextFormat> f; p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f);
             f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             f->SetTextAlignment(align == 0 ? DWRITE_TEXT_ALIGNMENT_LEADING : align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
             DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());

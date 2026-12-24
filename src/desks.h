@@ -4,6 +4,8 @@
 #include "vdesk.h"
 
 static std::mutex g_workM; static std::condition_variable g_workCv; static int g_workGen = 0;   // wakes the worker
+static bool g_workSoon = false; static std::atomic<double> g_workHurry{0};   // look at the windows now; and often until then
+static void WorkSoon(int hurryMs = 0) { if (hurryMs) g_workHurry = NowMs() + hurryMs; { std::lock_guard<std::mutex> l(g_workM); g_workSoon = true; } g_workCv.notify_one(); }
 static void WakeWorker() { { std::lock_guard<std::mutex> l(g_workM); ++g_workGen; } g_workCv.notify_one(); }
 
 struct Desks {
@@ -23,11 +25,13 @@ struct Desks {
 static Desks g_desks; static bool g_testNoDesks = false, g_testHangDesks = false;
 
 // Windows lets a program do this only right after the user clicked or pressed something in it. That
-// holds here: it is always the answer to a click on a card.
+// holds here: it is always the answer to a click on a card or to a key. Keys taken by the keyboard hook
+// do not count for Windows, an empty mouse event of our own does.
 static bool BringToFront(HWND h) {
     const double t0 = NowMs(); auto wait = [&](auto f, int ms) { const double s = NowMs(); while (!f()) { if (NowMs() - s > ms) return false; Sleep(5); } return true; };
     const bool was = IsIconic(h) != 0; if (was) { if (ShowWindowAsync(h, SW_RESTORE)) wait([&] { return !IsIconic(h); }, 400); if (IsIconic(h)) { SwitchToThisWindow(h, TRUE); wait([&] { return !IsIconic(h); }, 400); } }   // back to maximised if it was. The second way is for windows run as administrator
     HWND t = GetLastActivePopup(h); if (!t || !IsWindowVisible(t)) t = h;   // a dialog that blocks its window
+    INPUT none{INPUT_MOUSE}; SendInput(1, &none, sizeof none);
     bool ok = false; for (int i = 0; i < 3 && !ok; ++i) { SetForegroundWindow(t); ok = wait([&] { HWND f = GetForegroundWindow(); return f == t || (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)); }, 100); }
     ok = ok && !IsIconic(h); Log(L"window to the front: %ls after %.0f ms%ls", ok ? L"done" : L"REFUSED", NowMs() - t0, was ? L" (was minimised)" : L""); return ok;
 }
@@ -50,7 +54,7 @@ static void DeskMain() {
         }
         if (s != did) {   // only the latest request counts
             if (g_testHangDesks) Sleep(INFINITE); const bool ok = v.Switch(to); Desks::Result r; r.seq = s; r.ok = ok; r.at = NowMs(); const HRESULT hr = v.last; DeskList n; if (!ok) { v.List(n); Log(L"desktop switch failed 0x%08X", (unsigned)hr); }
-            { std::lock_guard<std::mutex> l(g.m); if (ok) { for (size_t i = 0; i < g.list.d.size(); ++i) if (g.list.d[i].id == to) r.current = (int)i; } else r.current = n.current; g.res = r; cur = r.current; }
+            { std::lock_guard<std::mutex> l(g.m); if (ok) { for (size_t i = 0; i < g.list.d.size(); ++i) if (g.list.d[i].id == to) r.current = (int)i; } else r.current = n.current; g.res = r; cur = r.current; if (cur >= 0) g.list.current = cur; }
             did = s; SetEvent(g_wake); if (ok) { lastTo = to; lastAt = NowMs(); pulled = 0; LetFocusSettle(); } continue;
         }
         if (a != acted) { acted = a; BringToFront(act); continue; }
@@ -62,6 +66,6 @@ static void DeskMain() {
         if (n.d.size() > kMaxDesks) { const int from = std::clamp(n.current - kMaxDesks / 2, 0, (int)n.d.size() - kMaxDesks); n.d = std::vector<DeskInfo>(n.d.begin() + from, n.d.begin() + from + kMaxDesks); n.current -= from; }
         bool fresh = false;
         { std::lock_guard<std::mutex> l(g.m); if (g.seq != did) continue; if (need || !same(n, g.list)) { g.list = n; ++g.listGen; fresh = true; need = false; } }
-        if (fresh) { cur = n.current; Post(CMD_DESKS); WakeWorker(); } else if (n.current != cur) { cur = n.current; Post(CMD_DESKSYNC, cur); }
+        if (fresh) { cur = n.current; Post(CMD_DESKS); WakeWorker(); } else if (n.current != cur) { cur = n.current; { std::lock_guard<std::mutex> l(g.m); g.list.current = cur; } Post(CMD_DESKSYNC, cur); }
     }
 }

@@ -7,6 +7,8 @@
 // vdprobe keys       Win+Tab: does the view come and go, and stay clear of Task View and Start
 // vdprobe tab | q    press Win+Tab or Win+Shift+Q once, say whether the view is up
 // vdprobe fs         an exclusive full-screen game for 15 seconds
+// vdprobe manage     closing and pinning cards, the list while the view is up, keyboard and Win+Tab, Tab;
+//                    default settings (Deploy -Keys), 2560x1440, three desktops, DesktopTilt running
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
 #include "../src/cards.h"
@@ -25,15 +27,16 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static bool g_red; static int g_tick;
+static bool g_red, g_stubborn; static int g_tick;
 static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) { ++g_tick; InvalidateRect(h, nullptr, FALSE); return 0; }
     if (m == WM_PAINT) { PAINTSTRUCT p; HDC d = BeginPaint(h, &p); RECT r; GetClientRect(h, &r); const int lo = (g_tick % 10) * 10; HBRUSH b = CreateSolidBrush(g_red ? RGB(200, 0, lo) : RGB(0, 200, lo)); FillRect(d, &r, b); DeleteObject(b); EndPaint(h, &p); return 0; }
+    if (m == WM_CLOSE && g_stubborn) return 0;
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h, m, w, l);
 }
 static int Child(bool red, bool dialog) {
-    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
+    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = g_stubborn ? L"VdStubborn" : red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
     const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
     SetForegroundWindow(h); SetTimer(h, 1, 100, nullptr); if (dialog) MessageBoxW(h, L"dialog", L"VdBox", MB_OK); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
 }
@@ -96,7 +99,7 @@ static int Cards(VDesk& v) {
     auto pick = [&](const char* name, const wchar_t* c, int tile, bool close, auto good) {
         HWND h = nullptr; int y = 0; Hot(); if (!Until(true, 2000)) { check(name, false); printf("      did not open\n"); return; } Sleep(900); if (tile) { Click(998 + (tile - 2) * 252, 1270); Sleep(tile == 3 ? 420 : 800); }
         if (!FindCard(v, c, y, h)) { check(name, false); printf("      no card of %ls\n", c); Hot(); Until(false, 3000); return; }
-        if (close) { DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); Sleep(200); Click(2230, y); Sleep(700); check(name, Up()); Hot(); Until(false, 3000); Sleep(300); return; }
+        if (close) { DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); Sleep(900); check(name, Up()); Hot(); Until(false, 3000); Sleep(300); return; }
         const double t = NowMs(); Click(2230, y); const bool gone = Until(false, 3000); const double back = NowMs() - t - 120; Sleep(250); HWND f = GetForegroundWindow(); const bool ok = gone && good(h, f); check(name, ok); printf("      back after %.0f ms, foreground %ls, minimised %d, maximised %d\n", back, cls(f).c_str(), IsIconic(h), IsZoomed(h));
     };
     DeskList l; v.List(l); if (l.d.size() < 3) { printf("needs three desktops\n"); return 1; } auto front = [](HWND h, HWND f) { return f == h && !IsIconic(h); };
@@ -110,7 +113,7 @@ static int Cards(VDesk& v) {
         ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL); Sleep(3000); HWND m = FindWindowW(L"TaskManagerWindow", nullptr); ShowWindowAsync(m, SW_MINIMIZE); Sleep(600); printf("      Task Manager minimised: %d\n", IsIconic(m));
         pick("Task Manager, minimised", L"TaskManagerWindow", 0, false, front); PostMessageW(m, WM_CLOSE, 0, 0); Sleep(700);
     }
-    pick("window closed meanwhile: the view stays", L"VdRed", 0, true, front);
+    pick("window killed meanwhile: the view stays", L"VdRed", 0, true, front);
     printf("%d failed\n", bad); return bad;
 }
 // ---- Win+Tab and the demo
@@ -120,6 +123,50 @@ static int KeyTest() {
     auto step = [&](const char* n, bool up) { Sleep(900); const auto w = where(); const bool ok = Up() == up && w == home; bad += !ok; printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", w.c_str()); };
     Keys({VK_LWIN, VK_TAB}); step("Win+Tab opens the view, not Task View", true); Keys({VK_LWIN, VK_TAB}); step("Win+Tab goes back, Start stays closed", false); Keys({VK_LWIN, VK_SHIFT, 'Q'}); step("Win+Shift+Q opens", true); Keys({VK_LWIN, VK_SHIFT, 'Q'}); step("and goes back", false);
     { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = VK_LWIN; SendInput(1, &i, sizeof i); for (int k = 0; k < 8; ++k) { INPUT t{INPUT_KEYBOARD}; t.ki.wVk = VK_TAB; SendInput(1, &t, sizeof t); Sleep(40); } INPUT u[2]{}; u[0].type = u[1].type = INPUT_KEYBOARD; u[0].ki.wVk = VK_TAB; u[1].ki.wVk = VK_LWIN; u[0].ki.dwFlags = u[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, u, sizeof(INPUT)); } step("holding it down opens once", true); Keys({VK_ESCAPE}); step("Esc goes back", false); printf("%d failed\n", bad); return bad;
+}
+static const wchar_t* Cls(HWND h) { static wchar_t c[64]; c[0] = 0; if (h) GetClassNameW(h, c, 64); return c; }
+// Where a point of a card is on the screen: the same perspective as the program's.
+static POINT OnScreen(bool pin, float x, float y) {
+    const float W = 2560, H = 1440, D = 1.15f * W; const Plane p = MakePlane(MakePose(pin ? .743f : .872f, .5f, 1, -20, 0, W, H, D), W, H, D); float c[4]; for (int i = 0; i < 4; ++i) c[i] = p.a[i] + p.b[i] * x + p.c[i] * y; return {(LONG)((c[0] / c[3] + 1) / 2 * W), (LONG)((1 - c[1] / c[3]) / 2 * H)};
+}
+static float Slot(int i, int n, float h, float gap) { const float total = n * (h + gap) - gap; return (total > 1200 ? -600 : -total / 2) + h / 2 + i * (h + gap); }
+static int Manage(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; fflush(stdout); };
+    auto find = [](const wchar_t* c) { return FindWindowW(c, nullptr); }; auto gone = [&](HWND h, int ms) { for (const double s = NowMs(); IsWindow(h);) { if (NowMs() - s > ms) return false; Sleep(10); } return true; }; auto front = [&](const wchar_t* c) { return !wcscmp(Cls(GetForegroundWindow()), c); };
+    auto open = [&] { Keys({VK_LWIN, VK_SHIFT, 'Q'}); const bool u = Until(true, 2000); Sleep(1100); return u; }; auto tap = [](WORD k) { Keys({k}); Sleep(120); };
+    auto click = [&](bool pin, int i, int n, float h, int btn) { const float w = pin ? 180.f : 440.f, m = pin ? 17.f : 25.f, step = pin ? 26.f : 36.f, y = Slot(i, n, h, pin ? 16.f : 22.f); const POINT p = OnScreen(pin, btn ? w / 2 - (m + (btn - 1) * step) : 0, btn ? y - h / 2 + (pin ? 17 : 22) : y); Click(p.x, p.y); };
+    const float ps = 34 + std::round((180.f - 14) * 9 / 16) + 7; DeskList l; if (!v.List(l) || l.d.size() < 3) { printf("needs three desktops\n"); return 1; } v.Switch(l.d[0].id); Sleep(800);
+    Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = find(L"VdRed"), G = find(L"VdGreen"), S = find(L"VdStubborn");   // front to back: red, green, stubborn
+    std::vector<HWND> L; HWND pinned = nullptr; auto list = [&] {   // the column, top to bottom, as it will be when the view opens
+        static ComPtr<IVirtualDesktopManager> vdm; if (!vdm) CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)); DeskList d; v.List(d); L.clear();
+        for (auto& w : ListWindows(d.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (size_t i = 0; i < d.d.size(); ++i) if (d.d[i].id == id) return (int)i; return -1; })) if ((w.desk == d.current || w.desk < 0) && w.h != pinned) L.push_back(w.h); };
+    auto at = [&](HWND h) { return (int)(std::find(L.begin(), L.end(), h) - L.begin()); }; auto size = [&] { return (int)L.size(); }; auto fg = [&](HWND h) { Sleep(400); return h && GetForegroundWindow() == h; }; float h = 262;
+    auto start = [&] { list(); const float n = (float)L.size(); h = std::clamp((1200 - (n - 1) * 22) / std::max(1.f, n), 200.f, 262.f); return open(); };
+    check("opens", start()); printf("      %d windows, cards %.0f high, red is number %d\n", size(), h, at(R)); if (at(R) >= size()) return 1;
+    click(false, at(R), size(), h, 1); check("the cross closes a window, the view stays", gone(R, 2000) && Up()); Sleep(900); L.erase(L.begin() + at(R));
+    Spawn(L"R"); for (int i = 0; i < 40 && !(R = find(L"VdRed")); ++i) Sleep(50); Sleep(1300); L.insert(L.begin(), R); click(false, 0, size(), h, 0); check("a window opened meanwhile has a card that works", Until(false, 3000) && fg(R));
+    start(); click(false, at(S), size(), h, 1); Sleep(3000); check("one that will not close stays", IsWindow(S) && Up());
+    click(false, at(G), size(), h, 2); Sleep(900); pinned = G; check("the pin does not close or switch", IsWindow(G) && Up()); if (GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) { const POINT q = OnScreen(true, 0, 0); SetCursorPos(q.x, q.y); Sleep(9000); }
+    tap('D'); Sleep(1000); v.List(l); check("D: the next desktop", l.current == 1 && Up()); click(true, 0, 1, ps, 0); const bool back = Until(false, 3000); const bool f1 = fg(G); v.List(l); check("a pinned card works from another desktop", back && l.current == 0 && f1);
+    start(); tap('A'); v.List(l); check("A on the first desktop does nothing", l.current == 0 && Up()); check("the pin is still there next time", at(G) == size()); click(true, 0, 1, ps, 2); Sleep(900); pinned = nullptr; tap(VK_ESCAPE); Until(false, 2000); Sleep(300);
+    start(); HWND want = L[1]; tap('S'); tap('S'); tap('S'); tap('W'); tap(VK_SPACE); check("S S S W Space: the second card", Until(false, 3000) && fg(want));
+    auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(25); };
+    auto hold = [&](std::initializer_list<int> steps, int pause) { list(); want = L.size() > 1 ? L[1] : nullptr; down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(pause); for (int s : steps) { if (s < 0) down(VK_LSHIFT, false); down(VK_TAB, false); down(VK_TAB, true); if (s < 0) down(VK_LSHIFT, true); Sleep(pause); } down(VK_LWIN, true); };
+    hold({}, 600); Sleep(500); check("Win+Tab once: stays", Up()); Keys({VK_LWIN, VK_TAB}); check("and again: goes back", Until(false, 2000)); Sleep(300);
+    hold({1}, 500); check("Win kept down, Tab, Tab: the window before", Until(false, 3000) && fg(want));
+    hold({1}, 30); check("the same in a hurry", Until(false, 3000) && fg(want));
+    hold({1, 1, -1}, 200); check("Tab, Tab, Shift+Tab", Until(false, 3000) && fg(want));
+    // the letters belong to the window again right after choosing
+    open(); tap('S'); Keys({VK_SPACE}); Sleep(60); { const bool free = RegisterHotKey(nullptr, 7, 0, 'W') != 0; if (free) UnregisterHotKey(nullptr, 7); check("letters are free again at once", free); } Until(false, 3000); Sleep(300);
+    for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
+}
+static int Other() {   // for test\\keys.ps1: the changed keys work, the usual ones go to the window
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); auto top = [&] { Sleep(400); return GetForegroundWindow(); };
+    auto free = [](UINT k) { const bool f = RegisterHotKey(nullptr, 7, 0, k) != 0; if (f) UnregisterHotKey(nullptr, 7); return f; }; auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(25); };
+    Keys({VK_LWIN, VK_SHIFT, 'Q'}); Until(true, 2000); Sleep(1000); check("W, S, Tab and Space are left alone", free('W') && free('S') && free(VK_TAB) && free(VK_SPACE)); check("J, K and Enter are taken", !free('J') && !free('K') && !free(VK_RETURN));
+    Keys({'J'}); Sleep(100); Keys({'J'}); Sleep(100); Keys({VK_RETURN}); check("J J Enter: the second card", Until(false, 3000) && top() == G);
+    down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(500); down(VK_DOWN, false); down(VK_DOWN, true); Sleep(200); down(VK_LWIN, true); check("Win+Tab, then Down with Win kept down", Until(false, 3000) && top() == R);
+    for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
 }
 static int PressOnce(bool tab) { if (tab) Keys({VK_LWIN, VK_TAB}); else Keys({VK_LWIN, VK_SHIFT, 'Q'}); Sleep(1000); wchar_t c[64] = L"-"; if (HWND f = GetForegroundWindow()) GetClassNameW(f, c, 64); printf("%s: view %s, foreground %ls\n", tab ? "Win+Tab" : "Win+Shift+Q", Up() ? "up" : "down", c); return 0; }
 static int Game() {
@@ -141,13 +188,15 @@ static int Demo(VDesk& v) {
     card(L"Notepad"); Sleep(1300); view(); Sleep(1300); card(L"CabinetWClass"); Sleep(1200); view(); Sleep(1300); Glide(900, 600, 700); Sleep(300); Press(); Until(false, 3000); Sleep(1000); return 0;
 }
 int wmain(int argc, wchar_t** argv) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) g_stubborn = argv[2][0] == L'S'; if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { Microsoft::WRL::ComPtr<IShellDesktop> d; printf("create desktop 0x%08X\n", (unsigned)v.m->CreateDesktop(&d)); Sleep(500); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) { Microsoft::WRL::ComPtr<IShellDesktop> d; v.m->CreateDesktop(&d); } v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
     if (argc > 2 && !wcscmp(argv[1], L"go")) { const int i = _wtoi(argv[2]) - 1; return i >= 0 && i < (int)l.d.size() && v.Switch(l.d[i].id) ? 0 : 1; }
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
+    if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
+    if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
     if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();
     if (argc > 1 && !wcscmp(argv[1], L"demo")) return Demo(v);

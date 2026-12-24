@@ -17,19 +17,34 @@ function Stop-Running {   # any copy: only one can run
   Get-Process DesktopTilt -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Milliseconds 300
 }
+# The new settings file, with its comments and new entries, and the values the old one had.
+function Merge-Settings($old, $new) {
+  $have = @{}; foreach ($l in $old -split "`r?`n") { if ($l -match '^\s*([a-z_0-9]+)\s*=\s*([^#;]*?)\s*([#;].*)?$') { $have[$Matches[1]] = $Matches[2] } }
+  if ("$($have['hotkey'])" -match ',') {   # it used to be a list, with Win+Tab in it
+    $k = @($have['hotkey'] -split ',' | ForEach-Object { $_.Trim() }); if (!$have.ContainsKey('take_win_tab')) { $have['take_win_tab'] = "$([int]($k -contains 'Win+Tab'))" }
+    $k = @($k | Where-Object { $_ -and $_ -ne 'Win+Tab' }); $have['hotkey'] = "$($k[0])"; $have['hotkey_spare'] = "$($k[1])"
+  }
+  ($new -split "`r?`n" | ForEach-Object {
+    if ($_ -match '^([a-z_0-9]+)(\s*=\s*)([^#;]*?)(\s*)([#;].*)?$' -and $have.ContainsKey($Matches[1]) -and $have[$Matches[1]] -ne $Matches[3]) { $Matches[1] + $Matches[2] + $have[$Matches[1]] + $(if ($Matches[5]) { '    ' + $Matches[5] }) } else { $_ }
+  }) -join "`r`n"
+}
 $code = 0
 try {
   if ($Uninstall) {
     Stop-Running
     if (Get-ScheduledTask $task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $task -Confirm:$false }
-    foreach ($f in 'DesktopTilt.exe', 'DesktopTilt.ini', 'DesktopTilt.log', 'DesktopTilt.prev.log') { if (Test-Path "$dir\$f") { Remove-Item "$dir\$f" -Force } }
+    foreach ($f in 'DesktopTilt.exe', 'DesktopTilt.ini', 'DesktopTilt.ini.bak', 'DesktopTilt.log', 'DesktopTilt.prev.log') { if (Test-Path "$dir\$f") { Remove-Item "$dir\$f" -Force } }
     if (Test-Path $menu) { Remove-Item $menu }
     if ((Test-Path $dir) -and !(Get-ChildItem $dir -Force)) { Remove-Item $dir }
     Write-Host '已卸载。录制的视频没有动。'
   } else {
     if (!(Test-Path "$src\DesktopTilt.exe")) { throw "找不到 $src\DesktopTilt.exe，先运行 build.ps1 main。" }
     Stop-Running; $null = New-Item -ItemType Directory $dir -Force; Copy-Item "$src\DesktopTilt.exe" $exe -Force
-    if (!(Test-Path "$dir\DesktopTilt.ini")) { Copy-Item "$src\DesktopTilt.ini" $dir }   # an update keeps the settings
+    $ini = "$dir\DesktopTilt.ini"
+    if (Test-Path $ini) {
+      $was = [IO.File]::ReadAllText($ini); $now = Merge-Settings $was ([IO.File]::ReadAllText("$src\DesktopTilt.ini"))
+      if ($now -ne $was) { Copy-Item $ini "$ini.bak" -Force; [IO.File]::WriteAllText($ini, $now) }
+    } else { Copy-Item "$src\DesktopTilt.ini" $dir }
     $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew   # the defaults: stopped after three days, low priority, not on battery
     $null = Register-ScheduledTask $task -Force -Description '桌面后退：登录时启动' -Action (New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) -Principal (New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest) -Settings $s
     $l = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)   # to start it again after leaving it: through the task, so without a prompt
