@@ -55,6 +55,14 @@ $s = State; Check 'files' ($s.files -eq $full) $s.files; Check 'Start menu, Engl
 Check 'installed-apps entry' ($s.entry -match '^DesktopTilt\|\d+\.\d+\.\d+\|"C:\\Program Files\\DesktopTilt\\DesktopTiltSetup.exe" --uninstall\|.* --uninstall --silent\|\d{4}$') $s.entry; Check 'not started unasked' ($s.runs -eq '0|') $s.runs; Check 'settings file in English' ((PSG "(gc '$home1\DesktopTilt.ini' -raw) -match 'opens this program'") -eq 'True')
 $null = UI "Click 'Start DesktopTilt'; Start-Sleep 3"; $s = State; Check 'Start starts it and closes the window' ($s.runs -eq "1|1|$home1\DesktopTilt.exe" -and (PSG '@(gps DesktopTiltSetup -ea 0).Count') -eq '0') $s.runs
 
+# ---- the environment: what any program may write into HKCU must not lead the elevated one to a DLL of its own
+$t = PSG @"
+`$k = 'Registry::HKEY_USERS\$sid\Environment'; `$x = @(gps DesktopTilt -ea 0); `$x | spps -force; Start-Sleep 1
+foreach (`$n in 'windir', 'SystemRoot') { Set-ItemProperty `$k `$n 'C:\r\fake' }
+Start-ScheduledTask DesktopTilt; Start-Sleep 5; "runs: `$(@(gps DesktopTilt -ea 0).Count)"; `$l = gc '$home1\DesktopTilt.log' -raw -Encoding UTF8; "desktops: `$(`$l -notmatch 'unavailable 0x|initialized|failed')"
+foreach (`$n in 'windir', 'SystemRoot') { Remove-ItemProperty `$k `$n }
+"@; Check 'a false windir in HKCU changes nothing' ($t -match 'runs: 1' -and $t -match 'desktops: True') $t
+
 # ---- commands: only from programs with the same rights
 $post = 'Add-Type ''using System; using System.Runtime.InteropServices; public static class P { [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }''; $h = [P]::FindWindow("DesktopTilt.overlay", [NullString]::Value); foreach ($n in 1, 3, 8, 11, 14) { [P]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; Start-Sleep 2; [P]::IsWindowVisible($h)'
 $t = PSG -I $post; Check 'a normal program cannot open the view or end it' (($t -split '\s+') -notcontains 'True' -and (Runs) -eq "1|1|$home1\DesktopTilt.exe") $t

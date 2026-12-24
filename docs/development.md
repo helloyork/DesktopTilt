@@ -95,7 +95,7 @@
 - 三个 exe 的清单都嵌在文件里（`/MANIFEST:EMBED`）。没有内嵌清单时，Windows 会认 exe 旁边的 `<exe>.manifest` 和 `<exe>.local`，让它们决定从哪里加载 DLL；安装程序在“下载”文件夹里运行，别的下载到那里的文件就能做到这一点。
 - 三个程序一启动就把 `SystemRoot`、`windir`、`ProgramFiles` 等环境变量改回真实值（`src\environment.h`）。计划任务启动的进程，环境里带着 `HKCU\Environment` 的内容，普通程序能改；Windows 找组件的 DLL 时会展开这些变量（如 `%SystemRoot%\system32\twinapi.dll`）。
 - **版本号**只在 `src\version.h`，三个 exe 的文件信息、关于页、安装程序和“已安装的应用”都从那里取。
-- **图标**换方案只改 `assets\icon\icon.rc` 里的一行；各方案的效果见 `assets\icon\proposals.png`。源文件是同目录的 SVG（16、20、24 像素各有一份单独画的），改完运行 `python -I render.py` 重新生成 ico 和对比图，要用到 Pillow 和 Edge。
+- **图标**是斜放的桌面，靠下的短杠代表任务栏；各尺寸的效果见 `assets\icon\preview.png`。源文件是 `assets\icon` 里的 SVG（16、20、24 像素各有一份单独画的），改完运行 `python -I render.py` 重新生成 ico 和对比图，要用到 Pillow 和 Edge。
 - **两种语言**：文字写成 `TR(L"中文", L"English")`（`src\lang.h`），两种挨在一起，漏一种就编译不过；表格里的用 `Txt`。参数文件有两份，`bin\DesktopTilt.ini` 和 `bin\DesktopTilt.en.ini`，只有注释不同，加参数两份都要加。`DesktopTiltSettings.exe --check <结果.txt>` 会核对两份的项目、默认值和注释数量，表格里的每段文字，以及更新时的参数搬迁规则。
 - micula 的 `SetTextLocale` 只在中文界面使用。它的标题栏图标只画剪影，所以窗口不给它图标，任务栏的另外设（`WindowIcon`）。
 

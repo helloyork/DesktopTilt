@@ -1,2 +1,2 @@
-// The icon of all three programs. Another proposal: put its name here (proposals.png shows them).
-1 ICON "..\\assets\\icon\\b-stage.ico"
+// The icon of all three programs; made by render.py.
+1 ICON "..\\assets\\icon\\desktop.ico"

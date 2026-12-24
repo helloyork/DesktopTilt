@@ -1,9 +1,8 @@
-"""Icons from their SVG sources: <name>.ico for each proposal and proposals.png, which shows them all.
+"""The icon from its SVG sources: desktop.ico, and preview.png, which shows every size on light and dark.
 
     python -I render.py        needs Pillow and Edge, nothing else
 
-16, 20 and 24 have drawings of their own (<name>-16.svg ...); 32 and up come from <name>.svg.
-Which one the programs carry is one line in icon.rc.
+16, 20 and 24 have drawings of their own (desktop-16.svg ...); 32 and up come from desktop.svg.
 """
 import io, os, struct, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
@@ -11,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 SIZES = [16, 20, 24, 32, 48, 64, 128, 256]
-NAMES = [("a-turned", "A  侧身"), ("b-stage", "B  舞台"), ("c-letter", "C  字母 D"), ("d-folding", "D  屏风")]
+NAMES = [("desktop", "图标")]
 
 def source(name, size):
     own = os.path.join(HERE, f"{name}-{size}.svg")
@@ -56,7 +55,7 @@ def font(size, bold=False): return ImageFont.truetype(r"C:\Windows\Fonts\msyh%s.
 
 def sheet(im):
     W, block = 1500, 420; out = Image.new("RGB", (W, 90 + block * len(NAMES)), "#FFFFFF"); d = ImageDraw.Draw(out)
-    d.text((32, 24), "DesktopTilt 图标方案", font=font(28, True), fill="#111")
+    d.text((32, 24), "DesktopTilt 图标", font=font(28, True), fill="#111")
     for i, (name, title) in enumerate(NAMES):
         top = 90 + i * block; d.text((32, top), title, font=font(22, True), fill="#111"); d.text((170, top + 6), name + ".svg", font=font(14), fill="#777")
         for k, (bg, ink) in enumerate((("#F3F3F3", "#666"), ("#202020", "#AAA"))):
@@ -70,7 +69,7 @@ def sheet(im):
             b.line((196, 22, 201, 17, 206, 22), fill=ink2, width=1); b.ellipse((218, 13, 230, 25), outline=ink2); bar.paste(im[name, 16], (240, 12), im[name, 16]); b.rounded_rectangle((264, 14, 278, 25), 2, outline=ink2)
             b.text((288, 5), "21:46", font=font(11), fill=ink2); b.text((288, 20), "12/23", font=font(11), fill=ink2)
             out.paste(bar, (x0, ty)); zoom = bar.crop((120, 0, 290, 40)).resize((340, 80), Image.Resampling.NEAREST); out.paste(zoom, (x0 + 356, ty))
-    out.save(os.path.join(HERE, "proposals.png"), optimize=True)
+    out.save(os.path.join(HERE, "preview.png"), optimize=True)
 
 if __name__ == "__main__":
     im = draw()
