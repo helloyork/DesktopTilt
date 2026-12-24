@@ -91,6 +91,7 @@
 
 只编译一部分：`build.ps1 settings`、`build.ps1 setup`。安装程序里装着另外两个 exe，改了它们要重新编译它（不带参数时会按顺序全部编译）。
 
+- 三个 exe 都带 `/guard:cf`、`/sdl` 和 `/CETCOMPAT`。
 - **版本号**只在 `src\version.h`，三个 exe 的文件信息、关于页、安装程序和“已安装的应用”都从那里取。
 - **图标**换方案只改 `assets\icon\icon.rc` 里的一行；各方案的效果见 `assets\icon\proposals.png`。源文件是同目录的 SVG（16、20、24 像素各有一份单独画的），改完运行 `python -I render.py` 重新生成 ico 和对比图，要用到 Pillow 和 Edge。
 - **两种语言**：文字写成 `TR(L"中文", L"English")`（`src\lang.h`），两种挨在一起，漏一种就编译不过；表格里的用 `Txt`。参数文件有两份，`bin\DesktopTilt.ini` 和 `bin\DesktopTilt.en.ini`，只有注释不同，加参数两份都要加。`DesktopTiltSettings.exe --check <结果.txt>` 会核对两份的项目、默认值和注释数量，表格里的每段文字，以及更新时的参数搬迁规则。
