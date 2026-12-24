@@ -19,11 +19,10 @@
 | A / D | 切到左边 / 右边的桌面 |
 | 卡片右上角的叉 | 请窗口关闭，等它真的没了卡片才消失。2.5 秒还没关掉（多半在问要不要保存）就加橙色边框；已经弹着对话框的，直接切过去 |
 | 叉左边的图钉 | 固定到大画面右边的一列，切到哪个桌面都在；再点一次取消。程序退出后不保留 |
-| Ctrl+Alt+F9，或托盘菜单 | 开始 / 停止录制，存到 `视频\DesktopTilt`，没有声音 |
+| 托盘菜单 → 开始录制演示 | 开始 / 停止录制，存到 `视频\DesktopTilt`，没有声音。默认没有快捷键，可以在设置里加 |
 | Esc，或点左侧大画面 | 返回 |
-| Shift 单独按一下 | 切换小组件布局（布局 B）。和别的键一起按、按住超过 0.6 秒都不算 |
 | 点底部的桌面 | 真的切到那个虚拟桌面，返回时就落在那里。用 Ctrl+Win+方向键切也会跟上 |
-| 点右侧卡片 | 切到那个窗口并返回，最小化的先还原。布局 B 的卡片还是占位，只有选中反馈 |
+| 点右侧卡片 | 切到那个窗口并返回，最小化的先还原 |
 | 滚轮 | 窗口多时滚动右侧列 |
 
 **退出程序**：托盘图标 → 退出，或 `DesktopTilt.exe --quit`。
@@ -32,7 +31,7 @@
 
 ## 参数
 
-右键点托盘图标 → 设置（`DesktopTiltSettings.exe`）。改动自动保存：按键马上生效，外观和动画下次后退时生效；「阻止别的软件注入」改动后主程序会自己重新启动一次。
+右键点托盘图标 → 设置（`DesktopTiltSettings.exe`）。改动自动保存：按键马上生效，外观和动画下次后退时生效；「阻止第三方组件注入」改动后主程序会自己重新启动一次。
 
 设置程序改的就是 exe 旁边的 `DesktopTilt.ini`，每项有注释，也可以直接用记事本改，两边都改不会互相覆盖。安装版的这个文件只有管理员能改：从托盘打开设置不用确认，从开始菜单打开会弹一次确认。
 
@@ -51,7 +50,7 @@
 - `DesktopTilt.exe --livealign <结果.txt>`：实时画面与屏幕逐像素比较
 - `DesktopTilt.exe --desks <结果.txt>`：虚拟桌面切换，需要至少两个桌面；加 `--deskshots <文件夹>` 存关键画面
 - `DesktopTilt.exe --pointer <结果.txt>`：桌面预览里有没有混进鼠标
-- `DesktopTilt.exe --shots <文件夹>`：两种布局的中间帧和停留帧
+- `DesktopTilt.exe --shots <文件夹>`：中间帧和停留帧
 
 路径里不要有空格。
 
@@ -64,8 +63,8 @@
 - 后退期间工作线程每 0.25 秒对一次窗口列表（刚点过叉或图钉的几秒里 40 毫秒一次），只动有变化的卡片；没变化时一帧都不画。卡片高度在打开时定下，期间不变。
 - W、S、A、D、空格这些键只在后退期间用 `RegisterHotKey` 占用，一开始返回就放开，不会吃掉接着打的字。
 - 手势里的“上一个窗口”按真实使用顺序选（`g_recent`，听系统的前台切换事件），不能用叠放顺序：置顶窗口永远排第一。画面飞回途中再按 Win+Tab 算重新打开，不算返回，否则连着快按会选不到窗口。
-- 单独的 Shift 注册不了热键，也靠键盘钩子（`LayoutTap`），所以关掉 Win+Tab 后钩子仍在，只是不拦。按下 Shift 后补一个没人用的键（0xE8），免得后面窗口的输入法切换中英文。
-- 设置程序（`src\settings.cpp`）用 micula 做界面，源码在 `vendor\micula`，有一处自己的改动，见那里的 `PROVENANCE.txt`。界面上的项目写在几张表里，默认值取自编译进去的 `bin\DesktopTilt.ini`；加参数时两边都要加，`DesktopTiltSettings.exe --check <结果.txt>` 会查漏。保存时先重读文件、只换改动的那一行，再整体替换。
+- 小组件布局（布局 B：时钟、音乐、音量）只有占位内容，第一版不带：`DesktopTilt.cpp` 里的 `kWidgets` 关着，按键、`--layout` 和卡片都不生效。重新启用时，还要把 `layout_key`、`layout_ms`、`b_scale`、`b_x`、`b_y`、`b_tilt` 加回 ini 和设置程序。它用单独按一下的 Shift 切换，靠键盘钩子（`LayoutTap`），按下后补一个没人用的键（0xE8），免得输入法切换中英文；这一点没在有中文输入法的机器上试过。
+- 设置程序（`src\settings.cpp`）用 micula 做界面，源码在 `vendor\micula`，多了一个还没发布的 `SetTextLocale`，见那里的 `PROVENANCE.txt`。界面上的项目写在几张表里，用词统一（概览、桌面预览、窗口列表、窗口卡片、固定窗口，见文件开头），默认值取自编译进去的 `bin\DesktopTilt.ini`；加参数时两边都要加，`DesktopTiltSettings.exe --check <结果.txt>` 会查漏。保存时先重读文件、只换改动的那一行，再整体替换。
 - 主程序每 0.2 秒看一眼参数文件的修改时间（`CheckSettings`），后退期间不看。
 - 录新按键时设置程序用自己的键盘钩子吃掉所有按键，否则 Win+Tab 之类会先触发原来的功能。
 - 键盘钩子截下的键在 Windows 看来不算用户按过本程序，切窗口会被拒绝，所以 `BringToFront` 先发一个空的鼠标事件。
@@ -98,7 +97,7 @@
 
 概念验证 2026-12-23 通过。曾用名 recede、StepBack，2026-12-23 改为 DesktopTilt。
 
-- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`，Tab 和单独的 Shift 是 `vdprobe leave`，设置程序是 `test\settings.ps1`（用 UI Automation 操作界面；`DesktopTiltSettings.exe` 也要放进虚拟机）（都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
+- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`，以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`，Tab 是 `vdprobe leave`，设置程序是 `test\settings.ps1`（用 UI Automation 操作界面；`DesktopTiltSettings.exe` 也要放进虚拟机）（都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（先 `Deploy -Keys`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
 - 主机基准（RTX 5080，2560×1440，180 Hz，HDR 关，改名前的同一份代码）：按键到第一帧上屏中位 14.8 ms；帧间隔中位 5.56、p99 5.71 ms。原始数据在 `bin\bench.txt`、`bin\bench-frames.csv`。
 - 已知：每次打开后 33–54 ms 处固定有一帧晚到（11.2 ms），原因没查。怀疑是窗口捕获启动，或系统切换显示方式。
 - 预览里多一个鼠标、右上角弹 NVIDIA 提示，这两个现象只在主机上出现过，虚拟机里复现不了；对应的 `own_pointer`、`block_injected` 要在主机上确认效果。

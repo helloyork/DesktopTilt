@@ -55,7 +55,8 @@
 
 #pragma once
 
-#include "glyphs.h"
+#include "icon.h"     // the slot a row's icon goes in
+#include "glyphs.h"   // the tick and the chevron the row draws itself
 #include "popup.h"
 #include "scroll_bar.h"
 
@@ -113,7 +114,7 @@ struct Menu : Popup {
         enum class Kind { Item, Separator, Check, Sub };
         std::wstring text;
         std::wstring shortcut;          // the keys that do the same thing, at the far end of the row
-        const wchar_t *icon = nullptr;  // a glyph, in the icon column -- or the tick, for a `Check`
+        Icon icon;                      // in the icon column -- or the tick, for a `Check`
         Kind kind = Kind::Item;
         bool checked = false;
         bool enabled = true;
@@ -188,6 +189,12 @@ struct Menu : Popup {
         bar = new ScrollBar([this](float to, bool glide) { BarScrolled(to, glide); });
         panel->Add(bar);
         Add(panel);
+        onHoverMoved = [this](Widget *was, Widget *over) {
+            if (was == panel && over != panel && highlightByHover) {
+                moved = false;
+                ClearPointerHighlight();
+            }
+        };
     }
     // Declared here and defined below the struct: a menu owns the submenu it has open, and a `unique_ptr`
     // to its own type needs that type complete where it is destroyed.
@@ -198,7 +205,7 @@ struct Menu : Popup {
     // --- what a menu is made of ---------------------------------------------------------------------
     // Each of these answers the row it made, so that a page can set what the parameters do not cover: an
     // `enabled` of its own, an icon on a check row, an `onSub` it fills in later.
-    Row &Item(const std::wstring &text, const wchar_t *icon = nullptr,
+    Row &Item(const std::wstring &text, Icon icon = Icon(),
               const std::wstring &shortcut = std::wstring(), std::function<void()> onPick = nullptr,
               bool enabled = true) {
         Row r;
@@ -212,7 +219,7 @@ struct Menu : Popup {
     // A row that is a switch. `onCheck` is handed what the state *becomes* rather than what it was, so
     // that the page writes `hidden = on` and nothing in here owns the state it is showing.
     Row &Check(const std::wstring &text, bool checked, std::function<void(bool)> onCheck,
-               const wchar_t *icon = nullptr) {
+               Icon icon = Icon()) {
         Row r;
         r.text = text;
         r.icon = icon;
@@ -255,11 +262,16 @@ struct Menu : Popup {
     struct Anchor {
         POINT at = {};
         POINT flip = {};
+        // For a toolbar, put the panel's right edge at `at` and fall back to its left edge at `flip`.
+        bool rightAligned = false;
+        // Shell-owned surfaces can place the panel closer to the work-area edge.
+        float verticalWorkAreaPadding = kMargin;
     };
     void OpenAt(const std::function<void(Menu &)> &build, const Anchor &a) {
         Close();
         rows.clear();
         hot = armed = -1;
+        moved = highlightByHover = false;
         subbedAt = 0;
         scrollTo = scrolled = 0.0f;
         flingFor = 0.0f;
@@ -277,9 +289,10 @@ struct Menu : Popup {
         work = mi.rcWork;
         // The work area less the room the shadow needs, as a tip keeps itself in: a menu against the edge
         // of a screen shows its shadow whole and a gap beside it rather than sitting on the last pixel.
-        const float left = (float)work.left / scale + kMargin, top = (float)work.top / scale + kMargin;
+        const float verticalPadding = (std::clamp)(a.verticalWorkAreaPadding, 0.0f, kMargin);
+        const float left = (float)work.left / scale + kMargin, top = (float)work.top / scale + verticalPadding;
         const float right = (float)work.right / scale - kMargin;
-        const float bottom = (float)work.bottom / scale - kMargin;
+        const float bottom = (float)work.bottom / scale - verticalPadding;
         // **How tall it is allowed to be, which is what decides whether it scrolls at all**: the room between
         // those two edges, before the rows are measured. A menu that fits is a menu with a bar that has nothing
         // to do and no bar at all.
@@ -292,7 +305,12 @@ struct Menu : Popup {
         // point is where the hand is rather than the middle of a control: the row under the hand is the
         // row the hand is on.
         float x = px, y = py;
-        if (x + panelW > right) x = (float)a.flip.x / scale - panelW;
+        if (a.rightAligned) {
+            x = px - panelW;
+            if (x < left) x = (float)a.flip.x / scale;
+        } else if (x + panelW > right) {
+            x = (float)a.flip.x / scale - panelW;
+        }
         if (y + panelH > bottom) y = py - panelH;
         x = (std::max)(left, (std::min)(x, right - panelW));
         y = (std::max)(top, (std::min)(y, bottom - panelH));
@@ -335,6 +353,15 @@ struct Menu : Popup {
     void Shut() {
         CloseSub();
         Popup::Hide();
+    }
+
+    void Translate(int dx, int dy) {
+        if (!Shown()) return;
+        RECT box{};
+        if (!GetWindowRect(hwnd, &box)) return;
+        SetWindowPos(hwnd, nullptr, box.left + dx, box.top + dy, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        if (sub) sub->Translate(dx, dy);
     }
 
     // --- the submenu --------------------------------------------------------------------------------
@@ -403,7 +430,10 @@ struct Menu : Popup {
 
     void CloseSub() {
         open.Stop();
-        if (sub && sub->Shown()) sub->Close();
+        if (sub && sub->Shown()) {
+            sub->Close();
+            if (panel) panel->Invalidate();
+        }
         subRow = -1;
         subSticky = false;
     }
@@ -421,6 +451,7 @@ struct Menu : Popup {
     std::function<void()> onClose;
     std::vector<Row> rows;
     int hot = -1;     // the row the hand or the keys are on
+    bool highlightByHover = false;
     int armed = -1;   // the row the button went down on, which is what a release picks
     // **The menu this one has open, and the row of this one it belongs to.** Kept rather than made and
     // thrown away with every open, the same way `Menus` keeps the menu it opens: `Open` fills it again from
@@ -552,8 +583,15 @@ struct Menu : Popup {
             return (sub && sub->Shown()) ? sub->TakeInput(m, wp, lp) : OnMessage(m, wp, lp);
         case WM_MOUSEMOVE:
         case WM_NCMOUSEMOVE:
-            // Eaten so that nothing under the menu lights up behind it: the pointer is over the menu, and a
-            // control waking up under its shadow is a control that is doing something nobody asked it to.
+            // A move delivered to the owner is outside the popup, including over its transparent
+            // shadow. Clear mouse highlights even when the popup did not receive a leave message.
+            for (Menu *movedOff = this; movedOff && movedOff->Shown(); movedOff = movedOff->sub.get()) {
+                if (movedOff->highlightByHover) {
+                    movedOff->moved = false;
+                    movedOff->ClearPointerHighlight();
+                }
+            }
+            // The owner should not highlight a control underneath an open menu.
             return true;
         case WM_MOUSEWHEEL: {
             // **A turn that lands here is the menu's too.** A wheel is sent to the window under the pointer,
@@ -657,8 +695,20 @@ struct Menu : Popup {
     // coming to rest on a row that holds one opens it after the delay -- which is why what moved matters
     // here: the arrows close a submenu and do not open one, because an arrow onto a container says "this row",
     // not "whatever is under it". See `OpenSub` for the other way in.
+    void ClearPointerHighlight() {
+        if (!SubShown()) open.Stop();
+        hot = -1;
+        highlightByHover = false;
+        if (panel) panel->Invalidate();
+    }
+
     void MoveHighlight(int to, bool byHover = false) {
-        if (to < 0 || to == hot) return;
+        if (to < 0) {
+            if (byHover && hot >= 0) ClearPointerHighlight();
+            return;
+        }
+        highlightByHover = byHover;
+        if (to == hot) return;
         // **Read before the submenu goes**: whether one was up is the whole of what decides how long the next
         // one waits. See the dwell below.
         const bool hadSub = SubShown();
@@ -987,6 +1037,7 @@ private:
         ClientToScreen(hwnd, &origin);
         const float s = scale();
         hot = RowAt(((float)p.x - (float)origin.x) / s, ((float)p.y - (float)origin.y) / s);
+        highlightByHover = hot >= 0;
     }
 };
 
@@ -1007,6 +1058,8 @@ struct Menus {
         // not take the activation -- see the note at the top of this file -- so the keys, the clicks and the
         // wheel it needs are the ones the surface it hangs over would have been sent.
         s.onInput = [this](UINT m, WPARAM wp, LPARAM lp) {
+            if (menu.Shown() && m == WM_WINDOWPOSCHANGED) FollowOwner();
+            if (menu.Shown() && m == WM_DPICHANGED) menu.Close();
             return menu.Shown() && menu.TakeInput(m, wp, lp);
         };
     }
@@ -1031,10 +1084,14 @@ struct Menus {
     // that has no menus is. Public because a page may want one somewhere the hand is not: a button's
     // `onClick`, a shortcut of its own.
     bool Open(Widget *w, POINT at) {
+        return OpenAnchored(w, {at, at});
+    }
+    bool OpenAnchored(Widget *w, const Menu::Anchor &at) {
         Widget *target = w ? w->MenuTarget() : nullptr;
         if (!target || !surface.app) return false;
-        menu.Open(target->contextMenu, at);
+        menu.OpenAt(target->contextMenu, at);
         if (!menu.Shown()) return false;
+        GetWindowRect(surface.hwnd, &owner_box);
         // **A popup nothing pumps is a window that never draws.** The same call a tip makes, and for the
         // same reason: `App::Add` is idempotent, so the menu joins the loop on its first open and stays
         // joined for as long as the page does -- and the menu *is* animated by that loop for as long as it
@@ -1045,6 +1102,20 @@ struct Menus {
     void Close() { menu.Close(); }
 
 private:
+    void FollowOwner() {
+        RECT next{};
+        if (!GetWindowRect(surface.hwnd, &next) || IsIconic(surface.hwnd) ||
+            next.right - next.left != owner_box.right - owner_box.left ||
+            next.bottom - next.top != owner_box.bottom - owner_box.top) {
+            menu.Close();
+            return;
+        }
+        const int dx = next.left - owner_box.left, dy = next.top - owner_box.top;
+        owner_box = next;
+        if (dx || dy) menu.Translate(dx, dy);
+    }
+
+    RECT owner_box{};
     Surface &surface;
     Menu menu;
 };
@@ -1090,20 +1161,20 @@ inline void MenuPanel::Paint(const Painter &p) {
             p.Line(box.left + inset, y, box.right - inset, y, p.pal->flyoutStroke);
             continue;
         }
-        if ((int)i == menu->hot && r.enabled) p.FillRound(row, Menu::kRowRadius, p.pal->subtleHover);
+        if (((int)i == menu->hot || (menu->hot < 0 && (int)i == menu->subRow && menu->SubShown())) &&
+            r.enabled) p.FillRound(row, Menu::kRowRadius, p.pal->subtleHover);
         const D2D1_COLOR_F fg = r.enabled ? p.pal->textPrimary : p.pal->textDisabled;
         float left = row.left + Menu::kRowPad;
         float right = row.right - Menu::kRowPad;
         if (menu->iconColumn) {
             // A tick is the icon of a check row, in the icon column: that column is what makes a menu of
             // switches line up with a menu of commands.
-            const wchar_t *ic = r.kind == Menu::Row::Kind::Check
-                                    ? (r.checked ? glyph::kCheck : nullptr) : r.icon;
-            if (ic && *ic) {
-                const float gw = p.MeasureWidth(ic, p.font->icon);
-                p.Text(ic, { left + (Menu::kIconW - gw) * 0.5f, row.top, left + (Menu::kIconW + gw) * 0.5f,
-                             row.bottom },
-                       p.font->icon, fg);
+            const Icon ic = r.kind == Menu::Row::Kind::Check
+                                ? (r.checked ? Icon(glyph::kCheck) : Icon()) : r.icon;
+            if (ic) {
+                const float gw = ic.Width(*p.font, p.font->icon);
+                ic.Paint(p, { left + (Menu::kIconW - gw) * 0.5f, row.top,
+                              left + (Menu::kIconW + gw) * 0.5f, row.bottom }, fg, p.font->icon);
             }
             left += Menu::kIconW + Menu::kIconGap;
         }

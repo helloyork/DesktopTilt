@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "window.h"
+#include "icon.h"   // `Icon`, and through it the `Painter` a button draws with
 
 #include <algorithm>
 #include <cmath>
@@ -21,9 +21,20 @@ enum class ButtonStyle {
     Link,       // accent-coloured text, no box at all
 };
 
+namespace detail {
+inline constexpr float kButtonIconGap = 6.0f;
+
+// Centre the pair in the actual button, even when a stack stretches it past its preferred size.
+inline RectF ButtonIconBox(RectF box, float iconWidth, float labelWidth) {
+    const float groupWidth = iconWidth + kButtonIconGap + labelWidth;
+    const float left = box.left + (std::max)(0.0f, (Width(box) - groupWidth) * 0.5f);
+    return {left, box.top, (std::min)(left + iconWidth, box.right), box.bottom};
+}
+} // namespace detail
+
 struct Button : Widget {
     std::wstring label;
-    std::wstring glyph;              // optional Segoe Fluent Icons code point, drawn left
+    Icon         glyph;              // optional, drawn left
     // Left-aligned rather than centred. For a navigation list, where the labels are
     // different lengths and centring each one in its own row makes the column look
     // ragged -- Windows' own Settings left-aligns them against the icon.
@@ -37,6 +48,9 @@ struct Button : Widget {
     bool Focusable() const override { return true; }
     bool HandCursor() const override { return style == ButtonStyle::Link; }
     void OnClick() override { if (enabled && onClick) onClick(); }
+
+    // The same forwarding a card does: only a set that is moving asks for frames. See `Card`.
+    bool Animating() const override { return glyph.AnimationWanted() || Widget::Animating(); }
 
     // As wide as its label and Fluent's 12-DIP side padding, and never narrower than the 100-DIP
     // minimum that keeps a row of buttons even; one control tall.
@@ -112,9 +126,14 @@ struct Button : Widget {
             // whatever the button is filled with. One stroke in a single colour
             // disappears against the accent button, which is the button people tab
             // to first.
-            const D2D1_RECT_F o = { rect.left - 2, rect.top - 2, rect.right + 2, rect.bottom + 2 };
-            p.StrokeRound(o, metric::kRadiusControl + 2, c.textPrimary, 2.0f);
-            p.StrokeRound(rect, metric::kRadiusControl, c.windowBg, 1.0f);
+            const RectF outer = FocusRingBox(rect);
+            const float radius = metric::kRadiusControl + rect.left - outer.left;
+            p.StrokeRound(outer, radius, c.textPrimary, 2.0f);
+            if (Width(outer) > 4.0f && Height(outer) > 4.0f) {
+                const RectF inner = { outer.left + 2, outer.top + 2,
+                                      outer.right - 2, outer.bottom - 2 };
+                p.StrokeRound(inner, radius - 2, c.windowBg, 1.0f);
+            }
         }
 
         D2D1_RECT_F text = box;
@@ -124,20 +143,21 @@ struct Button : Widget {
                 // for the same reason: what has to land in the middle is the shape, not the box it
                 // is drawn in. Measured rather than counted, because the two are not the same
                 // width -- the whole point of an icon-only button is that it is as wide as it looks.
-                const float gw = p.MeasureWidth(glyph, p.font->icon);
+                const float gw = glyph.Width(*p.font, p.font->icon);
                 const float gl = box.left + (Width(box) - gw) * 0.5f;
-                p.Text(glyph, { gl, box.top, gl + gw, box.bottom }, p.font->icon, fg);
-            } else {
-                const D2D1_RECT_F g = { box.left + 12, box.top, box.left + 32, box.bottom };
-                p.Text(glyph, g, p.font->icon, fg);
+                glyph.Paint(p, { gl, box.top, gl + gw, box.bottom }, fg, p.font->icon);
+            } else if (leftAlign) {
+                glyph.Paint(p, {box.left + 12, box.top, box.left + 32, box.bottom}, fg, p.font->icon);
                 text.left += 32;
+            } else {
+                const auto g = detail::ButtonIconBox(box, glyph.Width(*p.font, p.font->icon),
+                                                     p.MeasureWidth(label, p.font->body));
+                glyph.Paint(p, g, fg, p.font->icon);
+                text.left = g.right + detail::kButtonIconGap;
+                if (text.left >= text.right) return;
             }
-        }
-        // Centred by measuring, not by a centring text format: the glyph above eats
-        // into the box asymmetrically, and a format-centred label would sit off to
-        // the right of the space that is actually left for it.
-        if (leftAlign) {
-            text.left += glyph.empty() ? 12.0f : 0.0f;
+        } else if (leftAlign) {
+            text.left += 12.0f;
         } else {
             const float w = p.MeasureWidth(label, p.font->body);
             text.left += (std::max)(0.0f, (Width(text) - w) / 2);
@@ -153,8 +173,9 @@ struct Button : Widget {
     // arithmetic measures with, where there is no page to ask.
     float PreferredWidth(const Fonts *f, float controlH = metric::kControlH) const {
         if (label.empty() && !glyph.empty()) return controlH;
-        return (std::max)(metric::kButtonMinW,
-                          f->Measure(f->body, label) + 24.0f + (glyph.empty() ? 0.0f : 32.0f));
+        const float prefix = glyph.empty() ? 0.0f : leftAlign ? 32.0f
+            : glyph.Width(*f, f->icon) + detail::kButtonIconGap;
+        return (std::max)(metric::kButtonMinW, f->Measure(f->body, label) + 24.0f + prefix);
     }
 };
 

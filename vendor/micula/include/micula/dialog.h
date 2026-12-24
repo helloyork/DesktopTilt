@@ -143,7 +143,7 @@ struct Dialog : Layer {
     // body as it was written, and the row of buttons -- inside ContentDialog's limits, and as tall
     // as what is on it. Asked by the layout when a measurement of the dialog is needed, and by
     // `FrameOf` to place it in the box.
-    D2D1_SIZE_F PanelSize(const Fonts &fonts, const Spec &spec) const {
+    virtual D2D1_SIZE_F PanelSize(const Fonts &fonts, const Spec &spec) const {
         float natural = 0.0f;
         if (!title.empty()) natural = (std::max)(natural, fonts.Measure(fonts.subtitle, title));
         for (size_t at = 0; at <= body.size();) {
@@ -214,6 +214,9 @@ struct Dialog : Layer {
     // take the layer out of the tree on the frame the button was pressed, and the fade would never
     // be seen. The dialog is not deleted here; the window drops the subtree when the fade is over.
     void Pick(int result) {
+        // Close invokes onDismiss synchronously, so claim the result before closing.
+        if (picked) return;
+        picked = true;
         Close();
         if (onResult) onResult(result);
     }
@@ -272,6 +275,7 @@ struct Dialog : Layer {
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
 
 private:
+    bool picked = false;
     bool tookFocus = false;
 };
 

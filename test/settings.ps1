@@ -26,32 +26,34 @@ try {
   Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
   Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (gps DesktopTilt).Id
   # ---- keys
-  Open 0; $k = Item '后退 / 返回'; Check 'shows the key' ((Says $k) -eq 'Win + Shift + Q') (Says $k)
+  Open 0; $k = Item '打开或关闭概览'; Check 'shows the key' ((Says $k) -eq 'Win + Shift + Q') (Says $k)
   Press $k; [N]::Keys(0x11, 0x12, 0x47); Start-Sleep 1; Check 'a new key: saved' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey); Check 'and works at once, the old one is free' ((![N]::Free(3, 0x47)) -and [N]::Free(12, 0x51))
   [N]::Keys(0x11, 0x12, 0x47); Start-Sleep 1; Check 'it opens the view' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
   Press $k; [N]::Keys(0x5B, 0x09); Start-Sleep -m 700; Check 'Win+Tab while waiting: neither view nor taken' (!([N]::Up()) -and (Ini hotkey) -eq 'Ctrl+Alt+G')
   Press $k; [N]::Keys(0x47); Start-Sleep -m 700; Check 'a bare letter is refused' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
   Press $k; [N]::Keys(0x5B, 0x45); Start-Sleep 1; Check 'Win+E, taken by Windows, is refused' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
   Press $k; [N]::Keys(0x1B); Start-Sleep -m 500; Check 'Esc cancels and the window stays' ((Ini hotkey) -eq 'Ctrl+Alt+G' -and (gps DesktopTiltSettings -ea 0))
-  $u = Item '选上一张卡片'; Press $u; [N]::Keys(0x53); Start-Sleep -m 700; Check 'a key in use is refused' ((Ini key_up) -eq 'W') (Ini key_up)
+  $u = Item '选择上一个窗口'; Press $u; [N]::Keys(0x53); Start-Sleep -m 700; Check 'a key in use is refused' ((Ini key_up) -eq 'W') (Ini key_up)
   Press $u; [N]::Keys(0x26); Start-Sleep -m 900; Check 'arrow up' ((Ini key_up) -eq 'Up') (Ini key_up)
-  $l = Item '切换小组件布局'; Check 'layout key' ((Says $l) -eq 'Shift') (Says $l); Press $l; [N]::Keys(0x11); Start-Sleep -m 900; Check 'a lone Ctrl for the layout' ((Ini layout_key) -eq 'Ctrl') (Ini layout_key); Press $u; [N]::Keys(0x10); Start-Sleep -m 700; Check 'but not for the others' ((Ini key_up) -eq 'Up') (Ini key_up)
-  Press (Item '不用：备用键'); Start-Sleep -m 900; Check 'a key not used' ((Ini hotkey_spare) -eq '') (Ini hotkey_spare)
-  Flip (Item '用 Win+Tab 打开'); Start-Sleep 1; Check 'Win+Tab off: saved' ((Ini take_win_tab) -eq '0'); [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'and left to Windows' (!([N]::Up())); [N]::Keys(0x1B); Start-Sleep 1
-  Check 'keys for Win kept down are greyed' (!(Item '选下一张').Current.IsEnabled)
-  Press (Item '不用：后退 / 返回'); Start-Sleep -m 700; Check 'the last way in cannot be removed' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
-  Flip (Item '用 Win+Tab 打开'); Start-Sleep 1; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'Win+Tab on again' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
+  Check 'the widget layout is not offered' (!(Item '切换小组件布局') -and (Ini layout_key) -eq '(none)'); Press $u; [N]::Keys(0x10); Start-Sleep -m 700; Check 'a lone Shift is refused' ((Ini key_up) -eq 'Up') (Ini key_up)
+  Press (Item '清除：备用快捷键'); Start-Sleep -m 900; Check 'a key not used' ((Ini hotkey_spare) -eq '') (Ini hotkey_spare)
+  Flip (Item '使用 Win+Tab 打开概览'); Start-Sleep 1; Check 'Win+Tab off: saved' ((Ini take_win_tab) -eq '0'); [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'and left to Windows' (!([N]::Up())); [N]::Keys(0x1B); Start-Sleep 1
+  Check 'keys for Win kept down are greyed' (!(Item '选择下一个窗口' 1).Current.IsEnabled)
+  Press (Item '清除：打开或关闭概览'); Start-Sleep -m 700; Check 'the last way in cannot be removed' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
+  Flip (Item '使用 Win+Tab 打开概览'); Start-Sleep 1; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'Win+Tab on again' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
   # ---- written by somebody else meanwhile
-  $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^key_down = S', 'key_down = J'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 2; Check 'a change made in Notepad shows' ((Says (Item '选下一张卡片')) -eq 'J')
-  Press (Item '这一页恢复默认'); Start-Sleep -m 500; Press (Item '恢复默认'); Start-Sleep 1; Check 'page back to the defaults' ("$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)" -eq 'Win+Shift+Q Ctrl+Alt+D W S') "$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)"
+  $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^key_down = S', 'key_down = J'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 2; Check 'a change made in Notepad shows' ((Says (Item '选择下一个窗口')) -eq 'J')
+  Press (Item '恢复默认设置'); Start-Sleep -m 500; Press (Item '恢复'); Start-Sleep 1; Check 'page back to the defaults' ("$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)" -eq 'Win+Shift+Q Ctrl+Alt+D W S') "$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)"
   Close-It; Check 'closes' (!(gps DesktopTiltSettings -ea 0))
   # ---- looks: sizes that used to need a restart
-  Open 1; Slide (Item '宽度') 600; Slide (Item '大小') 0.5; Close-It; Check 'closing right after a change still saves it' ((Ini column_width) -eq '600' -and (Ini a_scale) -eq '0.5') "$(Ini column_width) $(Ini a_scale)"
-  Open 1; Press (Item '试一下'); Start-Sleep 2; Check 'the button opens the view' ([N]::Up()); 'SHOT'; Start-Sleep 5; [N]::Keys(0x1B); Start-Sleep 1; Check 'back to the settings window' ([N]::GetForegroundWindow() -eq [N]::Win())
+  Open 1; Slide (Item '宽度') 600; Slide (Item '缩放比例') 0.5; Close-It; Check 'closing right after a change still saves it' ((Ini column_width) -eq '600' -and (Ini a_scale) -eq '0.5') "$(Ini column_width) $(Ini a_scale)"
+  Open 1; Press (Item '预览'); Start-Sleep 2; Check 'the button opens the view' ([N]::Up()); 'SHOT'; Start-Sleep 5; [N]::Keys(0x1B); Start-Sleep 1; Check 'back to the settings window' ([N]::GetForegroundWindow() -eq [N]::Win())
   Start-Process .\DesktopTiltSettings.exe; Start-Sleep 1; Check 'only one window' (@(gps DesktopTiltSettings).Count -eq 1); Close-It
   Check 'the program was never restarted for this' ((gps DesktopTilt).Id -eq $id)
+  # ---- recording has no key until one is set
+  Open 3; $k = Item '开始或停止录制'; Check 'no recording key by default' ((Says $k) -eq '未设置' -and [N]::Free(3, 0x78)) (Says $k); Press $k; [N]::Keys(0x11, 0x12, 0x78); Start-Sleep 1; Check 'one can be set and is taken at once' ((Ini record_key) -eq 'Ctrl+Alt+F9' -and ![N]::Free(3, 0x78)) (Ini record_key); Press (Item '清除：开始或停止录制'); Start-Sleep 1; Check 'and cleared' ((Ini record_key) -eq '' -and [N]::Free(3, 0x78)) (Ini record_key); Close-It
   # ---- the one that needs a restart
-  Open 4; Flip (Item '阻止别的软件注入'); Start-Sleep 4; $n = @(gps DesktopTilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
+  Open 4; Flip (Item '阻止第三方组件注入'); Start-Sleep 4; $n = @(gps DesktopTilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
   Check 'no left-over file' (!(Test-Path DesktopTilt.ini.new)); $d = Compare-Object ($keep -split "`r?`n") ((gc DesktopTilt.ini -raw -Encoding UTF8) -split "`r?`n"); Check 'only the changed lines differ' (@($d | ? { $_.SideIndicator -eq '=>' }).Count -eq 3) ($d | Out-String)
 } catch { $script:bad++; "FAIL: $_ $($_.InvocationInfo.ScriptLineNumber)" } finally { Close-It; Start-Process .\DesktopTilt.exe --quit -Wait; Start-Sleep 1; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $keep) }
 "$script:bad failed"

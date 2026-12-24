@@ -10,10 +10,11 @@
 // -- and it is also why a callback may add, remove, hide or restyle anything it likes: the tree it
 // is running in is never rearranged under it.
 
-#include <d2d1.h>
+#include "platform.h"
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 // Compile with -DMICULA_DEBUG_LAYOUT=1 and the window draws what the layouts worked out, over the
 // page: the rectangle each widget was arranged into (red), the clip it is painted under (blue), a
@@ -170,6 +171,11 @@ struct Layout {
     // what this is handed. A layout that wants everything to move at its own pace sets its own.
     float glideLag = 0.07f;
     float glideSnap = 0.5f;
+    // During a vertical reflow, reveal entering children between retained siblings.
+    bool occludeMovingChildren = false;
+    float occlusionGap = 0.0f;
+    void TrackOccludingChildren();
+    bool IsEnteringChild(const Widget &child) const;
 
     // One step of the glide, for every child, and whether anything is still moving.
     bool Glide(float dt);
@@ -187,6 +193,10 @@ struct Layout {
 protected:
     Widget *host_ = nullptr;   // set by Widget::SetLayout
     friend struct Widget;
+
+private:
+    bool hasOcclusionFrame_ = false;
+    std::vector<const Widget *> visibleForOcclusion_, enteringForOcclusion_;
 };
 
 }  // namespace micula

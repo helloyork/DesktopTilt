@@ -116,7 +116,7 @@ static void SetupKeys(const Config& c) {
     UnregisterHotKey(g_hwnd, HK_TOGGLE); UnregisterHotKey(g_hwnd, HK_REC); g_hkName.clear(); g_recName.clear(); g_hkMod = g_hkKey = 0;
     std::string bad; auto name = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
     auto get = [&](const char* k, const char* def) { Key r; const std::string s = c.S(k, def); if (!s.empty() && !ParseKey(s, r.mod, r.vk)) { r = {}; bad += std::string(k) + " "; } return r; };
-    std::string lay = c.S("layout_key", "Shift"); if (lay == "Tab" && !c.kv.count("key_leave")) lay = "Shift";   // a file from before Tab had another use
+    const std::string lay = kWidgets ? c.S("layout_key", "Shift") : "";
     g_layTap = LoneMod(lay); g_layKey = {}; if (!g_layTap && !lay.empty() && !ParseKey(lay, g_layKey.mod, g_layKey.vk)) { g_layKey = {}; bad += "layout_key "; }
     const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
@@ -131,7 +131,7 @@ static void SetupKeys(const Config& c) {
         if (!(g_hkMod == (MOD_CONTROL | MOD_ALT) && g_hkKey == 'J') && RegisterHotKey(g_hwnd, HK_TOGGLE, g_hkMod | MOD_NOREPEAT, g_hkKey)) { ok = true; g_hkName = name(k); } else tried += k + " ";
     }
     if (!hook.empty()) { g_hkName = ok ? hook + L" / " + g_hkName : hook; if (!ok) { g_hkMod = MOD_WIN; g_hkKey = VK_TAB; } ok = true; }
-    { const Key r = get("record_key", "Ctrl+Alt+F9"); if (r.vk) { const std::string s = c.S("record_key", "Ctrl+Alt+F9"); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = L"（" + name(s) + L"）"; else Log(L"record key %hs unavailable", s.c_str()); } }
+    { const Key r = get("record_key", ""); if (r.vk) { const std::string s = c.S("record_key", ""); if (RegisterHotKey(g_hwnd, HK_REC, r.mod | MOD_NOREPEAT, r.vk)) g_recName = L"（" + name(s) + L"）"; else Log(L"record key %hs unavailable", s.c_str()); } }
     Log(L"hotkey %ls (unavailable: %hs)", ok ? g_hkName.c_str() : L"none", tried.empty() ? "-" : tried.c_str()); if (!bad.empty()) Log(L"keys not understood: %hs", bad.c_str());
     Tray(g_traySet ? NIM_MODIFY : NIM_ADD); g_traySet = true; if (!ok) Tray(NIM_MODIFY, L"没有可用的快捷键。右键点这个图标，在设置里换一个。"); else if (!bad.empty()) Tray(NIM_MODIFY, (L"这些键位看不懂，没有生效：" + name(bad)).c_str()); else if (!tried.empty()) Tray(NIM_MODIFY, (L"首选快捷键被占用，改用 " + g_hkName).c_str());
 }

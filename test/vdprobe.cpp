@@ -174,13 +174,13 @@ static int Quick(VDesk& v) {
     if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } SetWindowPos(S, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); Sleep(400); const HWND from = GetForegroundWindow(); go(40); const bool d = Until(false, 2000); Sleep(300); check("a window that is always on top does not get in the way", d && GetForegroundWindow() == (from == R ? G : R));
     for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
 }
-// Without Win: Tab takes the chosen card or goes back; a lone Shift changes the layout, Shift with
-// another key does not. In the widget layout there are no cards to choose, which is how it is told.
+// Without Win: Tab takes the chosen card or goes back. A lone Shift once changed to a layout of widgets,
+// where there are no cards to choose; the first version comes without it, so the cards must stay.
 static int Leave() {
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); HWND a = GetForegroundWindow(), b = a == R ? G : R;   // in front, and the one behind it
     auto open = [&] { Keys({VK_LWIN, VK_TAB}); Until(true, 2000); Sleep(1000); }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(300); return d && GetForegroundWindow() == w; }; auto tap = [](WORD k) { Keys({k}); Sleep(120); };
     open(); tap(VK_TAB); check("Tab with nothing chosen: back", done(a)); open(); tap('S'); tap('S'); tap(VK_TAB); check("S S Tab: the second card", done(b)); std::swap(a, b);
-    open(); tap(VK_SHIFT); Sleep(700); check("Shift: still up", Up()); tap('S'); tap('S'); tap(VK_TAB); check("widgets: Tab goes back", done(a)); open(); tap(VK_SHIFT); Sleep(700); tap('S'); tap('S'); tap(VK_TAB); check("Shift again: the cards are back", done(b)); std::swap(a, b);
+    open(); tap(VK_SHIFT); Sleep(700); check("Shift: still up", Up()); tap('S'); tap('S'); tap(VK_TAB); check("Shift changes nothing", done(b)); std::swap(a, b);
     open(); Keys({VK_SHIFT, 'X'}); Sleep(200); { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = VK_SHIFT; SendInput(1, &i, sizeof i); Sleep(900); i.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &i, sizeof i); } Sleep(500); tap('S'); tap('S'); tap(VK_TAB); check("Shift+X, or Shift held long: no change", done(b)); std::swap(a, b);
     for (int k = 0; k < 2; ++k) { Keys({VK_LWIN, VK_SHIFT, 'Q'}); Until(k == 0, 2500); Sleep(900); } open(); tap('S'); tap('S'); tap(VK_TAB); check("nor by Win+Shift+Q", done(b));
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;

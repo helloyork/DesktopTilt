@@ -2,8 +2,10 @@
 
 #pragma once
 
+#include "icon.h"   // `Icon`, and through it the `Painter` a pane draws with
 #include "scroll_bar.h"
 #include "window.h"
+#include "glyphs.h"   // the hamburger beside the pane's label
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +26,7 @@ namespace micula {
 //     pane->items = { { glyph::kSettings, L"General" }, NavItem::Heading(L"Pages"),
 //                     { kIconCalendar, L"Schedule" } };
 struct NavItem {
-    const wchar_t *glyph = nullptr;
+    Icon glyph;
     std::wstring label;
     bool header = false;
 
@@ -123,6 +125,9 @@ struct SideNav : Widget {
     bool ownToggle = true;
     // Darken the page while an overlay pane is open, so that the pane reads as being over it.
     bool scrim = false;
+    // For a pane directly over the window backdrop. Nested panes normally
+    // keep the flyout fill so they don't erase their parent's background.
+    bool useWindowBackdrop = false;
     // Whether Up and Down move the choice or only the focus ring. WinUI has the same switch
     // under the same name (NavigationView.SelectionFollowsFocus) and both answers have their
     // users: a pane whose pages are expensive to build does not want to build one on the way
@@ -293,13 +298,19 @@ struct SideNav : Widget {
     // difference is the index, which a heading does not have. See `Widget::AccessibleItems`.
     int AccessibleType() const override { return UIA_ListControlTypeId; }
     int AccessibleItems() const override {
-        Build();
-        return (int)rows.size();
+        // **Its own copy of the rows, never the frame's.** A screen reader asks from the thread
+        // UIAutomationCore made for it, and `Build` writes a member: a list shared with the frame would
+        // be one the frame cleared and refilled under it, which is a crash rather than a wrong answer.
+        // See `RowsInto`.
+        std::vector<Row> local;
+        RowsInto(local);
+        return (int)local.size();
     }
     bool AccessibleItem(int i, Item &out) const override {
-        Build();
-        if (i < 0 || i >= (int)rows.size()) return false;
-        const Row &r = rows[i];
+        std::vector<Row> local;
+        RowsInto(local);
+        if (i < 0 || i >= (int)local.size()) return false;
+        const Row &r = local[i];
         if (!r.item) return false;
         out.name = r.item->label.c_str();
         out.type = r.item->header ? UIA_TextControlTypeId : UIA_ListItemControlTypeId;
@@ -343,16 +354,14 @@ struct SideNav : Widget {
         int index = -1;      // its place among the rows that can be chosen; -1 for a heading
         bool pinned = false; // a footer row: stacked from the bottom and never scrolled
     };
-    // Worked out on demand rather than kept: it is a dozen float adds, and both the item list
-    // and the rectangle change under it -- a pane that survives a layout is handed a new
-    // `rect` by every one of them.
-    mutable std::vector<Row> rows;
-    // How tall the scrolling rows are, from the top of the band down. In the rows' own
-    // coordinates and not the pane's, so that the offset can be taken off it: this is what the
-    // scroll range is worked out from.
-    mutable float contentH = 0.0f;
-    void Build() const {
-        rows.clear();
+    // **The rows are worked out from the state that is current, into a list the caller owns.** A dozen
+    // float adds, and both the item list and the rectangle change under them -- a pane that survives a
+    // layout is handed a new `rect` by every one of them -- so they are never older than the question.
+    // Which list they are written into is the caller's business because of *who* asks: a client of the
+    // accessibility tree asks from a thread of its own, and a list it shared with `Build` would be one
+    // the frame cleared and refilled while it was reading. Returns the height of the scrolling rows.
+    float RowsInto(std::vector<Row> &out) const {
+        out.clear();
         const D2D1_RECT_F band = Band();
         const float frac = wide.value;
         // The rows are laid out in their own coordinates -- zero at the top of the band, going
@@ -368,10 +377,12 @@ struct SideNav : Widget {
             // alternative is the empty band this used to leave behind -- which reads as a bug in
             // the layout rather than as a group that is not being labelled.
             if (it.header) y += kGroupGap * frac;
-            rows.push_back({ &it, band.top - scrolled + y, it.header ? -1 : index++, false });
+            out.push_back({ &it, band.top - scrolled + y, it.header ? -1 : index++, false });
             y += it.header ? (rowH + kRowGap) * frac : (rowH + kRowGap);
         }
-        contentH = y;
+        // The footer is stacked from the band's bottom and is never scrolled, so it is outside the
+        // range rather than part of it -- this is where the height stops.
+        const float itemsH = y;
         // The footer is stacked up from the bottom, so that the two lists cannot push each
         // other around as one of them grows -- and so that it stands still while the rows above
         // it are scrolled past: it is where Settings lives. It begins a `kRowGap` below the band
@@ -380,10 +391,20 @@ struct SideNav : Widget {
         // missing out of the middle of it, and the second footer row is what made that obvious.
         float fy = band.bottom + kRowGap;
         for (const NavItem &it : footer) {
-            rows.push_back({ &it, fy, it.header ? -1 : index++, true });
+            out.push_back({ &it, fy, it.header ? -1 : index++, true });
             fy += rowH + kRowGap;
         }
+        return itemsH;
     }
+    // The frame's own copy of the rows, and the height of the scrolling ones. **Written only by the
+    // thread that owns the window**: Paint, Tick and every question about where a row is read it, and
+    // the accessibility side has its own -- see `RowsInto`.
+    mutable std::vector<Row> rows;
+    // How tall the scrolling rows are, from the top of the band down. In the rows' own
+    // coordinates and not the pane's, so that the offset can be taken off it: this is what the
+    // scroll range is worked out from.
+    mutable float contentH = 0.0f;
+    void Build() const { contentH = RowsInto(rows); }
     // The band the rows scroll in: under the button when there is one, and above the footer when
     // there is one. Both of those are the pane's own and are drawn whole, wherever the scroll has
     // got to -- the button is a door and the footer is where Settings lives, and a pane whose
@@ -617,10 +638,10 @@ struct SideNav : Widget {
         }
         return -1;
     }
-    // The row under the pointer, or -1 when the pointer is elsewhere -- on the button, on a
-    // heading, or off the pane.
+    // The hovered or pressed row, or -1 over the button, a heading or off the pane.
+    // Touch has a press without a hover and must still light the row before selection.
     int HotRow() const {
-        if (!hover || !enabled) return -1;
+        if ((!hover && !pressed) || !enabled) return -1;
         const D2D1_POINT_2F at = Cursor();
         return RowAt(at.x, at.y);
     }
@@ -677,7 +698,8 @@ struct SideNav : Widget {
     // both, until something else in the window happened to animate.
     bool Covers(float x, float y) const override {
         const float right = rect.left + (std::max)(Width(), ButtonRoom());
-        return x >= rect.left && x < right && y >= rect.top && y < rect.bottom;
+        const float top = OverlayWidth() > 0.f ? OverlayTop() : rect.top;
+        return x >= rect.left && x < right && y >= top && y < rect.bottom;
     }
 
     // --- what the page calls -------------------------------------------------------
@@ -1012,10 +1034,11 @@ struct SideNav : Widget {
     void Paint(const Painter &p) override {
         const Palette &c = *p.pal;
         Build();
+        const int downRow = pressed ? HotRow() : -1;
         const float w    = Width();
         const float frac = wide.value;
         const D2D1_RECT_F band = Band();
-        const D2D1_RECT_F box = { rect.left, rect.top, rect.left + w, rect.bottom };
+        const D2D1_RECT_F box = { rect.left, OverlayTop(), rect.left + w, rect.bottom };
         // How far the pane has grown past the room the page left for it, which is exactly how
         // far it is over the page -- and *only a pane that covers the page is over it at all*:
         // one that pushes is part of the layout, and the page's room is the width it asked for.
@@ -1026,7 +1049,10 @@ struct SideNav : Widget {
         // half of the animation was painted with a flyout's fill and a shadow around it: a pane
         // that pushes appearing as an overlay for as long as it takes to leave. None of it is
         // drawn for one that pushes, so both directions are the same pane on the same backdrop.
-        const float overlap = Pushes() ? 0.0f : w - Reserved();
+        const float overlap = OverlayWidth();
+        const bool backdrop = useWindowBackdrop && surface() && surface()->AsWindow();
+        const float corner = backdrop ? overlayRadius_ : 0.f;
+        const float pageTop = backdrop ? (std::max)(box.top,overlayPageTop_) : box.top;
         // The page behind the pane goes down, which is what makes the pane read as being over it rather
         // than beside it. Drawn from the pane's edge to the page's own, and outside this control's
         // rectangle on purpose: a click on it lands on the page, which is one of the things that
@@ -1043,11 +1069,14 @@ struct SideNav : Widget {
         // The fade itself is the pane's state and its own clock -- see Tick.
         if (dim.value > 0.0f) {
             const float edge = VisibleArea().right;
-            if (edge > box.right)
-                p.Fill({ box.right, rect.top, edge, rect.bottom },
-                       Fade(Rgb(0x000000, 0.14f), dim.value));
+            if (edge > box.right && pageTop < box.bottom) {
+                const RectF area{box.right,pageTop,edge,box.bottom};
+                const auto shade = Fade(Rgb(0x000000, 0.14f), dim.value);
+                if (corner > 0) p.Panel(area,Corners(corner,0,0,0),shade);
+                else p.Fill(area,shade);
+            }
         }
-        if (overlap > 0.5f) {
+        if (overlap > 0.f) {
             const float solid = (std::min)(1.0f, overlap / 24.0f);
             // A pane is a straight edge over the page, and what makes it read as a panel rather
             // than as a stripe of paint is the falloff beside it: the same stacked-rectangles
@@ -1056,10 +1085,20 @@ struct SideNav : Widget {
             constexpr float kShadowReach = 12.0f;
             for (int i = kShadowLayers; i >= 1; i--) {
                 const float e = kShadowReach * (float)i / (float)kShadowLayers;
-                p.Fill({ box.left - e, box.top, box.right + e, box.bottom },
-                       Fade(Rgb(0x000000, 0.012f), solid));
+                const float top = pageTop + (backdrop ? corner + e : 0.f);
+                if (top < box.bottom)
+                    p.Fill({ box.right, top, box.right + e, box.bottom },
+                           Fade(Rgb(0x000000, 0.012f), solid));
             }
-            p.Fill(box, Fade(c.flyoutBg, solid));
+            if (backdrop) {
+                // Replace page pixels even during the first few DIPs of travel.
+                // Blending transparent paint over them would leave them visible.
+                p.PushClip(box);
+                p.rt->Clear(surface()->Backdrop());
+                p.PopClip();
+            } else {
+                p.Fill(box, Fade(c.flyoutBg, solid));
+            }
         }
         // The button is outside the clip below: it is the one thing that is always whole.
         if (ShowsToggle()) PaintToggle(p);
@@ -1103,7 +1142,7 @@ struct SideNav : Widget {
             const float hoverNow = r.index < (int)hot.size() ? hot[r.index] : 0.0f;
             const bool chosen = r.index == selected;
             const bool lit = hoverNow > 0.0f;
-            const bool down = pressed && lit;
+            const bool down = r.index == downRow;
             const float fill = (std::max)(chosen ? 1.0f : 0.0f, hoverNow);
             if (fill > 0.0f) {
                 // **The pane fills with the subtle family, and its pressed state is the next step of
@@ -1125,10 +1164,10 @@ struct SideNav : Widget {
                 // and the glyphs do not fill their advance, so drawn from the box's own edge
                 // they sit a couple of DIPs to the left of the button above them -- which is
                 // the one thing in a rail of icons there is to line up with.
-                const float gw = p.MeasureWidth(r.item->glyph, p.font->icon);
-                p.Text(r.item->glyph,
-                       { iconX + (20.0f - gw) / 2, top, iconX + (20.0f + gw) / 2, top + rowH },
-                       p.font->icon, label);
+                const float gw = r.item->glyph.Width(*p.font, p.font->icon);
+                r.item->glyph.Paint(
+                    p, { iconX + (20.0f - gw) / 2, top, iconX + (20.0f + gw) / 2, top + rowH },
+                    label, p.font->icon);
             }
             p.Text(r.item->label,
                    { labelX, top - metric::kTextLift, box.right - 8,
@@ -1196,6 +1235,19 @@ struct SideNav : Widget {
     }
 
 private:
+    friend struct NavigationView;
+    // A dynamic caption reserves space above the rail. Only the overlay
+    // extends into that space, leaving the toggle and rows in place.
+    float overlayInset_ = 0.f;
+    float overlayRadius_ = 0.f;
+    float overlayPageTop_ = 0.f;
+    float BackdropOverlap() const { return useWindowBackdrop ? OverlayWidth() : 0.f; }
+    float OverlayTop() const { return rect.top - overlayInset_; }
+    float OverlayWidth() const {
+        const float overlap = Pushes() ? 0.f : Width() - Reserved();
+        return overlap > 0.5f ? overlap : 0.f;
+    }
+
     // Where the mark belongs: the top of the row that is chosen, where that row is drawn this
     // frame. The rows move under it, so this is a question for every frame and not a fact to keep.
     float MarkY() const { return TopOf((float)selected); }

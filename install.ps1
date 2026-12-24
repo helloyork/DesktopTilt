@@ -26,7 +26,7 @@ function Merge-Settings($old, $new) {
     $k = @($have['hotkey'] -split ',' | ForEach-Object { $_.Trim() }); if (!$have.ContainsKey('take_win_tab')) { $have['take_win_tab'] = "$([int]($k -contains 'Win+Tab'))" }
     $k = @($k | Where-Object { $_ -and $_ -ne 'Win+Tab' }); $have['hotkey'] = "$($k[0])"; $have['hotkey_spare'] = "$($k[1])"
   }
-  if ("$($have['layout_key'])" -eq 'Tab' -and !$have.ContainsKey('key_leave')) { $have.Remove('layout_key') }   # Tab has another use now
+  if ($have.ContainsKey('layout_key') -and "$($have['record_key'])" -eq 'Ctrl+Alt+F9') { $have.Remove('record_key') }   # the default of the versions that had a layout_key; none is set now
   ($new -split "`r?`n" | ForEach-Object {
     if ($_ -match '^([a-z_0-9]+)(\s*=\s*)([^#;]*?)(\s*)([#;].*)?$' -and $have.ContainsKey($Matches[1]) -and $have[$Matches[1]] -ne $Matches[3]) { $Matches[1] + $Matches[2] + $have[$Matches[1]] + $(if ($Matches[5]) { '    ' + $Matches[5] }) } else { $_ }
   }) -join "`r`n"

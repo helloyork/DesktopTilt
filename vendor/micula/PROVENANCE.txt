@@ -1,14 +1,12 @@
-helloyork/micula
-v0.12.0 and two commits after it that are not in a release yet
-commit b09f8a0df299869bf2c98c6d3f8c8455eaaacf0b
+Tianming-Wu/micula
+v0.14.0, the newest release on 2026-12-23
+commit bcdade204efe495417c7831eb14aea3bfaa04b37
 path   include
 
 A copy, so that this repository builds from what is on disk. To update it, copy
 include/micula/*.h over, the whole directory, and rewrite the lines above.
-Used by DesktopTiltSettings.exe only. MIT, (c) helloyork, LICENSE beside this file.
+Used by DesktopTiltSettings.exe only. MIT, LICENSE beside this file.
 
-One change here that this copy's version does not have: get_ProviderOptions in window.h also
-answers ProviderOptions_UseComThreading. Without it UI Automation calls controls on a thread of its
-own instead of the window's, and what a click starts there (a timer, a keyboard hook) never runs.
-Newer micula deals with this itself (d743048, 2026-11-04: every provider call goes back to the
-window's thread), so drop the change when this copy is updated past that.
+One change here that is not in a release: SetTextLocale in theme.h, carried over from commit
+b09f8a0 in the local clone (never pushed). Without it Chinese text can be drawn in the Japanese
+forms. Drop it once a release has SetTextLocale.

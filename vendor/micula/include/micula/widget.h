@@ -9,6 +9,7 @@
 // tree is what moves things, with transforms, and the window is what runs the arrangement.
 
 #include "layout.h"
+#include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
 #include <uiautomationclient.h>     // the UIA_* control type ids
@@ -57,6 +58,11 @@ inline bool Inside(const D2D1_RECT_F &r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
+struct OleDrag;
+struct DropHandler;
+struct DropEvent;
+enum class DropAction : DWORD;
+
 struct Widget {
     Widget() = default;
     virtual ~Widget() {}
@@ -79,6 +85,19 @@ struct Widget {
     // it after the message being handled has finished, so a control may remove itself from its own
     // callback -- which is a thing controls do.
     void Remove(Widget *w);
+    // A direct child to draw above its siblings. Layout and navigation keep their tree order.
+    virtual Widget *FrontChild() const { return nullptr; }
+
+    // Call during OnPress to offer an in-process drag for this press.
+    bool ArmDrag(LocalDrag drag);
+    // From a left-mouse OnPress, claim this gesture for Windows OLE drag and drop.
+    bool ArmOleDrag(OleDrag drag);
+    void SetDropHandler(DropHandler handler);
+    virtual bool AcceptsDrops() const;
+    virtual DropAction OnDropOver(const DropEvent &event);
+    virtual void OnDropHoverChanged(bool inside);
+    virtual bool OnDrop(const DropEvent &event, DropAction action);
+    virtual std::optional<LocalDrop> QueryDrop(const LocalDrag &, const DragPosition &) { return {}; }
 
     // What arranges the children of this node. Null, and they keep the rectangles they were given,
     // which is what a page with one control in it wants.
@@ -98,6 +117,7 @@ struct Widget {
     // `NavigationView::transition` -- and a widget at 1, which is every widget for all but a few
     // frames, costs nothing.
     float opacity = 1.0f;
+    virtual float PaintOpacity() const { return opacity; }
     bool enabled = true;
     bool hover = false;
     bool pressed = false;
@@ -110,9 +130,18 @@ struct Widget {
 
     // ---- where it is -------------------------------------------------------------------------
     D2D1_RECT_F rect = {};      // what the parent's layout arranged, in the parent's space
-    D2D1_RECT_F drawn = {};     // where it is drawn and hit-tested: `rect`, gliding toward it
+    D2D1_RECT_F drawn = {};     // the layout box gliding toward `rect`
     bool placed = false;        // false until the first arrangement, and the first one never glides
     Space space = Space::Parent;
+
+    // A container may translate a child for presentation without changing its layout glide.
+    virtual PointF ChildVisualOffset(const Widget &) const { return {}; }
+    RectF VisualBounds() const {
+        const auto &box = placed ? drawn : rect;
+        const PointF offset = parent ? parent->ChildVisualOffset(*this) : PointF{};
+        return { box.left + offset.x, box.top + offset.y,
+                 box.right + offset.x, box.bottom + offset.y };
+    }
 
     // ---- what it wants -----------------------------------------------------------------------
     // A container answers with what its layout measured; a control answers from its own content; one
@@ -134,6 +163,9 @@ struct Widget {
     // queued and this running, and a control that reads the cursor can disagree with the hit test
     // that chose it.
     virtual void OnPress(float /*x*/, float /*y*/) {}
+    // Opt in to additional mouse buttons on this widget.
+    virtual bool AcceptsMouseButton(MouseButton button) const { return button == MouseButton::Left; }
+    virtual void OnPress(float x, float y, MouseButton) { OnPress(x, y); }
     // The mouse moved while this widget holds capture, in the same space as OnPress. This and
     // OnPress are the whole of a drag; a control must not update itself out of Paint instead.
     virtual void OnDrag(float /*x*/, float /*y*/) {}
@@ -147,6 +179,7 @@ struct Widget {
     // A wheel turned over this widget, in its own space; `notches` is positive away from the user.
     // Return true to keep it from the container, which would otherwise scroll.
     virtual bool OnWheel(float /*x*/, float /*y*/, float /*notches*/) { return false; }
+    virtual bool OnHorizontalWheel(float, float, float) { return false; }
     // The keyboard's way of working this widget: Space, and Enter on one that has a job. Distinct
     // from OnClick, which is the pointer doing something: a drop-down chooses the row the pointer is
     // over, and there is no pointer to read when the choice came from the keyboard.
@@ -154,6 +187,8 @@ struct Widget {
     // Something happened that should put away anything transient this widget is showing: a press
     // somewhere else, the window being deactivated.
     virtual void Dismiss() {}
+    // The host window lost activation. Transient controls dismiss by default.
+    virtual void OnWindowDeactivated() { Dismiss(); }
     virtual bool OnKey(WPARAM /*vk*/) { return false; }
     virtual bool OnChar(wchar_t /*c*/) { return false; }
     // **What an input method is composing, before any of it is committed.** An application that draws its
@@ -168,6 +203,12 @@ struct Widget {
     // the same event and cannot stand in for it: it fires only when the release lands back inside
     // the widget, which is exactly what a drag does not do.
     virtual void OnRelease() {}
+    virtual void OnRelease(MouseButton) { OnRelease(); }
+    virtual void OnClick(MouseButton button) {
+        if (button == MouseButton::Left || button == MouseButton::None) OnClick();
+    }
+    virtual void OnPressCanceled() {}
+    virtual void OnDoubleClick() { OnClick(); }
     // **Where an input method should put what it puts up itself**, in this widget's own space: its
     // candidate list, and, for the ones that still draw a window of their own, that window as well. The
     // composition is drawn by the widget now -- see `OnComposition` -- so this is no longer about the
@@ -250,16 +291,18 @@ struct Widget {
     D2D1_POINT_2F Cursor() const;
     // How much room this widget really has: the page's box in its own space, and a container's clip
     // once containers clip. For a control deciding whether something it would show fits.
-    D2D1_RECT_F VisibleArea() const;
+    D2D1_RECT_F VisibleArea(bool includeOwnClip = true) const;
     // Whether any of this widget is inside everything that clips it -- which for a widget a container
     // has carried out of its window is none of it. `VisibleArea` alone is the room the widget has, and
     // that stays as large as the container however far the widget has gone, so it is the widget's own
     // box that has to be compared with it. Asked by `Animating`: nothing that can be seen is animating
     // anything, and a page scrolled past a bar that never stops is a page whose frames stop.
-    bool Seen() const;
+    bool Seen(bool includeOwnClip = true) const;
     // Whether to draw the ring around `rect`. The window's decision and not the control's -- Windows
     // only shows one once the keyboard has been used -- and a control in no window shows none.
     bool ShowFocusRing() const;
+    // Use an inset ring when there is no room for the requested outer stroke.
+    RectF FocusRingBox(const RectF &bounds, float outsetX = 2.0f, float outsetY = 2.0f) const;
     // The layer this widget is, when it is one. Asked by the window, which routes Esc, Enter and the
     // Tab ring through the top layer before the page sees them.
     virtual Layer *AsLayer() { return nullptr; }
@@ -302,6 +345,11 @@ struct Widget {
     // sees, so it is the drawn box that has to hold. See `Clips`, `VisibleArea`, and `Flyout::Reveal`,
     // which is a panel arriving: the window onto the rows is what grows, and the rows stand still.
     virtual D2D1_RECT_F ClipBox() const { return rect; }
+    // Optional rounded window onto children; zero keeps the inexpensive rectangular clip.
+    virtual Corners ClipCorners() const { return {}; }
+    // Called after a layout changes the drawn box. A container whose child windows follow that
+    // box can update them in the same frame, after the parent's glide rather than one tick late.
+    virtual void OnGeometryChanged() {}
     // ---- animation --------------------------------------------------------------------------
     // Whether this widget is animating **what it draws**: the three pointer states it paints, and
     // whatever its own Tick advances.
@@ -325,7 +373,8 @@ struct Widget {
             // scrolled out of its view being the one that does it for ever. It costs nothing to be
             // wrong the other way: scrolling back brings it in and this answers yes again, so the
             // animation carries on from where it was rather than jumping. See `Seen`.
-            if (!c->visible || !c->Seen()) continue;
+            // A layer's entrance must advance before its reveal exposes children.
+            if (!c->visible || !c->Seen(!c->AsLayer())) continue;
             if (c->Animating()) return true;
         }
         return false;
@@ -384,6 +433,11 @@ struct Widget {
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
     std::wstring accessibleName;
+    // A subtree may still be painting its closing animation after it has logically collapsed.
+    // Its elements leave the automation tree immediately, without destroying the widgets.
+    virtual bool AccessibleVisible() const { return visible; }
+    // Structural panels remain in the raw tree, but are skipped by UIA's control/content views.
+    virtual bool AccessibleControlElement() const { return true; }
     virtual const wchar_t *AccessibleName() const { return nullptr; }
     const wchar_t *AccessibleLabel() const {
         return accessibleName.empty() ? AccessibleName() : accessibleName.c_str();
@@ -495,6 +549,7 @@ struct Widget {
     int uid = 0;
 
 private:
+    std::shared_ptr<DropHandler> dropHandler_;
     static int NextUid() {
         static int next = 0;
         return ++next;
@@ -521,6 +576,31 @@ inline void Layout::Invalidate() {
     if (host_) host_->InvalidateLayout();
 }
 
+inline void Layout::TrackOccludingChildren() {
+    if (!occludeMovingChildren || !host_) return;
+    std::vector<const Widget *> next;
+    for (const auto &child : host_->children) {
+        if (!child->visible || child->AsLayer()) continue;
+        next.push_back(child.get());
+        if (hasOcclusionFrame_ &&
+            std::find(visibleForOcclusion_.begin(), visibleForOcclusion_.end(), child.get()) == visibleForOcclusion_.end()) {
+            enteringForOcclusion_.push_back(child.get());
+            child->placed = false;
+        }
+    }
+    const auto retired = std::remove_if(enteringForOcclusion_.begin(), enteringForOcclusion_.end(), [&](const Widget *row) {
+        return std::find(next.begin(), next.end(), row) == next.end();
+    });
+    enteringForOcclusion_.erase(retired, enteringForOcclusion_.end());
+    visibleForOcclusion_ = std::move(next);
+    hasOcclusionFrame_ = true;
+}
+
+inline bool Layout::IsEnteringChild(const Widget &child) const {
+    return occludeMovingChildren &&
+        std::find(enteringForOcclusion_.begin(), enteringForOcclusion_.end(), &child) != enteringForOcclusion_.end();
+}
+
 inline bool Layout::Glide(float dt) {
     if (!host_) return false;
     bool moving = false;
@@ -533,10 +613,12 @@ inline bool Layout::Glide(float dt) {
             // transition anybody asked for.
             w->drawn = w->rect;
             w->placed = true;
+            w->OnGeometryChanged();
             continue;
         }
         if (!Animations()) {
             w->drawn = w->rect;
+            w->OnGeometryChanged();
             continue;
         }
         // All four edges, every frame: Follow is also what puts a value on its target when
@@ -546,7 +628,9 @@ inline bool Layout::Glide(float dt) {
         m = motion::Follow(w->drawn.right, w->rect.right, dt, glideLag, glideSnap) || m;
         m = motion::Follow(w->drawn.bottom, w->rect.bottom, dt, glideLag, glideSnap) || m;
         moving = moving || m;
+        w->OnGeometryChanged();
     }
+    if (!moving) enteringForOcclusion_.clear();
     return moving;
 }
 
@@ -580,7 +664,10 @@ inline void ArrangeSubtree(Widget *w, const Fonts &fonts) {
         if (!child->visible) continue;
         if (child->AsLayer()) child->rect = child->Cover(room, *w);
     }
-    if (w->layout) w->layout->Glide(0.0f);
+    if (w->layout) {
+        w->layout->TrackOccludingChildren();
+        w->layout->Glide(0.0f);
+    }
     for (const auto &child : w->children)
         if (child->visible) ArrangeSubtree(child.get(), fonts);
 }
@@ -598,6 +685,7 @@ inline void PlaceSubtree(Widget *w) {
     w->placed = true;
     for (auto &child : w->children)
         if (child->visible) PlaceSubtree(child.get());
+    w->OnGeometryChanged();
 }
 
 // Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it

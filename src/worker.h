@@ -72,7 +72,7 @@ static void WorkerMain() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     Painter p; if (!p.Init(g_r.dev.Get())) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
     Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); wp.Get(L""); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
-    auto layoutB = [&] { CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }; layoutB();
+    auto layoutB = [&] { if (!kWidgets) return; CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }; layoutB();
     CardPainter sp{p, S, g_r.t.pinW}; { const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A); std::lock_guard<std::mutex> k(g_r.setM); g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; }
     g_workReady = true; int seen = 0;
     // One pass over all windows. The first after opening makes the cards; the later ones, four times a

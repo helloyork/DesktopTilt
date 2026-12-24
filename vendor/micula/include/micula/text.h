@@ -31,6 +31,7 @@ inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
 struct Label : Widget {
     std::wstring text;
     TextRole role = TextRole::Body;
+    TextAlign align = TextAlign::Left;
     bool wrap = false;
     // The second colour: what a page says under a control, or a line of explanation. Set rather than
     // a role, because a caption can be primary-coloured and a body line can be secondary.
@@ -38,6 +39,32 @@ struct Label : Widget {
 
     Label(std::wstring s, TextRole r = TextRole::Body)
         : text(std::move(s)), role(r) {}
+
+    // **A label's width is its own words, so changing the words changes the box.** `Measure` asks the
+    // font what `text` comes to and the layout hands back exactly that, which is what lets a label sit
+    // in a row without a width of its own. It also means a repaint on its own is not enough: the box
+    // would stay the width of the *old* words, and `Painter::Text` draws with
+    // `D2D1_DRAW_TEXT_OPTIONS_CLIP`, so longer words come out cut at the old edge instead of
+    // overflowing it -- a readout that shows `4` and then, dragged to `4.1`, shows `4.` and a gap.
+    //
+    // `TextBox` puts the same choice the other way round and says so: its box does not depend on what
+    // is in it, so its text is `Dirty` plus `Invalidate`. Here it is `InvalidateLayout` plus
+    // `Invalidate`, because here the box *is* the text. This setter is the way that cannot be
+    // forgotten; assigning `text` directly is still allowed -- it is a field -- and owes the same
+    // pair. `role` and `wrap` are the box too (a role is another font, and `wrap` is Fill rather than
+    // Content), so changing either owes an `InvalidateLayout` as well.
+    void SetText(std::wstring s) {
+        if (s == text) return;
+        text = std::move(s);
+        InvalidateLayout();
+        Invalidate();
+    }
+
+    void SetAlign(TextAlign alignment) {
+        if (align == alignment) return;
+        align = alignment;
+        Invalidate();
+    }
 
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
@@ -50,6 +77,15 @@ struct Label : Widget {
 
     void Paint(const Painter &p) override {
         const D2D1_COLOR_F fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
+        if (align != TextAlign::Left) {
+            if (text.empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
+            const auto layout = MakeTextLayout(*p.font, Width(rect), Height(rect));
+            if (layout) {
+                p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg),
+                                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+        }
         IDWriteTextFormat *fmt = FormatOf(*p.font, role);
         if (wrap) p.TextWrapped(text, rect, fmt, fg, false, true);
         else      p.Text(text, rect, fmt, fg);
@@ -64,6 +100,23 @@ struct Label : Widget {
     // the page that the focus rule hears about. What is behind it is not covered up either -- see
     // Widget::Covers -- so a label over something is not in that thing's way.
     bool Covers(float, float) const override { return false; }
+
+protected:
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width,
+                                                           float height) const {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        IDWriteTextFormat *format = FormatOf(fonts, role);
+        if (!fonts.dw || !format ||
+            FAILED(fonts.dw->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                              format, width, height, layout.GetAddressOf())))
+            return {};
+        layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        layout->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                                           : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (align == TextAlign::Center) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (align == TextAlign::Right) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        return layout;
+    }
 };
 
 // A section heading: the line a group of cards is under.

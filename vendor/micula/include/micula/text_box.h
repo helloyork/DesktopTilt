@@ -4,6 +4,8 @@
 
 #include "window.h"
 #include "scroll_bar.h"
+#include "glyphs.h"   // the cross in the delete button
+#include "text_run.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,33 +71,6 @@ enum class TextMode {
     RichText,     // not built -- see above
 };
 
-// One run of the text, drawn differently from the field's own font.
-//
-// **The run is the primitive, not the line**: a line's look is whatever its runs add up to, so anything
-// a page wants to say about a line -- a heading, a quoted block, the row of a log -- is said by giving
-// that line's characters a run. Nothing here knows what a line is, and that is what leaves the wrapping,
-// the caret, the hit test and the scroll alone -- they go on being the layout's own answers, and simply
-// follow the runs. A colour or an underline moves nothing at all; a *format* can change how wide a word
-// is, which is exactly what a page that asked for one asked for.
-//
-// Offsets are into `TextBox::text`, so a page that edits the text owns their upkeep -- which is what
-// `TextBox::formatRuns` exists to avoid: an engine asked for the runs again whenever the text changes
-// never has to know how it changed.
-struct Run {
-    size_t at = 0;                 // where in the text the run starts
-    size_t len = 0;                // how much of it is drawn this way
-    // **What is different about it, and every part of it means "the field's own" when unset.** The
-    // format is one the page made, like a field's own `font`: one for a keyword, one for a string, the
-    // same object used again for every run that wants it. Per-range formatting is expressed to DirectWrite
-    // in pieces rather than as a format, and a page should not have to know that. **Held rather than
-    // borrowed**: a run keeps its format alive, so an engine that rebuilds its formats when something
-    // else changes -- a theme, a setting -- can hand a fresh set over and stop thinking about the old one.
-    Font font;
-    bool hasColor = false;
-    D2D1_COLOR_F color = {};
-    bool underline = false;
-};
-
 struct TextBox;
 struct ClearButton;
 
@@ -128,6 +103,24 @@ struct TextBox : Widget {
     // **The clear button, and it is the page's to ask for.** Off by default: a field is not always a
     // field whose value can be emptied by a click, and the ones that can say so.
     bool showClearButton = false;
+    bool plainText = false;  // Borderless presentation with no text padding.
+    bool showCaret = true;   // Controls painting; the insertion position still serves input and IME.
+    void SetPlainText(bool on) {
+        if (plainText == on) return;
+        plainText = on;
+        if (focus) ScrollToCaret();
+        else ClampScroll();
+        InvalidateLayout();
+        Invalidate();
+    }
+    void SetShowCaret(bool on) {
+        if (showCaret == on) return;
+        showCaret = on;
+        Invalidate();
+    }
+    bool clearButtonRequiresFocus = true;
+    Glyph clearGlyph = glyph::kClear;
+    std::function<void()> onClear;
     // What a screen reader is told it is -- the glyph says nothing out loud -- and a library has no
     // language, so the page puts its own word here.
     std::wstring clearLabel = L"Clear";
@@ -513,16 +506,19 @@ struct TextBox : Widget {
         return true;
     }
 
-    // Fluent's text field padding: 11 DIPs each side, and the border's own DIP is what the clip is
-    // inset by. See `Paint`.
-    float InnerLeft() const  { return rect.left + 11.0f; }
+    // Fluent's text field padding: 11 DIPs each side and one DIP above and below.
+    float InnerLeft() const  { return rect.left + (plainText ? 0.0f : 11.0f); }
+    float InnerTop() const { return rect.top + (plainText ? 0.0f : 1.0f); }
     // **The text stops short of the clear button when it is there**, which is the difference between
     // the button and the bar: the bar lies over the text, because a field is as wide as it was given
     // and one that took a column of it would narrow the text on the frames it appeared -- and a button
     // that lay over the text would be a button over somebody's last character. WinUI's own button
     // takes a column of its template, and so does this one.
-    float InnerWidth() const { return Width(rect) - 22.0f - (ClearShown() ? ClearSize() : 0.0f); }
-    float InnerHeight() const { return Height(rect) - 2.0f; }
+    float InnerWidth() const {
+        return (std::max)(0.0f, Width(rect) - (plainText ? 0.0f : 22.0f) -
+                                (ClearShown() ? ClearSize() : 0.0f));
+    }
+    float InnerHeight() const { return (std::max)(0.0f, Height(rect) - (plainText ? 0.0f : 2.0f)); }
 
     // --- the clear button -------------------------------------------------------------------------
 
@@ -543,7 +539,7 @@ struct TextBox : Widget {
     // wraps is a field somebody is writing in, and a button that empties it is not what a hand is
     // looking for there -- so WinUI shows none, and neither does this.
     bool ClearShown() const {
-        if (!showClearButton || !clearButton || !enabled || readOnly || !focus) return false;
+        if (!showClearButton || !clearButton || !enabled || readOnly || (clearButtonRequiresFocus && !focus)) return false;
         if (Wraps() || text.empty()) return false;
         Surface *w = surface();
         if (!w) return false;
@@ -583,6 +579,7 @@ struct TextBox : Widget {
     // exactly where a single-line field puts its text. Every line after it is one row lower, so the
     // box grows downwards and the text does not move.
     float FirstLineTop(float rowH) const {
+        if (plainText) return InnerTop();
         const float box = Height(rect) - (float)(Rows() - 1) * rowH;
         return rect.top + (box - rowH) * 0.5f;
     }
@@ -595,7 +592,7 @@ struct TextBox : Widget {
     // line of a scrolled field short, by the inset less the border: with the body font in a three-line
     // box, 5.7 DIP, which is the descenders. The pitch is `LineH` and not `RowH` because that is what
     // `Paint` centres the first line with, and the two have to be the same number.
-    float TextTop() const { return Wraps() ? FirstLineTop(LineH()) - (rect.top + 1.0f) : 0.0f; }
+    float TextTop() const { return Wraps() ? FirstLineTop(LineH()) - InnerTop() : 0.0f; }
 
     // What of `in` the field will take, with `base` as the length the text already stands at once
     // whatever is selected has gone. One pass, and one report per rule rather than one per
@@ -821,21 +818,7 @@ struct TextBox : Widget {
             MappedRanges(r.at, (std::min)(r.len, text.size() - r.at), cutAt, cutLen, insertLen,
                          range, &count);
             for (size_t i = 0; i < count; i++) {
-                if (!r.font.Empty()) {
-                    IDWriteTextFormat *typeface = r.font.Get();
-                    into->SetFontSize(typeface->GetFontSize(), range[i]);
-                    into->SetFontWeight(typeface->GetFontWeight(), range[i]);
-                    into->SetFontStyle(typeface->GetFontStyle(), range[i]);
-                    const UINT32 n = typeface->GetFontFamilyNameLength();
-                    if (n) {
-                        std::wstring name((size_t)n + 1, L'\0');
-                        if (SUCCEEDED(typeface->GetFontFamilyName(&name[0], n + 1))) {
-                            name.resize(n);
-                            into->SetFontFamilyName(name.c_str(), range[i]);
-                        }
-                    }
-                }
-                into->SetUnderline(r.underline ? TRUE : FALSE, range[i]);
+                detail::ApplyRunFormat(into, r, range[i]);
                 if (r.hasColor)
                     if (ID2D1SolidColorBrush *b = BrushFor(r.color)) into->SetDrawingEffect(b, range[i]);
             }
@@ -861,8 +844,8 @@ struct TextBox : Widget {
     // A point in the field's own space, turned into a place in the text: the origin above has to come
     // off both halves of it, which is what a field with more than one line cannot avoid asking.
     size_t IndexAtPoint(float x, float y, size_t *under = nullptr) const {
-        const D2D1_POINT_2F at = TextOrigin(RowHere());
-        return IndexAt(x - at.x, y - at.y, under);
+        const D2D1_POINT_2F at = TextOrigin(LineH());
+        return IndexAt(x - at.x, Wraps() ? y - at.y : 0.0f, under);
     }
     // The row height, asked of the surface's fonts -- the same place `Measure` takes it from, so the
     // box and the caret agree about where a line ends. Zero before there is a surface to ask.
@@ -1046,12 +1029,12 @@ struct TextBox : Widget {
         if (under) *under = (size_t)m.textPosition;
         return (size_t)m.textPosition + (trailing ? 1u : 0u);
     }
-    // The layout's own origin as it is drawn, which is what a point has to be measured against. One
-    // line and it is the corner: the layout is drawn where the text is centred and the hit test asks
-    // about nothing but the column.
+    float SingleLineTop() const { return InnerTop() + (InnerHeight() - TextHeight()) * 0.5f; }
+
+    // The layout's origin in the same coordinate space as the field.
     D2D1_POINT_2F TextOrigin(float rowH) const {
-        if (!Wraps()) return D2D1::Point2F(InnerLeft() - scroll, 0.0f);
-        return D2D1::Point2F(InnerLeft() - scroll, FirstLineTop(rowH) - scrollY);
+        return D2D1::Point2F(InnerLeft() - scroll,
+                             Wraps() ? FirstLineTop(rowH) - scrollY : SingleLineTop());
     }
 
     bool HasSelection() const { return caret != anchor; }
@@ -1376,10 +1359,11 @@ struct TextBox : Widget {
         // window belongs under the character being worked on rather than under the insertion point in front
         // of it. See `DrawnCaret`.
         const D2D1_POINT_2F at = DrawnCaret();
-        // The bottom of the caret's own line, which for one line is the bottom of the field -- where
-        // the candidate window has always opened.
-        const float y = Wraps() ? (FirstLineTop(RowHere()) - scrollY + at.y + LineH()) : rect.bottom;
-        if (out) *out = D2D1::Point2F(InnerLeft() + at.x - scroll, y);
+        // A framed single-line field opens its candidate window at the bottom of the frame.
+        const float row = LineH();
+        const auto origin = TextOrigin(row);
+        const float y = (Wraps() || plainText) ? origin.y + at.y + row : rect.bottom;
+        if (out) *out = D2D1::Point2F(origin.x + at.x, y);
         return true;
     }
 
@@ -1402,9 +1386,9 @@ struct TextBox : Widget {
         // box's inner height. The numbers that used to be here -- the six-DIP inset and the inner box --
         // agreed with that to within a DIP at the body font, which is why they looked right, and are out
         // by several once the field is given a larger one.
-        if (Wraps()) {
+        if (Wraps() || plainText) {
             const D2D1_POINT_2F at = DrawnCaret();
-            out->top = FirstLineTop(RowHere()) - scrollY + at.y;
+            out->top = TextOrigin(LineH()).y + at.y;
         } else {
             out->top = rect.top + ((rect.bottom - rect.top) - LineH()) * 0.5f;
         }
@@ -1446,11 +1430,20 @@ struct TextBox : Widget {
         // one Fluent gives a field with the caret in it (ControlFillColorInputActive,
         // which is opaque white in light and 70% #1E1E1E in dark). The focus fill wins
         // over hover, which is why it is the outer mix.
-        p.FillRound(rect, metric::kRadiusControl,
+        //
+        // **The outer one is `MixOver` and the inner one is `Mix`, and the difference is
+        // the whole reason dark mode used to flash white on the caret.** The first two
+        // ends are one colour at two opacities, which is what `Mix` is for; the third is
+        // a different pigment, and mixing it straight in put #8F8F8F at 38% halfway
+        // through -- grey that the page shows through, compositing brighter than either
+        // end. See `MixOver`.
+        if (!plainText) {
+            p.FillRound(rect, metric::kRadiusControl,
                     !enabled ? c.controlBg
-                             : Mix(Mix(c.controlBg, c.controlBgHover, hoverT),
-                                   c.controlBgInput, focusT));
-        p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
+                             : MixOver(Mix(c.controlBg, c.controlBgHover, hoverT),
+                                       c.controlBgInput, focusT));
+            p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
+        }
         // The accent underline, **whole, the moment the field takes focus.**
         //
         // It used to grow out of the centre, which is Material Design's text field and
@@ -1471,7 +1464,7 @@ struct TextBox : Widget {
         Resolve(false);
         const bool bad = validation == Validation::Invalid;
         const bool lit = hasKeyboard && enabled && (bad || showAccentUnderline);
-        p.Line(rect.left + metric::kRadiusControl, rect.bottom - 1,
+        if (!plainText) p.Line(rect.left + metric::kRadiusControl, rect.bottom - 1,
                rect.right - metric::kRadiusControl, rect.bottom - 1,
                bad ? c.bad
                    : (hasKeyboard && enabled && showAccentUnderline ? c.accent : c.controlStrokeBottom),
@@ -1479,8 +1472,9 @@ struct TextBox : Widget {
 
         Ensure();
 
-        const D2D1_RECT_F inner = { InnerLeft(), rect.top + 1, InnerLeft() + InnerWidth(),
-                                    rect.bottom - 1 };
+        const D2D1_RECT_F inner = { InnerLeft(), InnerTop(), InnerLeft() + InnerWidth(),
+                                    InnerTop() + InnerHeight() };
+        if (Width(inner) <= 0.0f || Height(inner) <= 0.0f) return;
         p.rt->PushAxisAlignedClip(inner, D2D1_ANTIALIAS_MODE_ALIASED);
 
         // **Where the layout goes.** One line: where the text has always been centred, and the hit
@@ -1489,9 +1483,7 @@ struct TextBox : Widget {
         // caret has needed to stay in view. `TextOrigin` is the same expression, so a click lands
         // where the glyphs are.
         const float row = LineH();
-        const float originY = Wraps() ? (FirstLineTop(row) - scrollY)
-                                      : (rect.top + (Height(rect) - TextHeight()) / 2);
-        const float originX = inner.left - scroll;
+        const auto [originX, originY] = TextOrigin(row);
 
         // **The composition is content, so the layout it is drawn from is the one it is in.** `Drawn` is the
         // text's own layout when there is nothing composing and `EnsureComposed`'s when there is -- and a
@@ -1538,7 +1530,9 @@ struct TextBox : Widget {
                     const float a = XOf(SelLo()) - scroll, b = XOf(SelHi()) - scroll;
                     // The accent at a third, which is what Fluent's selection highlight
                     // is: the text stays its own colour and reads through it.
-                    p.Fill({ inner.left + a, rect.top + 5, inner.left + b, rect.bottom - 5 }, wash);
+                    const float top = plainText ? originY : rect.top + 5;
+                    const float bottom = plainText ? originY + TextHeight() : rect.bottom - 5;
+                    p.Fill({ inner.left + a, top, inner.left + b, bottom }, wash);
                 }
             }
             ID2D1Brush *ink = p.Brush(enabled ? c.textPrimary : c.textDisabled);
@@ -1593,7 +1587,7 @@ struct TextBox : Widget {
             }
         }
 
-        if (hasKeyboard && enabled) {
+        if (showCaret && hasKeyboard && enabled) {
             Surface *w = surface();
             if (w && w->caretOn) {
                 // **The caret is the drawn one**, which is inside the composition while one is up. What the
@@ -1604,8 +1598,9 @@ struct TextBox : Widget {
                 const float x = inner.left + at.x - scroll;
                 // A caret is as tall as the line it is in, which a field with one line never had to
                 // say: there, it is the box.
-                const float y = Wraps() ? (originY + at.y) : (rect.top + 6);
-                const float h = Wraps() ? LineH() : (rect.bottom - 6 - (rect.top + 6));
+                const bool useLine = Wraps() || plainText;
+                const float y = useLine ? originY + at.y : rect.top + 6;
+                const float h = useLine ? row : Height(rect) - 12.0f;
                 p.Line(x, y, x, y + h, c.textPrimary, 1.0f);
             }
         }
@@ -1624,6 +1619,7 @@ struct ClearButton : Widget {
     TextBox *field = nullptr;
 
     int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
     const wchar_t *AccessibleName() const override {
         return field && !field->clearLabel.empty() ? field->clearLabel.c_str() : L"Clear";
@@ -1631,7 +1627,11 @@ struct ClearButton : Widget {
     // **A glyph is not text and the pointer over it is over a button**: WinUI sets an arrow over its
     // own delete button rather than leaving the field's I-beam, and this is that.
     bool TextCursor() const override { return false; }
-    void OnClick() override { if (field) field->Clear(); }
+    void OnClick() override {
+        if (!field || !enabled || !field->enabled || field->readOnly || field->text.empty()) return;
+        field->Clear();
+        if (field->onClear) field->onClear();
+    }
 
     void Paint(const Painter &p) override {
         const Palette &c = *p.pal;
@@ -1642,10 +1642,11 @@ struct ClearButton : Widget {
                         Fade(Mix(c.subtleHover, c.subtlePressed, pressT), hoverT));
         // Centred by measuring the glyph, because the icon format aligns leading like every other
         // format and a glyph is not a paragraph.
-        const float gw = p.MeasureWidth(glyph::kClear, p.font->icon);
+        const auto glyph = field->clearGlyph;
+        const float gw = p.MeasureWidth(glyph, p.font->icon);
         const D2D1_RECT_F box = { rect.left + (Width(rect) - gw) * 0.5f, rect.top,
                                   rect.left + (Width(rect) + gw) * 0.5f, rect.bottom };
-        p.Text(glyph::kClear, box, p.font->icon,
+        p.Text(glyph, box, p.font->icon,
                enabled ? (hoverT > 0.0f ? c.textPrimary : c.textSecondary) : c.textDisabled);
     }
 };

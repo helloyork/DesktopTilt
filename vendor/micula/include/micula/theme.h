@@ -33,6 +33,8 @@
 
 #pragma once
 
+#include "platform.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -557,6 +559,37 @@ inline D2D1_COLOR_F Fade(const D2D1_COLOR_F &c, float mul) {
     return D2D1::ColorF(c.r, c.g, c.b, c.a * mul);
 }
 
+// Two colours mixed across a *change of pigment*, for the one cross-fade in the platform
+// whose two ends are not the same colour at two opacities.
+//
+// `Mix` is right when the pair differs only in alpha over the same white or black, and
+// that is nearly every fill token. It is wrong when the two ends differ in RGB as well,
+// because interpolating RGB and alpha independently puts saturated pigment under a low
+// alpha halfway through, and the backdrop shows through it. Dark mode's field fill is
+// exactly that pair: resting is white at 6% and focused is #1E1E1E at 70%. Straight
+// interpolation gives #8F8F8F at 38% at t=0.5 -- a mid grey the page is 62% visible
+// through, which composites *brighter* than either end and reads as a flash of white
+// every time the field takes or loses the caret.
+//
+// So: weight each end by its own opacity, mix there, and divide the pigment back out by
+// the alpha the blend ended up with. The result never leaves the range between the two
+// ends, because it is what compositing both of them over one backdrop and then cross-
+// fading *those* would have produced, without needing to know the backdrop.
+inline D2D1_COLOR_F MixOver(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, float t) {
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+
+    const float wa = a.a * (1.0f - t);
+    const float wb = b.a * t;
+    const float sum = wa + wb;
+    if (sum <= 0.0f) return D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+
+    return D2D1::ColorF((a.r * wa + b.r * wb) / sum,
+                        (a.g * wa + b.g * wb) / sum,
+                        (a.b * wa + b.b * wb) / sum,
+                        sum);
+}
+
 inline Palette MakePalette(bool dark) {
     Palette p;
     p.dark   = dark;
@@ -698,6 +731,8 @@ constexpr unsigned kAll    = 15u;
 
 // ---------------------------------------------------------------- typography
 
+enum class TextAlign { Left, Center, Right };
+
 // Segoe UI Variable is Windows 11's UI face and its two optical sizes are separate
 // family names -- Display for anything large, Text for body copy. Asking for the
 // wrong one is not fatal, it just looks slightly off at that size, which is the kind
@@ -743,6 +778,22 @@ struct Fonts {
     // been arranged has to ask instead. Not cached: a wrapping label is measured against a width
     // that changes with the window, so the answer is not a property of the string.
     float WrappedHeight(IDWriteTextFormat *fmt, const std::wstring &s, float width) const;
+
+    // **Does the icon font on this machine actually draw this code point?** The one question no
+    // list can answer: the font is not shipped with the program, so a glyph Fluent Icons added is
+    // present on Windows 11 and absent on Windows 10 -- and absent from an older Fluent Icons too,
+    // which is why this asks the font rather than the version.
+    //
+    // The icon font itself, not the fallback chain: an emoji answers false even though DirectWrite
+    // would substitute Segoe UI Emoji for it in a run of text.
+    //
+    // Resolved on first use and kept, both the answer and the font it was asked of: the installed
+    // font does not change while a window is open, and a page asking once per frame is the
+    // ordinary case for a page that draws a connection indicator.
+    bool HasGlyph(const Glyph &g) const;
+    mutable IDWriteFont *iconFont = nullptr;
+    mutable bool iconFontAsked = false;
+    mutable std::unordered_map<UINT32, bool> glyphAnswers;
 
     bool Create(IDWriteFactory *factory);
     void Release();
@@ -825,6 +876,64 @@ inline void Fonts::Release() {    IDWriteTextFormat *all[] = { title, subtitle, 
     for (IDWriteTextFormat *f : all) if (f) f->Release();
     title = subtitle = bodyStrong = body = caption = mono = nullptr;
     icon = iconLarge = iconSmall = iconTiny = nullptr;
+    if (iconFont) iconFont->Release();
+    iconFont = nullptr;
+    iconFontAsked = false;
+    glyphAnswers.clear();
+}
+
+// Resolve the family the icon format asks for, once, and keep the font. A *format* is a request,
+// and DirectWrite answers a request for a family that is not installed by substituting one without
+// saying so -- so the font has to be looked up in the collection to be asked a real question.
+//
+// `HasCharacter` takes a code point, not a UTF-16 unit, so a glyph spelled as a surrogate pair is
+// decoded first rather than truncated to its high half.
+inline UINT32 GlyphCode(const Glyph &g) {
+    if (g.empty()) return 0;
+    const wchar_t *s = g.Code();
+    UINT32 cp = static_cast<UINT32>(s[0]);
+    if (cp >= 0xD800 && cp <= 0xDBFF && s[1] >= 0xDC00 && s[1] <= 0xDFFF)
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (static_cast<UINT32>(s[1]) - 0xDC00);
+    return cp;
+}
+
+inline bool Fonts::HasGlyph(const Glyph &g) const {
+    const UINT32 cp = GlyphCode(g);
+    if (!cp) return false;
+    const std::unordered_map<UINT32, bool>::const_iterator hit = glyphAnswers.find(cp);
+    if (hit != glyphAnswers.end()) return hit->second;
+
+    if (!iconFontAsked) {
+        iconFontAsked = true;
+        IDWriteFontCollection *sys = nullptr;
+        if (icon && dw && SUCCEEDED(dw->GetSystemFontCollection(&sys)) && sys) {
+            const UINT32 len = icon->GetFontFamilyNameLength();
+            std::wstring family(len > 0 ? len + 1 : 0, L'\0');
+            if (!family.empty() && SUCCEEDED(icon->GetFontFamilyName(&family[0], len + 1))) {
+                UINT32 index = 0; BOOL exists = FALSE;
+                if (SUCCEEDED(sys->FindFamilyName(family.c_str(), &index, &exists)) && exists) {
+                    IDWriteFontFamily *found = nullptr;
+                    if (SUCCEEDED(sys->GetFontFamily(index, &found)) && found) {
+                        IDWriteFont *font = nullptr;
+                        if (SUCCEEDED(found->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL,
+                                                                  DWRITE_FONT_STRETCH_NORMAL,
+                                                                  DWRITE_FONT_STYLE_NORMAL, &font)))
+                            iconFont = font;   // owned from here, released by Release
+                        found->Release();
+                    }
+                }
+            }
+            sys->Release();
+        }
+    }
+
+    bool has = false;
+    if (iconFont) {
+        BOOL exists = FALSE;
+        if (SUCCEEDED(iconFont->HasCharacter(cp, &exists))) has = exists != FALSE;
+    }
+    glyphAnswers[cp] = has;
+    return has;
 }
 
 // **The fonts, made once for the life of the process.** A window closing does not release them: the
@@ -852,6 +961,30 @@ inline Fonts &CurrentFonts() {
     }
     return f;
 }
+
+// ---------------------------------------------------------------- what this machine can draw
+
+// Whether the machine has the modern icon font at all. Windows 11 ships it; Windows 10 does not,
+// unless somebody installed it from Microsoft's design resources -- and that machine draws these
+// icons perfectly well, which is why the question is about the font and not about the version
+// number.
+inline bool HasFluentIcons() {
+    const Fonts &f = CurrentFonts();
+    return f.dw && HasFamily(f.dw, L"Segoe Fluent Icons");
+}
+
+// Whether the installed icon font draws this code point. This is the exact question, and the one
+// `HasFluentIcons` only approximates: an older Fluent Icons is missing glyphs the newest release
+// added, so a page that ships one of those still has to ask.
+inline bool HasGlyph(Glyph g) { return CurrentFonts().HasGlyph(g); }
+
+// **The macro a page writes its fallback with.** The font is not shipped with the program -- one
+// built on Windows 11 runs on Windows 10, where the glyph is not there, and one built on Windows 10
+// runs on Windows 11, where it is -- so this cannot be a preprocessor switch on the target OS. It
+// is a call, spelled short so that the fallback reads as one line:
+//
+//     card->icon = MICULA_IS_WIN11 ? glyph::animated::Bars : glyph::kBug;
+#define MICULA_IS_WIN11 (::micula::HasFluentIcons())
 
 // **Which language the text is in**, as a locale name: `L"zh-CN"`, `L"zh-TW"`, `L"ja-JP"`, `L""`.
 // DirectWrite reads it for two things the text itself does not say. A Han character shared by Chinese
@@ -977,7 +1110,7 @@ struct Font {
         IDWriteFontCollection1 *collection = nullptr;
         IDWriteTextFormat *format = nullptr;
         if (SUCCEEDED(dw->CreateFontFileReference(path.c_str(), nullptr, &file)) && file &&
-            SUCCEEDED(five->CreateFontSetBuilder(&builder)) && builder) {
+            SUCCEEDED(three->CreateFontSetBuilder(&builder)) && builder) {
             // Every face in the file, not the first: one file may hold a regular, a bold and an italic,
             // and which of them answers is then the weight and slope asked for below.
             BOOL supported = FALSE;
@@ -987,8 +1120,10 @@ struct Font {
             if (SUCCEEDED(file->Analyze(&supported, &type, &faces, &count))) {
                 for (UINT32 i = 0; i < count; i++) {
                     IDWriteFontFaceReference *face = nullptr;
-                    if (SUCCEEDED(three->CreateFontFaceReference(file, i, DWRITE_FONT_SIMULATIONS_NONE,
-                                                                 &face)) &&
+                    // The path overload has the same name in both SDKs. MinGW calls the file
+                    // overload CreateFontFaceReference_, unlike Microsoft's C++ header.
+                    if (SUCCEEDED(three->CreateFontFaceReference(path.c_str(), nullptr, i,
+                                                                 DWRITE_FONT_SIMULATIONS_NONE, &face)) &&
                         face) {
                         builder->AddFontFaceReference(face);
                         face->Release();
@@ -1001,7 +1136,8 @@ struct Font {
         if (collection) {
             std::wstring family;
             IDWriteFontFamily *first = nullptr;
-            if (SUCCEEDED(collection->GetFontFamily(0, &first)) && first) {
+            // Select the base overload explicitly; some SDKs hide it with the Family1 overload.
+            if (SUCCEEDED(static_cast<IDWriteFontCollection *>(collection)->GetFontFamily(0, &first)) && first) {
                 IDWriteLocalizedStrings *names = nullptr;
                 if (SUCCEEDED(first->GetFamilyNames(&names)) && names) {
                     UINT32 index = 0;

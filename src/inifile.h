@@ -41,12 +41,9 @@ struct IniFile {
             std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) {
                 std::vector<std::string> k; size_t i = 0; while (i <= list.size()) { size_t e = list.find(',', i); if (e == std::string::npos) e = list.size(); const std::string x = Trim(list.substr(i, e - i)); if (!x.empty() && x != "Win+Tab") k.push_back(x); i = e + 1; }
                 const size_t at = key == "hotkey" ? 0 : 1; return at < k.size() ? k[at] : ""; } }
-        if (key == "layout_key" && OldTab()) return "Shift";
         return has ? v : Default(key);
     }
-    bool OldTab() const { std::string a, b; return Find(lines, "layout_key", a) && a == "Tab" && !Find(lines, "key_leave", b); }   // a file from before Tab had another use
     void Set(const std::string& key, const std::string& val) {
-        if (OldTab() && !pending.count("layout_key")) pending["layout_key"] = "Shift";
         if (key == "hotkey" || key == "hotkey_spare") { std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) for (const char* k : {"hotkey", "hotkey_spare"}) if (!pending.count(k)) pending[k] = Get(k); }
         pending[key] = val;
     }
