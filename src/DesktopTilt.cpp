@@ -233,7 +233,7 @@ struct Renderer {
         k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1; k.prm[0] = r; k.prm[1] = pad; k.prm[2] = (float)mode; k.scr[0] = white; k.scr[1] = (float)W; k.scr[2] = (float)H; return k;
     }
     void Quad(const CB& k, ID3D11ShaderResourceView* s) { if (k.col[3] <= .001f) return; SetCB(k); ctx->PSSetShaderResources(0, 1, &s); ctx->Draw(4, 0); }
-    void Shadow(const Plane& p, float x, float y, float hw, float hh, float r, float blur, float dy, float a) { CB k = Base(p, x, y + dy, hw, hh, r + blur * .5f, blur, 2); k.prm[3] = blur; k.col[3] = a; Quad(k, nullptr); }
+    void Shadow(const Plane& p, float x, float y, float hw, float hh, float r, float blur, float dy, float a) { CB k = Base(p, x, y + dy, hw, hh, std::min(r + blur * .5f, std::min(hw, hh)), blur, 2); k.prm[3] = blur; k.col[3] = a; Quad(k, nullptr); }
     void Picture(const Plane& p, float x, float y, float hw, float hh, float r, float a, ID3D11ShaderResourceView* s, bool ui, float hi = 0, float gain = 1) { CB k = Base(p, x, y, hw, hh, r, 2, ui ? 1 : 0); k.col[0] = k.col[1] = k.col[2] = gain; k.col[3] = a; k.prm[3] = hi; Quad(k, s); }
     void Ring(const Plane& p, float x, float y, float hw, float hh, float r, float wd, float a, float cr = .30f, float cg = .62f, float cbv = 1.f) { CB k = Base(p, x, y, hw, hh, r, wd + 3, 3); k.prm[3] = wd; k.col[0] = cr; k.col[1] = cg; k.col[2] = cbv; k.col[3] = a; Quad(k, nullptr); }
     // Every button of the view looks like this: only its icon, and once the mouse is on it (hot, 0..1) a ground
@@ -424,9 +424,9 @@ struct Renderer {
             Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1);
             if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, tw, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
-            if (canEdit && deskN > 1 && h > .01f && !Going(i)) {   // the cross. The picture under it can be of any colour: a soft shade keeps the icon readable
+            if (canEdit && deskN > 1 && h > .01f && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
                 const Btn b = TileButton(tw, th); const bool hot = hotTile == i; const float v = a * h, bx = x + b.x * g, by = y + b.y * g, bh = b.h * g;
-                if (!hot) Shadow(rp, bx, by, bh * .9f, bh * .9f, bh * .9f, bh * .9f, 0, v * .8f); Face(rp, bx, by, bh, bh, 6 * S, 0, hot, v);
+                { CB k = Base(rp, x, y, w, he, rr, 2, 7); k.prm[3] = b.y * g + bh * .4f; k.scr[3] = bh * 3.2f; k.col[3] = v * .7f; Quad(k, nullptr); } Face(rp, bx, by, bh, bh, 6 * S, 0, hot, v);
             }
         }
         if (const float a = std::clamp(plus.x * 1.4f, 0.f, 1.f) * vis; a > .001f) { const float h = PlusH(); Face(rp, plusX.x, (1 - plus.x) * 90 * S, h, h * .75f, 10 * S, 3, plusHover.x, a); }   // a new desktop

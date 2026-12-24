@@ -66,6 +66,10 @@ float4 ps(V i) : SV_Target {
         float4 c = tex.SampleLevel(smp, i.uv, 0);
         return float4(c.rgb * scr.x, 1) * (c.a * a);
     }
+    if (mode == 7) {            // the top darkened, down to p3 and then fading over p4 px
+        float s = saturate((i.l.y - prm.w) / scr.w); s = 1 - s * s * (3 - 2 * s);
+        return float4(0, 0, 0, s * cov * a);
+    }
     return float4(col.rgb * scr.x, 1) * (cov * a);
 }
 // The identity frame: one texel per pixel, no filtering at all.
