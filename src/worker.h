@@ -93,9 +93,16 @@ static void WorkerMain() {
     // primary monitor is on another graphics adapter (NewDevice); what was drawn for the old one is then of no use and is
     // drawn again. False: there is none, or it changed again meanwhile.
     ComPtr<ID3D11Device> dev;
+    // The helper that takes the pictures of the windows (capture.h), on the same graphics adapter as the device. A new one
+    // takes the place of one that has been used, or has gone.
+    std::shared_ptr<CapHost> host;
+    auto helper = [&] {
+        LUID on{}; { ComPtr<IDXGIDevice> x; ComPtr<IDXGIAdapter> a; DXGI_ADAPTER_DESC d{}; if (dev && SUCCEEDED(dev.As(&x)) && SUCCEEDED(x->GetAdapter(&a)) && SUCCEEDED(a->GetDesc(&d))) on = d.AdapterLuid; }
+        if (host) host->End(); host = dev ? CapHost::Launch(on) : nullptr; std::lock_guard<std::mutex> l(g_capM); if (g_quit) host = nullptr; g_capHost = host;
+    };
     auto device = [&] {
         ComPtr<ID3D11Device> d; { std::lock_guard<std::mutex> k(g_r.setM); d = g_r.dev; } if (d.Get() == dev.Get()) return d.Get() != nullptr;
-        dev = d; p.dev = d.Get(); wp.all.clear(); if (!d) return false;
+        dev = d; p.dev = d.Get(); wp.all.clear(); helper(); if (!d) return false;
         const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A), e = cp.Glyph(0xE710);
         { std::lock_guard<std::mutex> k(g_r.setM); if (g_r.dev.Get() != d.Get()) return false; g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; g_r.icon[3] = e; g_r.poke = true; }
         layoutB(); wp.Get(L""); return true;
@@ -109,7 +116,9 @@ static void WorkerMain() {
             if (g_visible || g_r.open) g_workCv.wait_for(l, std::chrono::milliseconds(NowMs() < g_workHurry ? 40 : 250), due); else g_workCv.wait(l, due);
             if (g_quit) return; seen = g_workGen; g_workSoon = false;
         }
-        if (!device() || (!g_visible && !g_r.open)) continue;   // the device first, also with the view down: the old one is let go of now
+        if (!device()) continue;   // the device first, also with the view down: the old one is let go of now
+        if (!g_visible && !g_r.open) { if (host && (host->used || host->Gone())) helper(); continue; }   // the view has closed: its captures end with their process, and the next one waits
+        if (!host || host->Gone()) helper();
         sp.W = g_r.t.pinW; if (cp.W != g_r.t.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = g_r.t.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); }   // settings changed since the last opening
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
         auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get()) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
@@ -149,8 +158,8 @@ static void WorkerMain() {
             if (first && !(sync(cur, of(cur), true) && sync(kSetPin, pinned(), true))) continue;
             // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
             if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}, me{}; auto cap = std::make_shared<WinCap>();
-                if (GetWindowRect(pm, &pr) && GetWindowRect(g_hwnd, &me) && cap->Start(dev.Get(), pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -me.left, -me.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
-            if (first) for (auto& w : ws) if ((w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(dev.Get(), w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs)) continue;
+                if (GetWindowRect(pm, &pr) && GetWindowRect(g_hwnd, &me) && cap->Start(host, pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -me.left, -me.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
+            if (first) for (auto& w : ws) if ((w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs)) continue;
                 early[w.h] = cap; std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; for (int q : {cur, (int)kSetPin}) for (auto& c : g_r.sets[q]) if (c->hwnd == w.h && !c->minimized && !c->cap) c->cap = cap; } }   // each is seen as soon as it is there
         for (int k = 0; k < n && ok; ++k) {   // the current desktop first, its cards are on show
             const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
@@ -162,7 +171,7 @@ static void WorkerMain() {
         { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
           each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) c.cap = i->second; else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); }
         for (HWND h : need) {
-            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(dev.Get(), h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
+            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && !c.minimized && !c.cap) { c.capTried = true; if (good) c.cap = cap; } });
         }
     }

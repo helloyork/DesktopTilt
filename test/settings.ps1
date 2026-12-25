@@ -1,6 +1,8 @@
 ﻿# The settings window, worked like a person would: UI Automation finds the controls, keys come from
 # vdprobe-style input. In the VM, after "Deploy -Keys" and with DesktopTiltSettings.exe beside it.
 cd C:\r; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# The program, not the helper it keeps for the pictures of the windows (capture.h), which has the same name.
+function Tilt { @(gcim Win32_Process -Filter 'Name="DesktopTilt.exe"' | ? CommandLine -notmatch '--capture' | % { gps -Id $_.ProcessId -ea 0 }) }
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;
 public static class N {
@@ -32,10 +34,10 @@ function Says($e) { $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Patt
 $first = gc DesktopTilt.ini -raw -Encoding UTF8; $keep = $first -replace '(?m)^language = auto', 'language = zh'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $keep)   # this Windows is English, the names below are not
 try {
   Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
-  Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (gps DesktopTilt).Id
+  Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (Tilt).Id
   if (!$rec) {   # what the released build must not do
     $films = @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count; $c = (Start-Process .\DesktopTilt.exe --record -PassThru -Wait).ExitCode; $h = [N]::FindWindow('DesktopTilt.overlay', [NullString]::Value); foreach ($n in 11, 14, 15, 16) { $null = [N]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; foreach ($m in 6..9) { $null = [N]::PostMessage($h, 0x8000 + $m, [IntPtr]1, [IntPtr]::Zero) }; Start-Sleep 2   # the numbers that meant recording, or mean it in the special build
-    Check '--record and its messages do nothing' ($c -eq 2 -and (gps DesktopTilt).Id -eq $id -and !([N]::Up()) -and !(gc DesktopTilt.log | sls record) -and @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count -eq $films) "$c $((gps DesktopTilt).Id) $id"
+    Check '--record and its messages do nothing' ($c -eq 2 -and (Tilt).Id -eq $id -and !([N]::Up()) -and !(gc DesktopTilt.log | sls record) -and @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count -eq $films) "$c $((Tilt).Id) $id"
   }
   # ---- keys
   Open 0; $k = Item '打开或关闭概览'; Check 'shows the key' ((Says $k) -eq 'Win + Shift + Q') (Says $k)
@@ -61,16 +63,16 @@ try {
   Open 1; Slide (Item '宽度') 600; Slide (Item '缩放比例') 0.5; Close-It; Check 'closing right after a change still saves it' ((Ini column_width) -eq '600' -and (Ini a_scale) -eq '0.5') "$(Ini column_width) $(Ini a_scale)"
   Open 1; Press (Item '预览'); Start-Sleep 2; Check 'the button opens the view' ([N]::Up()); 'SHOT'; Start-Sleep 5; [N]::Keys(0x1B); Start-Sleep 1; Check 'back to the settings window' ([N]::GetForegroundWindow() -eq [N]::Win())
   Start-Process .\DesktopTiltSettings.exe; Start-Sleep 1; Check 'only one window' (@(gps DesktopTiltSettings).Count -eq 1); Close-It
-  Check 'the program was never restarted for this' ((gps DesktopTilt).Id -eq $id)
+  Check 'the program was never restarted for this' ((Tilt).Id -eq $id)
   # ---- recording has no key until one is set
   if ($rec) { Open 3; $k = Item '开始或停止录制'; Check 'no recording key by default' ((Says $k) -eq '未设置' -and [N]::Free(3, 0x78)) (Says $k); Press $k; [N]::Keys(0x11, 0x12, 0x78); Start-Sleep 1; Check 'one can be set and is taken at once' ((Ini record_key) -eq 'Ctrl+Alt+F9' -and ![N]::Free(3, 0x78)) (Ini record_key); Press (Item '清除：开始或停止录制'); Start-Sleep 1; Check 'and cleared' ((Ini record_key) -eq '' -and [N]::Free(3, 0x78)) (Ini record_key); Close-It }
   # ---- the one that needs a restart
-  Open (3 + $rec); Flip (Item '阻止第三方组件注入'); Start-Sleep 4; $n = @(gps DesktopTilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
+  Open (3 + $rec); Flip (Item '阻止第三方组件注入'); Start-Sleep 4; $n = @(Tilt); Check 'restarts itself for block_injected' ($n.Count -eq 1 -and $n[0].Id -ne $id); [N]::Keys(0x5B, 0x09); Start-Sleep 2; Check 'and works' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Close-It
   Check 'no left-over file' (!(Test-Path DesktopTilt.ini.new)); $d = Compare-Object ($keep -split "`r?`n") ((gc DesktopTilt.ini -raw -Encoding UTF8) -split "`r?`n"); Check 'only the changed lines differ' (@($d | ? { $_.SideIndicator -eq '=>' }).Count -eq 3) ($d | Out-String)
   # ---- the other language, chosen in the window: both programs change where they stand
-  $id = (gps DesktopTilt).Id; $m = Tray-Menu; Check 'tray menu in Chinese' ($m -eq "$(if ($rec) { '开始录制|' })设置|退出|") $m
+  $id = (Tilt).Id; $m = Tray-Menu; Check 'tray menu in Chinese' ($m -eq "$(if ($rec) { '开始录制|' })设置|退出|") $m
   Open (4 + $rec); $set = (gps DesktopTiltSettings).Id; Pick (Item '语言') 2; Check 'English: saved' ((Ini language) -eq 'en') (Ini language); $script:w = $A::FromHandle([N]::Win()); Check 'the window speaks it' ($w.Current.Name -eq 'DesktopTilt Settings' -and (Item 'Language')) $w.Current.Name
-  $han = @(Names | ? { $_ -match '[\u4e00-\u9fff]' -and $_ -notmatch '^(简体中文|语言)$' }); Check 'nothing Chinese is left on the page' (!$han) ($han -join ' / '); Check 'no restart of either' ((gps DesktopTilt).Id -eq $id -and (gps DesktopTiltSettings).Id -eq $set); $m = Tray-Menu; Check 'tray menu in English' ($m -eq "$(if ($rec) { 'Start recording|' })Settings|Exit|") $m
+  $han = @(Names | ? { $_ -match '[\u4e00-\u9fff]' -and $_ -notmatch '^(简体中文|语言)$' }); Check 'nothing Chinese is left on the page' (!$han) ($han -join ' / '); Check 'no restart of either' ((Tilt).Id -eq $id -and (gps DesktopTiltSettings).Id -eq $set); $m = Tray-Menu; Check 'tray menu in English' ($m -eq "$(if ($rec) { 'Start recording|' })Settings|Exit|") $m
   Close-It; foreach ($p in 0..(4 + $rec)) { Open $p; $han = @(Names | ? { $_ -match '[\u4e00-\u9fff]' -and $_ -notmatch '^(简体中文|语言)$' }); Check "page $p is English" (!$han) ($han -join ' / '); if ($p -lt 4 + $rec) { Close-It } }
   $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^language = en', 'language = zh'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 3; $script:w = $A::FromHandle([N]::Win()); Check 'changed in Notepad: back to Chinese' ($w.Current.Name -eq 'DesktopTilt 设置' -and (Item '语言')) $w.Current.Name
   Pick (Item '语言') 0; $script:w = $A::FromHandle([N]::Win()); Check 'as Windows: English here' ((Ini language) -eq 'auto' -and $w.Current.Name -eq 'DesktopTilt Settings') "$(Ini language) $($w.Current.Name)"; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'and the keys still work' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1

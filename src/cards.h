@@ -28,72 +28,7 @@ namespace wgd = winrt::Windows::Graphics::DirectX;
 struct Tex { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0; };
 static const float kLabW = 420, kLabH = 30, kLabText = 28;   // the title of a window in the grid layout, plane px: its icon, then its name from kLabText on
 
-// ---- live picture of one window
-struct WinCap {
-    HWND hwnd = nullptr; wgc::GraphicsCaptureItem item{nullptr}; wgc::Direct3D11CaptureFramePool pool{nullptr};
-    wgc::GraphicsCaptureSession session{nullptr}; wgd::Direct3D11::IDirect3DDevice dev{nullptr};
-    winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{};
-    ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; int tw = 0, th = 0; int frames = 0;
-
-    bool Start(ID3D11Device* d, HWND h, bool hdr, int minIntervalMs) {
-        try {
-            hwnd = h; ComPtr<IDXGIDevice> dx; d->QueryInterface(IID_PPV_ARGS(&dx));
-            winrt::com_ptr<::IInspectable> insp;
-            winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dx.Get(), insp.put()));
-            dev = insp.as<wgd::Direct3D11::IDirect3DDevice>();
-            auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            winrt::check_hresult(interop->CreateForWindow(h, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item)));
-            size = item.Size(); if (size.Width < 1 || size.Height < 1) return false;
-            fmt = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
-            pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(dev, (wgd::DirectXPixelFormat)fmt, 2, size);
-            session = pool.CreateCaptureSession(item);
-            session.IsCursorCaptureEnabled(false);
-            // The yellow frame would be drawn on the real window and so show up in the desktop picture.
-            // If it cannot be turned off, do without the live picture.
-            session.IsBorderRequired(false);
-            using winrt::Windows::Foundation::Metadata::ApiInformation;
-            if (ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval"))
-                session.MinUpdateInterval(std::chrono::milliseconds(minIntervalMs));
-            session.StartCapture(); return true;
-        } catch (winrt::hresult_error const& e) { Log(L"window capture failed 0x%08X %ls", (unsigned)e.code(), e.message().c_str()); Stop(); return false; }
-    }
-    // Render thread. True when there is a new picture.
-    bool Update(ID3D11Device* d, ID3D11DeviceContext* c) {
-        if (!pool) return false;
-        try {
-            wgc::Direct3D11CaptureFrame f{nullptr}, n{nullptr};
-            while ((n = pool.TryGetNextFrame())) { if (f) f.Close(); f = n; }
-            if (!f) return false;
-            auto cs = f.ContentSize();
-            auto acc = f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-            ComPtr<ID3D11Texture2D> src; winrt::check_hresult(acc->GetInterface(IID_PPV_ARGS(&src)));
-            D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd);
-            const int w = std::min<int>(cs.Width, sd.Width), h = std::min<int>(cs.Height, sd.Height);
-            if (w > 0 && h > 0) {
-                if (!tex || tw != w || th != h) {
-                    tex.Reset(); srv.Reset();
-                    const bool f16 = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    CD3D11_TEXTURE2D_DESC td(f16 ? fmt : DXGI_FORMAT_B8G8R8A8_TYPELESS, w, h, 1, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-                    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-                    winrt::check_hresult(d->CreateTexture2D(&td, nullptr, &tex));
-                    CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, (UINT)-1);
-                    winrt::check_hresult(d->CreateShaderResourceView(tex.Get(), &vd, &srv)); tw = w; th = h;
-                }
-                D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1};
-                c->CopySubresourceRegion(tex.Get(), 0, 0, 0, 0, src.Get(), 0, &b); c->GenerateMips(srv.Get()); frames++;
-            }
-            f.Close();
-            if (cs.Width != size.Width || cs.Height != size.Height) if (cs.Width > 0 && cs.Height > 0) { size = cs; pool.Recreate(dev, (wgd::DirectXPixelFormat)fmt, 2, size); }
-            return w > 0 && h > 0;
-        } catch (winrt::hresult_error const& e) { Log(L"window frame failed 0x%08X", (unsigned)e.code()); pool = nullptr; return false; }
-    }
-    void Stop() {
-        try { if (session) session.Close(); } catch (...) {}
-        try { if (pool) pool.Close(); } catch (...) {}
-        session = nullptr; pool = nullptr; item = nullptr; dev = nullptr;
-    }
-    ~WinCap() { Stop(); }
-};
+#include "capture.h"   // WinCap: the live picture of one window
 
 struct Card {
     HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop

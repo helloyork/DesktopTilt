@@ -13,7 +13,7 @@ function Answer([switch]$No, [string]$Password) {   # the prompt is on a desktop
 }
 # What is on the computer, as an administrator sees it.
 $state = @'
-$d = 'C:\Program Files\DesktopTilt'; $m = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"; $t = Get-ScheduledTask DesktopTilt -ea 0; $k = gi 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DesktopTilt' -ea 0; $p = @(gps DesktopTilt -ea 0)
+$d = 'C:\Program Files\DesktopTilt'; $m = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"; $t = Get-ScheduledTask DesktopTilt -ea 0; $k = gi 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DesktopTilt' -ea 0; $p = @(gcim Win32_Process -Filter 'Name="DesktopTilt.exe"' | ? CommandLine -notmatch '--capture' | % { gps -Id $_.ProcessId -ea 0 })   # the program, not its helper of the same name
 $who = ''; if ($t) { $who = ([xml](Export-ScheduledTask DesktopTilt)).Task.Principals.Principal.UserId }
 'files=' + ((ls $d -Force -ea 0 | % Name | sort) -join ',')
 'links=' + ((ls $m -Filter DesktopTilt*.lnk | % BaseName | sort) -join ',')
@@ -59,7 +59,7 @@ $null = UI "Click 'Start DesktopTilt'; Start-Sleep 3"; $s = State; Check 'Start 
 $t = PSG @"
 `$k = 'Registry::HKEY_USERS\$sid\Environment'; `$x = @(gps DesktopTilt -ea 0); `$x | spps -force; Start-Sleep 1
 foreach (`$n in 'windir', 'SystemRoot') { Set-ItemProperty `$k `$n 'C:\r\fake' }
-Start-ScheduledTask DesktopTilt; Start-Sleep 5; "runs: `$(@(gps DesktopTilt -ea 0).Count)"; `$l = gc '$home1\DesktopTilt.log' -raw -Encoding UTF8; "desktops: `$(`$l -notmatch 'unavailable 0x|initialized|failed')"
+Start-ScheduledTask DesktopTilt; Start-Sleep 5; "runs: `$(@(gcim Win32_Process -Filter 'Name="DesktopTilt.exe"' | ? CommandLine -notmatch '--capture').Count)"; `$l = gc '$home1\DesktopTilt.log' -raw -Encoding UTF8; "desktops: `$(`$l -notmatch 'unavailable 0x|initialized|failed')"
 foreach (`$n in 'windir', 'SystemRoot') { Remove-ItemProperty `$k `$n }
 "@; Check 'a false windir in HKCU changes nothing' ($t -match 'runs: 1' -and $t -match 'desktops: True') $t
 
