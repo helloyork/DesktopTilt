@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## 0.2.2 - 2026-12-24
+
+### Fixed
+
+- The mouse wheel scrolls the window list, and the rows of the grid layout, whatever Windows is set to do with the wheel. With "Scroll inactive windows when hovering over them" turned off in Settings (Bluetooth & devices, Mouse), Windows sends the wheel to the window that was active before the overview opened: the overview did not scroll, and that window did.
+
 ## 0.2.1 - 2026-12-24
 
 ### Fixed
