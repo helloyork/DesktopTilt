@@ -1,0 +1,64 @@
+# bug-report.zh-CN.yml is this form in Chinese: the same fields in the same order, with the same ids.
+name: Report a problem with DesktopTilt
+description: The overview, virtual desktops, the settings app or the installer fails or does not work as expected.
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where the problem is
+      multiple: true
+      options:
+        - Tilt layout
+        - Grid layout
+        - Virtual desktops
+        - Keyboard, mouse or touchpad
+        - Settings app
+        - Installing, updating or uninstalling
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: displays
+    attributes:
+      label: Displays
+      multiple: true
+      options:
+        - One display
+        - Several displays
+        - HDR is on
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DesktopTilt version
+      placeholder: 0.2.2, for example; see Settings › About
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      description: Shown under Settings › System › About in Windows. DesktopTilt needs Windows 11, version 24H2 or later.
+      options:
+        - Windows 11 26H2
+        - Windows 11 25H2
+        - Windows 11 24H2
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: Other programs cannot capture the overview in screenshots or recordings. If it has to be seen, take a photo of the screen.
+      placeholder: What you did, what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: After the problem occurs, and before DesktopTilt is started again, choose Open next to Log file under Settings › About, and paste the text here. Issues are public.

@@ -1,0 +1,64 @@
+# The Chinese counterpart of bug-report.yml: the same fields in the same order, with the same ids.
+name: 报告 DesktopTilt 问题
+description: 概览、虚拟桌面、设置程序或安装程序出现错误，或未按预期工作。
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出现问题的位置
+      multiple: true
+      options:
+        - 倾斜布局
+        - 阵列布局
+        - 虚拟桌面
+        - 键盘、鼠标或触控板
+        - 设置程序
+        - 安装、更新或卸载
+        - 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: displays
+    attributes:
+      label: 显示器
+      multiple: true
+      options:
+        - 一台显示器
+        - 多台显示器
+        - 已开启 HDR
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DesktopTilt 版本
+      placeholder: 例如 0.2.2，见「设置 › 关于」
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows 版本
+      description: 见 Windows 的「设置 › 系统 › 系统信息」。DesktopTilt 需要 Windows 11 24H2 或以上版本。
+      options:
+        - Windows 11 26H2
+        - Windows 11 25H2
+        - Windows 11 24H2
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 其他程序的截图和录屏中看不到概览。需要展示画面时，请用手机拍摄屏幕。
+      placeholder: 如何操作，出现了什么，预期应该是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志
+      description: 问题出现后，先不要重新启动 DesktopTilt，在「设置 › 关于 › 日志文件」中选择「打开」，将内容粘贴到此处。issue 公开可见。
