@@ -4,7 +4,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside, still live, and makes room for your open windows on the right and your virtual desktops below. Pick one, and the desktop comes forward again with it.
+Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside, still live, and makes room for your open windows on the right and your virtual desktops below. Pick one, and the desktop comes forward again with it. Or have the windows themselves fly out of their places and line up in front of a desktop that steps back and blurs.
 
 For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chinese: the language Windows is displayed in, or the one chosen in Settings. [Download](https://github.com/helloyork/DesktopTilt/releases/latest)
 
@@ -13,8 +13,9 @@ For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chi
 - **Live**: the desktop goes on moving while it stands back, and so do the window cards. It starts and ends exactly on what is on your screen.
 - **Windows**: a click on a card switches to that window, minimized ones included. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
 - **Virtual desktops**: a click on one below switches to it while the overview stays open. The plus adds a desktop; the cross on one removes it, and its windows move to the desktop beside it.
+- **Two layouts**: in the tilt layout the desktop turns aside and the windows are cards in a column. In the grid layout every window leaves its place on the desktop and they line up in front, as large as they fit, while the desktop steps straight back, blurred and dimmed; on the way back each one flies home. Win+Shift, pressed by themselves in the overview, changes between the two, and it opens in the one used last.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
-- **Keyboard**: W and S choose a window, A and D change desktops, Tab or Space switches, Esc goes back. Every key can be changed.
+- **Keyboard**: W and S choose a window, A and D change desktops, Tab or Space switches, Esc or Win goes back. In the grid layout W, A, S and D move among the windows, and Q and E change desktops. Every key can be changed.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
 
 ## Keys
@@ -23,12 +24,14 @@ For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chi
 |---|---|
 | Win+Tab, or Win+Shift+Q | Opens and closes the overview |
 | Win kept down, then Tab or Shift+Tab | Chooses the next or previous window; letting go of Win switches to it |
-| W / S | Chooses the previous or next window |
+| W / S | Chooses the previous or next window; in the grid layout, the one above or below |
+| A / D | Switches to the desktop on the left or right; in the grid layout, chooses the window on the left or right |
+| Q / E | Switches to the desktop on the left or right, in both layouts |
 | Space | Switches to the chosen window |
 | Tab | Switches to the chosen window, or goes back if none is chosen |
-| A / D | Switches to the desktop on the left or right |
-| Esc, or a click on the big picture | Goes back |
-| Mouse wheel | Scrolls the windows when there are many |
+| Esc, Win by itself, or a click on the desktop | Goes back |
+| Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
+| Mouse wheel | Scrolls the windows when there are many; in the grid layout, through the rows that do not fit |
 
 The single keys belong to DesktopTilt only while the overview is open. To have Windows' own Task View back on Win+Tab, turn off **Open the overview with Win+Tab** in Settings.
 

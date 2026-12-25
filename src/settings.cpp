@@ -2,7 +2,8 @@
 // program notices that the file has changed. Every change saves itself: no OK, no Apply.
 // One line of description per setting at most. Its words: 概览 is the stepped-back view, 桌面预览 the big
 // picture in it, 窗口列表 the column on the right, 窗口卡片 one card, 固定窗口 the pinned column. In English:
-// overview, desktop preview, window list, window card, pinned windows.
+// overview, desktop preview, window list, window card, pinned windows. The two layouts are 倾斜布局 and 阵列布局, tilt layout
+// and grid layout; in the grid there are no cards, only 窗口, windows.
 #include <micula/micula.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -105,12 +106,14 @@ struct KeyItem { const char *key; Txt title, detail; Role role; };
 static const KeyItem kKeys[] = {
     { "hotkey", {L"打开或关闭概览", L"Open or close the overview"}, {L"全局快捷键", L"Global shortcut"}, Role::Global },
     { "hotkey_spare", {L"备用快捷键", L"Alternate shortcut"}, {L"上方快捷键被其他程序占用时启用", L"Used when another app has taken the shortcut above"}, Role::Global },
-    { "key_up", {L"选择上一个窗口", L"Select the previous window"}, {L"", L""}, Role::View },
-    { "key_down", {L"选择下一个窗口", L"Select the next window"}, {L"", L""}, Role::View },
+    { "key_up", {L"选择上一个窗口", L"Select the previous window"}, {L"阵列布局中选择上方的窗口", L"In the grid layout, the window above"}, Role::View },
+    { "key_down", {L"选择下一个窗口", L"Select the next window"}, {L"阵列布局中选择下方的窗口", L"In the grid layout, the window below"}, Role::View },
     { "key_choose", {L"切换到所选窗口", L"Switch to the selected window"}, {L"", L""}, Role::View },
     { "key_leave", {L"切换到所选窗口或返回桌面", L"Switch to the selected window or go back"}, {L"未选择窗口时返回桌面", L"Returns to the desktop if no window is selected"}, Role::View },
-    { "key_left", {L"切换到左侧桌面", L"Switch to the desktop on the left"}, {L"", L""}, Role::View },
-    { "key_right", {L"切换到右侧桌面", L"Switch to the desktop on the right"}, {L"", L""}, Role::View },
+    { "key_left", {L"向左", L"Left"}, {L"倾斜布局中切换到左侧桌面，阵列布局中选择左侧的窗口", L"The desktop on the left in the tilt layout, the window on the left in the grid layout"}, Role::View },
+    { "key_right", {L"向右", L"Right"}, {L"倾斜布局中切换到右侧桌面，阵列布局中选择右侧的窗口", L"The desktop on the right in the tilt layout, the window on the right in the grid layout"}, Role::View },
+    { "key_desk_left", {L"切换到左侧桌面", L"Switch to the desktop on the left"}, {L"", L""}, Role::View },
+    { "key_desk_right", {L"切换到右侧桌面", L"Switch to the desktop on the right"}, {L"", L""}, Role::View },
     { "hold_next", {L"选择下一个窗口", L"Select the next window"}, {L"松开 Win 键后切换到所选窗口", L"Release Win to switch to the selected window"}, Role::Hold },
     { "hold_prev", {L"选择上一个窗口", L"Select the previous window"}, {L"", L""}, Role::Hold },
 #ifdef DESKTOPTILT_RECORDING
@@ -135,6 +138,12 @@ static const NumItem kNums[] = {
     { "row_tile_width", {L"缩略图宽度", L"Thumbnail width"}, {L"桌面数量较多时自动缩小", L"Shrinks automatically when there are many desktops"}, 80, 500, 4, Show::Px },
     { "row_gap", {L"缩略图间距", L"Space between thumbnails"}, {L"", L""}, 0, 120, 2, Show::Px },
     { "row_tilt", {L"倾斜角度", L"Tilt"}, {L"", L""}, -45, 45, 1, Show::Degree },
+    { "grid_scale", {L"桌面缩放比例", L"Desktop size"}, {L"窗口后方的桌面缩小到多大", L"How small the desktop behind the windows gets"}, .5f, 1, .01f, Show::Percent },
+    { "grid_dim", {L"桌面亮度", L"Desktop brightness"}, {L"", L""}, 0, 1, .02f, Show::Percent },
+    { "grid_backdrop", {L"四周背景亮度", L"Background brightness"}, {L"桌面四周的背景，比桌面暗一些才分得开", L"The background around the desktop; darker than the desktop, so the two stand apart"}, 0, 1, .02f, Show::Percent },
+    { "grid_blur", {L"桌面模糊程度", L"Desktop blur"}, {L"", L""}, 0, 2, .05f, Show::Percent },
+    { "grid_gap", {L"窗口间距", L"Space between windows"}, {L"", L""}, 0, 120, 2, Show::Px },
+    { "grid_min_height", {L"窗口最小高度", L"Smallest window height"}, {L"窗口多到排不下这个高度时，不再缩小，用滚轮上下翻看", L"With more windows than fit at this height, they stop shrinking and the wheel scrolls through them"}, 80, 600, 10, Show::Px },
     { "eye_distance", {L"透视距离", L"Perspective distance"}, {L"数值越小，透视效果越强", L"Lower values give a stronger perspective"}, .4f, 4, .05f, Show::Number },
     { "corner_radius", {L"圆角半径", L"Corner radius"}, {L"", L""}, 0, 60, 1, Show::Px },
     { "shadow", {L"阴影强度", L"Shadow strength"}, {L"", L""}, 0, 1, .02f, Show::Percent },
@@ -162,7 +171,7 @@ static const SwitchItem kSwitches[] = {
     { "block_injected", {L"阻止第三方组件注入", L"Block third-party components"}, {L"避免 NVIDIA 等软件的叠加层干扰显示；更改后程序将自动重启", L"Keeps overlays such as NVIDIA's out. DesktopTilt restarts after a change"} },
 };
 static const char *kLanguages[] = { "auto", "zh", "en" };
-static const char *kOther[] = { "language", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen" };
+static const char *kOther[] = { "language", "layout", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen" };
 
 static std::string NumText(float v, float step) {   // as short as the step allows: 0.66, 0.435, 520
     char b[32]; const int d = step >= 1 ? 0 : step >= .05f ? 2 : 3; sprintf_s(b, "%.*f", d, v); std::string s = b; if (s.find('.') != std::string::npos) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s;
@@ -278,12 +287,14 @@ struct Settings : Window {
     void Build() {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
         { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
-          s->Add(new Heading(TR(L"概览中的操作", L"In the overview"))); for (const char *k : { "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right" }) KeyRow(s, k);
+          s->Add(new Heading(TR(L"概览中的操作", L"In the overview"))); for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k);
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
-          Reset(s, { "take_win_tab", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "hold_next", "hold_prev" }); }
+          Reset(s, { "take_win_tab", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
-        { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s); group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
-          group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
+        { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
+          { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); }
+          group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
+          group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"阵列布局", L"Grid layout"), { "grid_scale", "grid_dim", "grid_backdrop", "grid_blur", "grid_gap", "grid_min_height" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
         { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
 #ifdef DESKTOPTILT_RECORDING
         { auto *s = Page(Glyph(L"\uE714"), TR(L"录制", L"Recording")); KeyRow(s, "record_key"); Row *r = Line(s, TR(L"帧率", L"Frame rate")); const int now = atoi(g_ini.Get("record_fps").c_str()); std::vector<int> f{ 30, 60, 120 }; if (std::find(f.begin(), f.end(), now) == f.end()) f.push_back(now); std::sort(f.begin(), f.end()); std::vector<std::wstring> n; for (int x : f) n.push_back(std::to_wstring(x));

@@ -2,19 +2,25 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
-## Unreleased
+## 0.2.0 - 2026-12-24
 
 ### Added
 
+- A second layout, the grid. Every window leaves its place on the desktop and they line up in front, each as large as fits, with its icon and name above it; the desktop steps straight back behind them, blurred and dimmed, and keeps its icons. On the way back each window flies home. Pinned windows come first and show their pin; minimized ones rise into their place. With more windows than fit at a readable size, the rows scroll with the mouse wheel, and choosing a window with the keys brings its row into view. Win+Shift, pressed by themselves while the overview is open, changes between the tilt layout and the grid layout. It opens in the one used last, which can also be chosen in Settings, with the size, brightness and blur of the desktop behind, the brightness of the background around it, the spacing of the windows and their smallest height.
+- In the grid layout W, A, S and D choose the window above, on the left, below and on the right. Q and E switch to the desktop on the left and right, in both layouts.
+- While the overview is open, Win pressed by itself goes back, as Esc does. The Start menu stays closed.
 - Virtual desktops can be added and removed in the overview: the plus after the last one adds a desktop, and the cross on a desktop removes it. Its windows move to the desktop on its left, or to the next one if it was the first. The last desktop has no cross.
 
 ### Changed
 
 - With eight virtual desktops or more, their pictures are a little smaller, to make room for the plus.
+- The desktop no longer has a light line around it in the overview.
+- Up to 40 windows of a desktop are shown, instead of 24.
 
 ### Fixed
 
 - The card of a minimized window said so in Chinese when the interface was in English.
+- When the main display moves to another graphics adapter while the program runs (a laptop that changes adapters, a dock, another monitor made the main one), the overview opens again without the program being started anew.
 
 ## 0.1.0 - 2026-12-24
 

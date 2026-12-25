@@ -7,6 +7,8 @@ cbuffer C : register(b0) {
     float4 col;             // rgb, opacity
     float4 prm;             // radius, pad, mode, p3
     float4 scr;             // white (scRGB of SDR white), W, H, p4
+    float4 clip;            // if its half size is not 0: nothing is drawn outside this rounded rect (centre xy, half size xy, plane px)
+    float4 clr;             // its radius
 };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
@@ -40,6 +42,7 @@ float hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(.06711056, .0
 float4 ps(V i) : SV_Target {
     int mode = (int)prm.z;
     float d = sdf(i.l, rect.zw, prm.x), w = max(fwidth(d), 1e-4), cov = saturate(.5 - d / w), a = col.a;
+    if (clip.z > 0) { float dc = sdf(i.l + rect.xy - clip.xy, clip.zw, clr.x); cov *= saturate(.5 - dc / max(fwidth(dc), 1e-4)); }
     if (mode == 0) {            // captured picture, already in output units; p3 = highlight 0..1
         if (any(i.uv < 0) || any(i.uv > 1)) { float2 o = max(-i.uv, i.uv - 1); if (max(o.x, o.y) > max(fwidth(i.uv.x), fwidth(i.uv.y))) discard; }
         float3 c = max(fetch(saturate(i.uv)).rgb, -1e3) * col.rgb;
@@ -70,6 +73,14 @@ float4 ps(V i) : SV_Target {
         float s = 1 - saturate((i.l.y + rect.w) / prm.w);
         return float4(0, 0, 0, (1 - pow(1 - scr.w * a * s * s, 2.2)) * cov);
     }
+    if (mode == 8) {            // UI texture with transparency (an icon), scaled to SDR white
+        float4 c = tex.SampleBias(smp, i.uv, -.5);
+        return float4(c.rgb * scr.x, c.a) * a;
+    }
+    if (mode == 9) {            // text mask that fades out over the last p3 px before the right edge
+        float m = tex.SampleBias(smp, i.uv, -.5).a * saturate((rect.z - i.l.x) / max(prm.w, 1e-3));
+        return float4(col.rgb * scr.x, 1) * (m * a);
+    }
     return float4(col.rgb * scr.x, 1) * (cov * a);
 }
 // The identity frame: one texel per pixel, no filtering at all.
@@ -85,6 +96,9 @@ R"(float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
     float3 c = 0; float n = 0;
     [loop] for (int k = -6; k <= 6; ++k) { float g = exp(-k * k / 14.0); c += g * min(tex.SampleLevel(smp, saturate(i.uv + uvx.xy * k), prm.x).rgb, scr.x); n += g; }
     return float4(c / n, 1);
+}
+float4 psCopy(V i) : SV_Target {   // part of a picture, at mip prm.x: uvx as in vs, col = gain and opacity
+    return float4(tex.SampleLevel(smp, i.uv * uvx.xy + uvx.zw, prm.x).rgb * col.rgb, 1) * col.a;
 }
 float4 psBack(V i) : SV_Target {   // cubic B-spline upsample of the blurred desktop, dimmed
     float2 sz; tex.GetDimensions(sz.x, sz.y);

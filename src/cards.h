@@ -26,6 +26,7 @@ namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgd = winrt::Windows::Graphics::DirectX;
 
 struct Tex { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0; };
+static const float kLabW = 420, kLabH = 30, kLabText = 28;   // the title of a window in the grid layout, plane px: its icon, then its name from kLabText on
 
 // ---- live picture of one window
 struct WinCap {
@@ -104,6 +105,11 @@ struct Card {
     bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
     int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list
     double closeAt = 0; bool stuck = false, capTried = false; Spring dim;   // asked to close; and still there after a while
+    // The grid layout: the window itself is the card. glab: icon and title, to go above it; gbody: what to show while there is no
+    // picture of it; ga: its width over its height. gx, gy, gw: its place in the grid, screen px from the centre, on its way there.
+    // rdy: there is something to show, so it may leave its place on the desktop. gi: its number in the grid.
+    // bare: nothing has been drawn for it yet. The grid needs to know at once where the windows are, their names can follow.
+    Tex glab, gbody; float ga = 1.6f; Spring gx, gy, gw, rdy; bool gplaced = false, bare = false; int gi = 0;
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 

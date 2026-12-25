@@ -10,6 +10,8 @@
 // vdprobe manage     closing and pinning cards, the list while the view is up, keyboard and Win+Tab, Tab;
 //                    default settings (Deploy -Keys), 2560x1440, three desktops, DesktopTilt running
 // vdprobe quick      Win+Tab, Tab again and again, before the view has gone; same settings
+// vdprobe grid       the grid layout with the keyboard: a lone Win, Win+Shift, the four directions, Q and E; same
+//                    settings, run in C:\r beside the settings file, which must say layout = tilt
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
 #include "../src/cards.h"
@@ -174,10 +176,13 @@ static int Quick(VDesk& v) {
     if (Up()) { Keys({VK_ESCAPE}); Until(false, 2000); } SetWindowPos(S, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); Sleep(400); const HWND from = GetForegroundWindow(); go(40); const bool d = Until(false, 2000); Sleep(300); check("a window that is always on top does not get in the way", d && GetForegroundWindow() == (from == R ? G : R));
     for (HWND w : {R, G, S}) if (IsWindow(w)) { DWORD pid; GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } printf("%d failed\n", bad); return bad;
 }
+// For the tests that count on their two windows being the ones used last, whatever else is open: a window made by a program
+// that was not in front stays behind.
+static void Front(HWND w) { const DWORD f = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), me = GetCurrentThreadId(); AttachThreadInput(me, f, TRUE); SetForegroundWindow(w); BringWindowToTop(w); AttachThreadInput(me, f, FALSE); Sleep(500); }
 // Without Win: Tab takes the chosen card or goes back. A lone Shift once changed to a layout of widgets,
 // where there are no cards to choose; the first version comes without it, so the cards must stay.
 static int Leave() {
-    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); HWND a = GetForegroundWindow(), b = a == R ? G : R;   // in front, and the one behind it
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow())); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); Front(G); Front(R); HWND a = GetForegroundWindow(), b = a == R ? G : R;   // in front, and the one behind it
     auto open = [&] { Keys({VK_LWIN, VK_TAB}); Until(true, 2000); Sleep(1000); }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(300); return d && GetForegroundWindow() == w; }; auto tap = [](WORD k) { Keys({k}); Sleep(120); };
     open(); tap(VK_TAB); check("Tab with nothing chosen: back", done(a)); open(); tap('S'); tap('S'); tap(VK_TAB); check("S S Tab: the second card", done(b)); std::swap(a, b);
     open(); tap(VK_SHIFT); Sleep(700); check("Shift: still up", Up()); tap('S'); tap('S'); tap(VK_TAB); check("Shift changes nothing", done(b)); std::swap(a, b);
@@ -186,11 +191,35 @@ static int Leave() {
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
 }
 static int Other() {   // for test\\keys.ps1: the changed keys work, the usual ones go to the window
-    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); auto top = [&] { Sleep(400); return GetForegroundWindow(); };
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); Front(G); Front(R); auto top = [&] { Sleep(400); return GetForegroundWindow(); };
     auto free = [](UINT k) { const bool f = RegisterHotKey(nullptr, 7, 0, k) != 0; if (f) UnregisterHotKey(nullptr, 7); return f; }; auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(25); };
     Keys({VK_LWIN, VK_SHIFT, 'Q'}); Until(true, 2000); Sleep(1000); check("W, S, Tab and Space are left alone", free('W') && free('S') && free(VK_TAB) && free(VK_SPACE)); check("J, K and Enter are taken", !free('J') && !free('K') && !free(VK_RETURN));
     Keys({'J'}); Sleep(100); Keys({'J'}); Sleep(100); Keys({VK_RETURN}); check("J J Enter: the second card", Until(false, 3000) && top() == G);
     down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(500); down(VK_DOWN, false); down(VK_DOWN, true); Sleep(200); down(VK_LWIN, true); check("Win+Tab, then Down with Win kept down", Until(false, 3000) && top() == R);
+    for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
+}
+// The grid layout, and the two keys that came with it. The layout is read from the settings file beside this program, where
+// DesktopTilt keeps it.
+static std::string LayoutInFile() { std::string v = "?"; FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return v; char l[1024]; while (fgets(l, sizeof l, f)) if (!strncmp(l, "layout", 6)) { char b[32] = {}; if (sscanf_s(l, "layout = %31s", b, 32) == 1) v = b; } fclose(f); return v; }
+static int Grid(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, layout %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), LayoutInFile().c_str()); bad += !ok; };
+    Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr);
+    Front(G); Front(R); HWND a = GetForegroundWindow(), b = a == R ? G : R; if (a != R) printf("the red window is not in front: %ls\n", Cls(a));   // in front, and the one behind it
+    auto open = [&] { Keys({VK_LWIN, VK_TAB}); Until(true, 2000); Sleep(1100); }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(400); return d && GetForegroundWindow() == w; }; auto tap = [](WORD k) { Keys({k}); Sleep(150); };
+    auto desk = [&] { DeskList l; return v.List(l) ? l.current : -1; }; const int home = desk(); DeskList dl; v.List(dl); const int n = (int)dl.d.size();
+    check("starts in the tilt layout", LayoutInFile() == "tilt");
+    open(); tap(VK_LWIN); check("a lone Win: back, and Start stays shut", done(a)); Sleep(300);
+    open(); Keys({VK_LWIN, 0xE9}); Sleep(700); check("Win with another key is not a lone Win", Up()); tap(VK_ESCAPE); Until(false, 2500); Sleep(500);
+    open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1200); check("Win+Shift: the grid layout, kept in the file", Up() && LayoutInFile() == "grid");
+    tap('D'); tap('D'); tap(VK_SPACE); check("grid: D D Space, the second window", done(b)); std::swap(a, b);
+    open(); tap('S'); tap(VK_SPACE); check("opens in the grid again; S Space, the first window", LayoutInFile() == "grid" && done(a));
+    open(); tap('D'); tap('D'); tap('A'); tap('A'); tap('D'); tap(VK_TAB); check("grid: D D A A D Tab, round the end and back to the first", done(a));
+    { auto down = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(25); };
+      down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(600); down(VK_TAB, false); down(VK_TAB, true); Sleep(300); down(VK_LWIN, true); check("grid: Win kept down, Tab Tab, the window used before", done(b)); std::swap(a, b); }
+    open(); if (n > 1) { tap('E'); Sleep(1200); const int e = desk(); tap('Q'); Sleep(1200); check("grid: E and Q change the desktop, the view stays", Up() && e == (home + 1 < n ? home + 1 : home) && desk() == home); }
+    Keys({VK_SHIFT, VK_LWIN}); Sleep(1200); check("Shift then Win: back to the tilt layout", Up() && LayoutInFile() == "tilt");
+    if (n > 1) { tap('D'); Sleep(1200); const int e = desk(); tap('A'); Sleep(1200); const int f = desk(); tap('E'); Sleep(1200); const int g = desk(); tap('Q'); Sleep(1200); check("tilt: A and D change the desktop as before, and so do Q and E", Up() && e == (home + 1 < n ? home + 1 : home) && f == home && g == e && desk() == home); }
+    tap(VK_ESCAPE); check("Esc: back", Until(false, 2500));
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
 }
 static int PressOnce(bool tab) { if (tab) Keys({VK_LWIN, VK_TAB}); else Keys({VK_LWIN, VK_SHIFT, 'Q'}); Sleep(1000); wchar_t c[64] = L"-"; if (HWND f = GetForegroundWindow()) GetClassNameW(f, c, 64); printf("%s: view %s, foreground %ls\n", tab ? "Win+Tab" : "Win+Shift+Q", Up() ? "up" : "down", c); return 0; }
@@ -222,6 +251,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
     if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
     if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
+    if (argc > 1 && !wcscmp(argv[1], L"grid")) return Grid(v);
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');

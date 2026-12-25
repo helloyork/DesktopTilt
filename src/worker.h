@@ -5,6 +5,7 @@
 #include <shobjidl_core.h>
 static std::atomic<bool> g_workReady{false};
 static const float kCardW = 440;
+static const int kMaxWins = 40;   // of one desktop
 
 // Puts the cards one below the other, centred. The ones already on show glide to their new place.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
@@ -21,16 +22,30 @@ struct CardPainter {
         if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170);
         k.Text(title, 46, 0, W - 62, 44, 15.5f, 0xf2f3f5, .95f);
     }
-    std::shared_ptr<Card> Window(const WinInfo& w, float h) {
-        bool own; HICON ic = WindowIcon(w.h, own);
-        auto c = Make(h, [&](C& k) { Header(k, w.title, ic); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
-        if (own) DestroyIcon(ic); Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
+    // bare: only what it is and where, nothing drawn. That takes no time, and is all the grid needs to let the windows go.
+    std::shared_ptr<Card> Blank(const WinInfo& w, float h) { auto c = std::make_shared<Card>(); c->w = W * S; c->h = h * S; c->bare = true; Shape(*c, w); return c; }
+    std::shared_ptr<Card> Window(const WinInfo& w, float h, bool bare = false) {
+        bool own = false; HICON ic = bare ? nullptr : WindowIcon(w.h, own);
+        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { Header(k, w.title, ic); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
+        if (!bare) Grid(*c, w, ic); if (own) DestroyIcon(ic); Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
+    }
+    // For the grid layout, where the window itself is the card: its title, and a ground with its icon for as long as there is no
+    // picture of it, in the shape of the window. A minimized window has the shape it will have when it is back.
+    static void Shape(Card& c, const WinInfo& w) {
+        RECT r = w.r; if (w.minimized) { WINDOWPLACEMENT wp{sizeof wp}; r = RECT{}; if (GetWindowPlacement(w.h, &wp)) r = (wp.flags & WPF_RESTORETOMAXIMIZED) ? RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)} : wp.rcNormalPosition; }
+        if (r.right - r.left > 40 && r.bottom - r.top > 40) c.ga = std::clamp(float(r.right - r.left) / float(r.bottom - r.top), .45f, 2.8f);
+    }
+    void Grid(Card& c, const WinInfo& w, HICON ic) {
+        { C k; if (p.Begin(k, kLabW, kLabH, ss())) { if (ic) k.Icon(ic, 0, 5, 20); else k.Box(0, 5, 20, 20, 5, 0x5b6170); k.Text(w.title, kLabText, 0, kLabW - kLabText, kLabH, 14.5f, 0xffffff); c.glab = p.End(k); } }
+        Shape(c, w);
+        const float bw = 360, bh = std::round(bw / c.ga); C k; if (!p.Begin(k, bw, bh, ss())) return; k.rt->Clear(D2D1::ColorF(0x16171b)); k.Icon(ic, bw / 2 - 24, bh / 2 - (w.minimized ? 36 : 24), 48);
+        if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 0, bh / 2 + 18, bw, 26, 13, 0xffffff, .5f, 1); c.gbody = p.End(k);
     }
     static void Take(Card& c, const WinInfo& w) { c.hwnd = w.h; c.title = w.title; c.rect = w.r; c.minimized = w.minimized; c.maximized = w.maximized; c.desk = w.desk; }
-    std::shared_ptr<Card> Small(const WinInfo& w) {   // for the pinned column
-        bool own; HICON ic = WindowIcon(w.h, own); const float ph = std::round((W - 14) * 9 / 16), h = 34 + ph + 7;
-        auto c = Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Text(w.title, 33, 0, W - 42, 34, 12.5f, 0xf2f3f5, .95f); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
-        if (own) DestroyIcon(ic); Take(*c, w); c->pin = true; c->tx = 0; c->ty = (34 + ph / 2 - h / 2) * S; c->tw = (W - 14) * S; c->th = ph * S; return c;
+    std::shared_ptr<Card> Small(const WinInfo& w, bool bare = false) {   // for the pinned column
+        bool own = false; HICON ic = bare ? nullptr : WindowIcon(w.h, own); const float ph = std::round((W - 14) * 9 / 16), h = 34 + ph + 7;
+        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Text(w.title, 33, 0, W - 42, 34, 12.5f, 0xf2f3f5, .95f); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
+        if (!bare) Grid(*c, w, ic); if (own) DestroyIcon(ic); Take(*c, w); c->pin = true; c->tx = 0; c->ty = (34 + ph / 2 - h / 2) * S; c->tw = (W - 14) * S; c->th = ph * S; return c;
     }
     Tex Glyph(wchar_t g) { ComPtr<IDWriteFontCollection> fc; UINT32 at; BOOL has = FALSE; p.dw->GetSystemFontCollection(&fc); if (fc) fc->FindFamilyName(L"Segoe Fluent Icons", &at, &has); C k; if (!p.Begin(k, 32, 32, ss())) return {}; k.Text(std::wstring(1, g), 0, 0, 32, 32, 15, 0xffffff, 1, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets"); return p.End(k); }
     Tex Label(const std::wstring& s, float w) { C k; if (!p.Begin(k, w, 30, ss())) return {}; k.Text(s, 0, 0, w, 30, 15, 0xffffff, 1, 1); return p.End(k); }
@@ -70,11 +85,22 @@ struct Wallpapers {
 };
 static void WorkerMain() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    Painter p; if (!p.Init(g_r.dev.Get())) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
-    Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); wp.Get(L""); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
-    auto layoutB = [&] { if (!kWidgets) return; CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; }; layoutB();
-    CardPainter sp{p, S, g_r.t.pinW}; { const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A), d = cp.Glyph(0xE710); std::lock_guard<std::mutex> k(g_r.setM); g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; g_r.icon[3] = d; }
-    g_workReady = true; int seen = 0;
+    Painter p; if (!p.Init(nullptr)) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
+    Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
+    auto layoutB = [&] { if (!kWidgets) return; CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); if (g_r.dev.Get() != p.dev) return; g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; };
+    CardPainter sp{p, S, g_r.t.pinW};
+    // The renderer's device, held here for as long as this thread draws with it. The renderer makes a new one when the
+    // primary monitor is on another graphics adapter (NewDevice); what was drawn for the old one is then of no use and is
+    // drawn again. False: there is none, or it changed again meanwhile.
+    ComPtr<ID3D11Device> dev;
+    auto device = [&] {
+        ComPtr<ID3D11Device> d; { std::lock_guard<std::mutex> k(g_r.setM); d = g_r.dev; } if (d.Get() == dev.Get()) return d.Get() != nullptr;
+        dev = d; p.dev = d.Get(); wp.all.clear(); if (!d) return false;
+        const Tex a = cp.Glyph(0xE711), b = cp.Glyph(0xE718), c = cp.Glyph(0xE77A), e = cp.Glyph(0xE710);
+        { std::lock_guard<std::mutex> k(g_r.setM); if (g_r.dev.Get() != d.Get()) return false; g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; g_r.icon[3] = e; g_r.poke = true; }
+        layoutB(); wp.Get(L""); return true;
+    };
+    device(); g_workReady = true; int seen = 0;
     // One pass over all windows. The first after opening makes the cards; the later ones, four times a
     // second, only touch what has changed, so a view at rest draws nothing.
     for (;;) {
@@ -83,25 +109,25 @@ static void WorkerMain() {
             if (g_visible || g_r.open) g_workCv.wait_for(l, std::chrono::milliseconds(NowMs() < g_workHurry ? 40 : 250), due); else g_workCv.wait(l, due);
             if (g_quit) return; seen = g_workGen; g_workSoon = false;
         }
-        if (!g_visible && !g_r.open) continue;
+        if (!device() || (!g_visible && !g_r.open)) continue;   // the device first, also with the view down: the old one is let go of now
         sp.W = g_r.t.pinW; if (cp.W != g_r.t.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = g_r.t.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); }   // settings changed since the last opening
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
-        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
+        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get()) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
         const auto ws = ListWindows(dl.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; });
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
-        auto sync = [&](int q, const std::vector<const WinInfo*>& mine) {
+        auto sync = [&](int q, const std::vector<const WinInfo*>& mine, bool bare = false) {
             CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; h = g_r.setH[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
             if (fresh && q != kSetPin && (old.empty() || h <= 0)) { const float m = std::max(1.f, (float)std::count_if(mine.begin(), mine.end(), [&](const WinInfo* w) { return !isPin(w->h); })); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
             Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? TR(L"桌面 ", L"Desktop ") + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
-            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || now[i]->title != w.title || now[i]->minimized != w.minimized) now[i] = q == kSetPin ? sp.Small(w) : cp.Window(w, h); }
+            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, h, bare); }
 
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;
             for (auto& o : old) {
                 size_t i = 0; while (i < mine.size() && mine[i]->h != o->hwnd) ++i;
-                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->hot[0] = o->hot[0]; c->hot[1] = o->hot[1]; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; if (c->minimized == o->minimized) { c->cap = o->cap; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
+                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->hot[0] = o->hot[0]; c->hot[1] = o->hot[1]; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; c->gx = o->gx; c->gy = o->gy; c->gw = o->gw; c->gplaced = o->gplaced; c->gi = o->gi; c->rdy = o->rdy; if (c->minimized == o->minimized) { c->cap = o->cap; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
                 // Gone from the list. A window may drop out for a moment while desktops are being switched.
                 if (!known(o->hwnd) && IsWindow(o->hwnd) && IsWindowVisible(o->hwnd)) { if (!o->missing) o->missing = NowMs(); if (NowMs() - o->missing < 600) { v.push_back(o); continue; } }
                 change = true; if (o->want && o->in.x > .05f) { o->want = false; o->pos.x -= g_r.scroll[q].x; o->pos.v = 0; o->pos.target = o->pos.x; g_r.sets[kSetGone].push_back(o); }
@@ -114,17 +140,29 @@ static void WorkerMain() {
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
         };
         bool ok = true; const int cur = std::clamp(dl.current, 0, n - 1);
+        auto of = [&](int q) { std::vector<const WinInfo*> mine; for (auto& w : ws) if ((w.desk == q || w.desk < 0) && mine.size() < kMaxWins) mine.push_back(&w); return mine; };
+        auto pinned = [&] { std::vector<const WinInfo*> ps; for (auto& a : pins) for (auto& w : ws) if (w.h == a.h) ps.push_back(&w); return ps; };
+        // The grid layout shows the windows themselves: they leave the desktop the moment it is known where they are. So that
+        // comes first, with nothing drawn; then their pictures are asked for, those in front first; and their names come last.
+        std::map<HWND, std::shared_ptr<WinCap>> early;
+        if (g_r.grid) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !g_r.iconTried; g_r.iconTried = true; }
+            if (first && !(sync(cur, of(cur), true) && sync(kSetPin, pinned(), true))) continue;
+            // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
+            if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}, me{}; auto cap = std::make_shared<WinCap>();
+                if (GetWindowRect(pm, &pr) && GetWindowRect(g_hwnd, &me) && cap->Start(dev.Get(), pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -me.left, -me.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
+            if (first) for (auto& w : ws) if ((w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(dev.Get(), w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs)) continue;
+                early[w.h] = cap; std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; for (int q : {cur, (int)kSetPin}) for (auto& c : g_r.sets[q]) if (c->hwnd == w.h && !c->minimized && !c->cap) c->cap = cap; } }   // each is seen as soon as it is there
         for (int k = 0; k < n && ok; ++k) {   // the current desktop first, its cards are on show
-            const int q = k == 0 ? cur : k <= cur ? k - 1 : k; std::vector<const WinInfo*> mine; for (auto& w : ws) if ((w.desk == q || w.desk < 0) && mine.size() < 24) mine.push_back(&w); ok = sync(q, mine);
-            if (k == 0 && ok) { std::vector<const WinInfo*> ps; for (auto& a : pins) for (auto& w : ws) if (w.h == a.h) ps.push_back(&w); ok = sync(kSetPin, ps); }
+            const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
+            if (k == 0 && ok) ok = sync(kSetPin, pinned());
         }
         if (!ok) continue;
         // Live pictures: one capture a window, shared by all its cards.
         std::vector<HWND> need; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
-        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have; each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
+        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
           each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) c.cap = i->second; else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); }
         for (HWND h : need) {
-            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(g_r.dev.Get(), h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
+            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(dev.Get(), h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && !c.minimized && !c.cap) { c.capTried = true; if (good) c.cap = cap; } });
         }
     }
