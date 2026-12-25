@@ -2,7 +2,7 @@
 // Read by the resource compiler too, so only #defines in here.
 #define DT_VERSION_MAJOR 0
 #define DT_VERSION_MINOR 2
-#define DT_VERSION_PATCH 0
+#define DT_VERSION_PATCH 1
 #define DT_COMPANY "helloyork"
 
 #define DT_STR2(x) #x

@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## 0.2.1 - 2026-12-24
+
+### Fixed
+
+- Graphics memory no longer grows every time the overview is opened. Windows keeps a buffer for each picture of a window that was ever taken, until the program that asked for it ends; with a dozen windows at 2560×1440 that was about 100 MB an opening, and after some dozens of openings other programs became slow to open their windows. The pictures of the windows are now taken by a helper process that is ended whenever the overview closes, which gives the memory back each time. Task Manager shows two DesktopTilt processes because of this.
+
 ## 0.2.0 - 2026-12-24
 
 ### Added
