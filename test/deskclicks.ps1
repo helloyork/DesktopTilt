@@ -21,7 +21,8 @@ public static int Cloak(IntPtr h){int v=-1;DwmGetWindowAttribute(h,14,out v,4);r
 $null=[K]::SetProcessDPIAware(); $script:bad=0
 $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops'
 function Count{ (gp $key).VirtualDesktopIDs.Length/16 }
-function Current{ $k=gp $key; $c=[BitConverter]::ToString($k.CurrentVirtualDesktop); for($i=0;$i -lt $k.VirtualDesktopIDs.Length/16;$i++){ if([BitConverter]::ToString($k.VirtualDesktopIDs,16*$i,16) -eq $c){return $i+1} }; 0 }
+function Current{ $k=gp $key; $now=$k.CurrentVirtualDesktop; if(!$now){ $now=(gp "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\$((gps -Id $PID).SessionId)\VirtualDesktops").CurrentVirtualDesktop }   # the second place: Windows 10
+  $c=[BitConverter]::ToString($now); for($i=0;$i -lt $k.VirtualDesktopIDs.Length/16;$i++){ if([BitConverter]::ToString($k.VirtualDesktopIDs,16*$i,16) -eq $c){return $i+1} }; 0 }
 function Check($n,$ok){ if(!$ok){$script:bad++}; "$(if($ok){'ok  '}else{'FAIL'}): $n (desktops $(Count), on $(Current), view up $([K]::Up()))" }
 # where things are, as TileW, TileX and TileButton have it (row_x .39, all in 1440p pixels; the tilt moves them by a few)
 function W($n){ $w=if($n -lt 16){(1900-28*($n+1)-112)/$n}else{(1900-28*($n-1))/$n}; [Math]::Min(224,$w) }

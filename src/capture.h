@@ -13,7 +13,15 @@
 // The two talk through a piece of shared memory and two events, all without names and handed down at the start; nothing
 // else can reach them. A slot of that memory is one capture: the program asks (SLOT_ASKED), the helper answers
 // (SLOT_ON, SLOT_FAILED), the program lets go (SLOT_STOP), the helper clears up (SLOT_FREE).
+//
+// Windows 10 draws a yellow frame around whatever is being captured, and has no way to turn it off. It would be seen in the
+// picture of the desktop. It also refuses to capture the window that holds the wallpaper and the icons. So there the helper
+// does not capture the window itself but one of its own (CapStage), that nobody sees and that shows a live DWM thumbnail of the
+// window at full size. The frame is then around that one. Windows 10 also has no shortest time between two pictures and hands
+// over one for every picture of the screen, changed or not: the helper keeps the time itself, and leaves out what is the same.
 #pragma once
+#include <d3dcompiler.h>
+#pragma comment(lib, "d3dcompiler.lib")
 static const int kCapSlots = 256;
 enum : LONG { SLOT_FREE, SLOT_ASKED, SLOT_ON, SLOT_FAILED, SLOT_STOP };
 // gen: odd while the helper writes tex, w and h, and another number for every new texture (the window changed its size).
@@ -94,17 +102,66 @@ struct WinCap {
 };
 
 // ---- the helper itself
+struct CapStage {   // Windows 10: the window that is captured in place of the real one
+    HWND own = nullptr; HTHUMBNAIL th = nullptr; SIZE at{}; double looked = 0;
+    static bool Needed() { using winrt::Windows::Foundation::Metadata::ApiInformation; static const bool b = !ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired"); return b; }
+    static constexpr DWORD kEx = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+    HRESULT Open(HWND real) {
+        static const ATOM cls = [] { WNDCLASSW c{}; c.lpfnWndProc = DefWindowProcW; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = L"DesktopTilt.stage"; return RegisterClassW(&c); }(); if (!cls) return E_FAIL;
+        own = CreateWindowExW(kEx, L"DesktopTilt.stage", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr); if (!own) return HRESULT_FROM_WIN32(GetLastError());
+        // Cloaked before it is shown: never on the screen, but composed all the same. It has to lie on a monitor, though, or it counts as 0x0.
+        BOOL on = TRUE; HRESULT hr = DwmSetWindowAttribute(own, DWMWA_CLOAK, &on, sizeof on); if (FAILED(hr)) return hr;
+        if (FAILED(hr = DwmRegisterThumbnail(own, real, &th))) return hr; if (!Fit()) return E_INVALIDARG; ShowWindow(own, SW_SHOWNA); return S_OK;
+    }
+    bool Fit() {   // as large as the real one is now. False: there is nothing to show
+        SIZE z{}; if (!th || FAILED(DwmQueryThumbnailSourceSize(th, &z)) || z.cx < 1 || z.cy < 1) return false; if (z.cx == at.cx && z.cy == at.cy) return true;
+        SetWindowPos(own, HWND_BOTTOM, 0, 0, z.cx, z.cy, SWP_NOACTIVATE); at = z; DWM_THUMBNAIL_PROPERTIES p{}; p.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY; p.rcDestination = {0, 0, z.cx, z.cy}; p.opacity = 255; p.fVisible = TRUE;
+        return SUCCEEDED(DwmUpdateThumbnailProperties(th, &p));
+    }
+    bool Resized() { const double now = NowMs(); if (now - looked < 100) return false; looked = now; const SIZE was = at; return Fit() && (was.cx != at.cx || was.cy != at.cy); }
+    // Only an ordinary window can be made an item to capture. It is one for that moment; cloaked, so the taskbar and Alt+Tab do not notice.
+    void Plain(bool yes) { SetWindowLongPtrW(own, GWL_EXSTYLE, yes ? kEx & ~(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : kEx); }
+    void Close() { if (th) DwmUnregisterThumbnail(th); if (own) DestroyWindow(own); th = nullptr; own = nullptr; at = {}; }   // on the thread that opened it
+};
+struct CapSame {   // Windows 10: is a new picture any different from the last one. Asked of the graphics card, which counts the blocks of 8 x 8 pixels that differ
+    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11RenderTargetView> rt; UINT tw = 0, th = 0;
+    bool Init(ID3D11Device* d) {
+        static const char code[] = "Texture2D<float4> a : register(t0); Texture2D<float4> b : register(t1);"
+            "float4 V(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }"
+            "float4 P(float4 p : SV_Position) : SV_Target { int2 o = int2(p.xy) * 8; float d = 0; for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) { int3 k = int3(o + int2(x, y), 0); d += dot(abs(a.Load(k) - b.Load(k)), 1); } if (d == 0) discard; return 1; }";
+        ComPtr<ID3DBlob> v, p; return SUCCEEDED(D3DCompile(code, sizeof code - 1, nullptr, nullptr, nullptr, "V", "vs_4_0", 0, 0, &v, nullptr)) && SUCCEEDED(D3DCompile(code, sizeof code - 1, nullptr, nullptr, nullptr, "P", "ps_4_0", 0, 0, &p, nullptr)) &&
+            SUCCEEDED(d->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vs)) && SUCCEEDED(d->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps));
+    }
+    bool Ask(ID3D11Device* d, ID3D11DeviceContext* c, ID3D11Texture2D* a, ID3D11Texture2D* b, int w, int h, ComPtr<ID3D11Query>& q) {   // false: it cannot be told
+        const UINT cw = (w + 7) / 8, ch = (h + 7) / 8; if (!ps) return false; CD3D11_QUERY_DESC qd(D3D11_QUERY_OCCLUSION); if (!q && FAILED(d->CreateQuery(&qd, &q))) return false;
+        if (cw > tw || ch > th) { tw = std::max(tw, cw); th = std::max(th, ch); t.Reset(); rt.Reset(); CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R8_UNORM, tw, th, 1, 1, D3D11_BIND_RENDER_TARGET); if (FAILED(d->CreateTexture2D(&td, nullptr, &t)) || FAILED(d->CreateRenderTargetView(t.Get(), nullptr, &rt))) { tw = th = 0; return false; } }
+        ComPtr<ID3D11ShaderResourceView> s[2]; if (FAILED(d->CreateShaderResourceView(a, nullptr, &s[0])) || FAILED(d->CreateShaderResourceView(b, nullptr, &s[1]))) return false;
+        ID3D11RenderTargetView* r = rt.Get(); ID3D11ShaderResourceView *sv[2] = {s[0].Get(), s[1].Get()}, *none[2] = {}; CD3D11_VIEWPORT vp(0.f, 0.f, (float)cw, (float)ch);
+        c->OMSetRenderTargets(1, &r, nullptr); c->RSSetViewports(1, &vp); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->VSSetShader(vs.Get(), nullptr, 0); c->PSSetShader(ps.Get(), nullptr, 0); c->PSSetShaderResources(0, 2, sv);
+        c->Begin(q.Get()); c->Draw(3, 0); c->End(q.Get()); c->PSSetShaderResources(0, 2, none); return true;
+    }
+    static bool Differs(ID3D11DeviceContext* c, ID3D11Query* q) {   // waits for the answer; without one: yes
+        UINT64 n = 0; for (const double t0 = NowMs(); NowMs() - t0 < 60; Sleep(NowMs() - t0 < 2 ? 0 : 1)) if (const HRESULT hr = c->GetData(q, &n, sizeof n, 0); hr != S_FALSE) return FAILED(hr) || n > 0; return true;
+    }
+};
 struct CapShot {   // one capture
+    CapStage stage; ComPtr<ID3D11Query> same; double last = -1e9;   // last: when a picture was taken
     CapSlot* s = nullptr; wgc::GraphicsCaptureItem item{nullptr}; wgc::Direct3D11CaptureFramePool pool{nullptr}; wgc::GraphicsCaptureSession session{nullptr};
     winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{}; ComPtr<ID3D11Texture2D> tex; ComPtr<IDXGIKeyedMutex> lock; int tw = 0, th = 0;
-    void Close() { try { if (session) session.Close(); } catch (...) {} try { if (pool) pool.Close(); } catch (...) {} session = nullptr; pool = nullptr; item = nullptr; tex.Reset(); lock.Reset(); }
+    // Without the lock: on Windows 10 closing waits for a frame that is just being handed over, and that one waits for the lock.
+    // So what is to be closed is taken out with it first. A frame that comes after that finds no pool and leaves.
+    void Halt(std::mutex& m) {
+        wgc::Direct3D11CaptureFramePool p{nullptr}; wgc::GraphicsCaptureSession c{nullptr}; { std::lock_guard<std::mutex> l(m); std::swap(p, pool); std::swap(c, session); item = nullptr; }
+        try { if (c) c.Close(); } catch (...) {} try { if (p) p.Close(); } catch (...) {}
+    }
+    void Close(std::mutex& m) { Halt(m); { std::lock_guard<std::mutex> l(m); tex.Reset(); lock.Reset(); } stage.Close(); }
 };
 inline int CaptureMain(const std::wstring& args) {
     HANDLE hs[4] = {}; { const wchar_t* p = args.c_str() + 9; for (HANDLE& h : hs) { wchar_t* e = nullptr; h = (HANDLE)(UINT_PTR)wcstoull(p, &e, 16); p = e; } }
     const HANDLE wake = hs[1], done = hs[2], parent = hs[3]; CapShare* sh = hs[0] ? (CapShare*)MapViewOfFile(hs[0], FILE_MAP_ALL_ACCESS, 0, 0, sizeof(CapShare)) : nullptr;
     if (!sh || !wake || !done || !parent || WaitForSingleObject(parent, 0) != WAIT_TIMEOUT) return 2;   // not started by the program
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PROCESS_POWER_THROTTLING_STATE pt{PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0}; SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt);   // it has no window, and is not to be slowed down for that
+    FullSpeed();   // it has no window, and is not to be slowed down for that
     if (sh->sealed) { PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sp{}; sp.MicrosoftSignedOnly = 1; SetProcessMitigationPolicy(ProcessSignaturePolicy, &sp, sizeof sp); }
     auto fail = [&](HRESULT hr) { sh->err = hr; sh->ready = -1; SetEvent(done); return 3; };
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
@@ -117,57 +174,88 @@ inline int CaptureMain(const std::wstring& args) {
         try { ComPtr<IDXGIDevice> dx; dev.As(&dx); winrt::com_ptr<::IInspectable> insp; winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dx.Get(), insp.put())); wdev = insp.as<wgd::Direct3D11::IDirect3DDevice>(); } catch (winrt::hresult_error const& e) { return fail(e.code()); }
     }
     std::mutex m; std::shared_ptr<CapShot> shots[kCapSlots];   // m: the frames come in on threads of their own
-    // A new frame: into the texture the program reads, and a new one of those when the window has another size.
-    auto frame = [&](CapShot& k) {
-        try {
-            wgc::Direct3D11CaptureFrame f{nullptr}, n{nullptr}; while ((n = k.pool.TryGetNextFrame())) { if (f) f.Close(); f = n; } if (!f) return;
-            const auto cs = f.ContentSize(); ComPtr<ID3D11Texture2D> src; winrt::check_hresult(f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(&src)));
-            D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd); const int w = std::min<int>(cs.Width, sd.Width), h = std::min<int>(cs.Height, sd.Height); bool fresh = false; HANDLE share = nullptr;
-            if (w > 0 && h > 0) {
-                if (!k.tex || k.tw != w || k.th != h) {
-                    CD3D11_TEXTURE2D_DESC td(k.fmt, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-                    ComPtr<ID3D11Texture2D> t; ComPtr<IDXGIResource> r; ComPtr<IDXGIKeyedMutex> l; winrt::check_hresult(dev->CreateTexture2D(&td, nullptr, &t)); winrt::check_hresult(t.As(&r)); winrt::check_hresult(t.As(&l)); winrt::check_hresult(r->GetSharedHandle(&share));
-                    k.tex = t; k.lock = l; k.tw = w; k.th = h; fresh = true;
-                }
-                if (const HRESULT hr = k.lock->AcquireSync(0, 250); hr == S_OK || hr == (HRESULT)WAIT_ABANDONED) {
-                    D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1}; ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, src.Get(), 0, &b); k.lock->ReleaseSync(0); ctx->Flush();
-                    if (fresh) { InterlockedIncrement(&k.s->gen); k.s->tex = (UINT64)(UINT_PTR)share; k.s->w = w; k.s->h = h; InterlockedIncrement(&k.s->gen); }
-                    InterlockedIncrement(&k.s->frames);
-                } else if (fresh) { k.tex.Reset(); k.lock.Reset(); k.tw = k.th = 0; }   // made again with the next frame
-            }
-            f.Close();
-            if ((cs.Width != k.size.Width || cs.Height != k.size.Height) && cs.Width > 0 && cs.Height > 0) { k.size = cs; k.pool.Recreate(wdev, (wgd::DirectXPixelFormat)k.fmt, 2, k.size); }
-        } catch (winrt::hresult_error const& e) { k.s->err = e.code(); }
+    using winrt::Windows::Foundation::Metadata::ApiInformation;
+    const bool stages = CapStage::Needed(), paced = !ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval");   // paced: the shortest time between two pictures is kept here
+    const HANDLE come = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // paced: there is a frame
+    CapSame same; if (stages && !same.Init(dev.Get())) Log(L"capture helper: pictures that have not changed are not left out");
+    struct Got { std::shared_ptr<CapShot> k; wgc::Direct3D11CaptureFrame f{nullptr}; ComPtr<ID3D11Texture2D> src; int w = 0, h = 0; bool asked = false; };
+    auto fetch = [&](CapShot& k, Got& g) {   // the newest frame there is
+        wgc::Direct3D11CaptureFrame n{nullptr}; while ((n = k.pool.TryGetNextFrame())) { if (g.f) g.f.Close(); g.f = n; } if (!g.f) return false; k.last = NowMs();
+        const auto cs = g.f.ContentSize(); winrt::check_hresult(g.f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(&g.src)));
+        D3D11_TEXTURE2D_DESC sd; g.src->GetDesc(&sd); g.w = std::min<int>(cs.Width, sd.Width); g.h = std::min<int>(cs.Height, sd.Height); return true;
+    };
+    // Into the texture the program reads, and a new one of those when the window has another size.
+    auto publish = [&](CapShot& k, Got& g) {
+        const int w = g.w, h = g.h; bool fresh = false; HANDLE share = nullptr; if (w < 1 || h < 1) return;
+        if (!k.tex || k.tw != w || k.th != h) {
+            CD3D11_TEXTURE2D_DESC td(k.fmt, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+            ComPtr<ID3D11Texture2D> t; ComPtr<IDXGIResource> r; ComPtr<IDXGIKeyedMutex> l; winrt::check_hresult(dev->CreateTexture2D(&td, nullptr, &t)); winrt::check_hresult(t.As(&r)); winrt::check_hresult(t.As(&l)); winrt::check_hresult(r->GetSharedHandle(&share));
+            k.tex = t; k.lock = l; k.tw = w; k.th = h; fresh = true;
+        }
+        if (const HRESULT hr = k.lock->AcquireSync(0, 250); hr == S_OK || hr == (HRESULT)WAIT_ABANDONED) {
+            D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1}; ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, g.src.Get(), 0, &b); k.lock->ReleaseSync(0); ctx->Flush();
+            if (fresh) { InterlockedIncrement(&k.s->gen); k.s->tex = (UINT64)(UINT_PTR)share; k.s->w = w; k.s->h = h; InterlockedIncrement(&k.s->gen); }
+            InterlockedIncrement(&k.s->frames);
+        } else if (fresh) { k.tex.Reset(); k.lock.Reset(); k.tw = k.th = 0; }   // made again with the next frame
+    };
+    auto finish = [&](CapShot& k, Got& g) {
+        const auto cs = g.f.ContentSize(); g.f.Close(); if ((cs.Width != k.size.Width || cs.Height != k.size.Height) && cs.Width > 0 && cs.Height > 0) { k.size = cs; k.pool.Recreate(wdev, (wgd::DirectXPixelFormat)k.fmt, 2, k.size); }
+    };
+    auto frame = [&](CapShot& k) { try { Got g; if (fetch(k, g)) { publish(k, g); finish(k, g); } } catch (winrt::hresult_error const& e) { k.s->err = e.code(); } };
+    auto open = [&](const std::shared_ptr<CapShot>& k) {   // throws
+        CapSlot& s = *k->s;
+        auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        HWND from = stages ? k->stage.own : (HWND)(UINT_PTR)s.hwnd; if (stages) k->stage.Plain(true);
+        HRESULT got = E_FAIL; const double t0 = NowMs(); do { if (got != E_FAIL) Sleep(3); got = interop->CreateForWindow(from, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item)); } while (FAILED(got) && stages && NowMs() - t0 < 1000);   // a window made a moment ago may not be known yet: some 20 ms, and more on a busy computer
+        if (stages) k->stage.Plain(false); winrt::check_hresult(got);
+        k->size = k->item.Size(); winrt::check_hresult(k->size.Width < 1 || k->size.Height < 1 ? E_INVALIDARG : S_OK);
+        k->fmt = s.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+        k->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(wdev, (wgd::DirectXPixelFormat)k->fmt, 2, k->size);
+        // Paced: only a call to the thread below. Were the frame taken here, the two could wait for each other, this one in Windows 10's lock of the pool.
+        if (paced) k->pool.FrameArrived([come](auto&&, auto&&) { SetEvent(come); });
+        else k->pool.FrameArrived([&, weak = std::weak_ptr<CapShot>(k)](auto&&, auto&&) { const auto p = weak.lock(); if (!p) return; std::lock_guard<std::mutex> l(m); if (p->pool) frame(*p); });
+        k->session = k->pool.CreateCaptureSession(k->item);
+        k->session.IsCursorCaptureEnabled(false);
+        // The yellow frame would be drawn on the real window and so show up in the desktop picture.
+        // If it cannot be turned off, do without the live picture.
+        if (!stages) k->session.IsBorderRequired(false);
+        if (!paced) k->session.MinUpdateInterval(std::chrono::milliseconds(s.interval));
+        k->session.StartCapture();
     };
     auto start = [&](CapSlot& s) -> std::shared_ptr<CapShot> {
         auto k = std::make_shared<CapShot>(); k->s = &s;
         try {
-            auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            winrt::check_hresult(interop->CreateForWindow((HWND)(UINT_PTR)s.hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item)));
-            k->size = k->item.Size(); if (k->size.Width < 1 || k->size.Height < 1) { s.err = E_INVALIDARG; return nullptr; }
-            k->fmt = s.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
-            k->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(wdev, (wgd::DirectXPixelFormat)k->fmt, 2, k->size);
-            k->pool.FrameArrived([&, weak = std::weak_ptr<CapShot>(k)](auto&&, auto&&) { const auto p = weak.lock(); if (!p) return; std::lock_guard<std::mutex> l(m); if (p->pool) frame(*p); });
-            k->session = k->pool.CreateCaptureSession(k->item);
-            k->session.IsCursorCaptureEnabled(false);
-            // The yellow frame would be drawn on the real window and so show up in the desktop picture.
-            // If it cannot be turned off, do without the live picture.
-            k->session.IsBorderRequired(false);
-            using winrt::Windows::Foundation::Metadata::ApiInformation;
-            if (ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval"))
-                k->session.MinUpdateInterval(std::chrono::milliseconds(s.interval));
-            k->session.StartCapture(); return k;
-        } catch (winrt::hresult_error const& e) { s.err = e.code(); std::lock_guard<std::mutex> l(m); k->Close(); return nullptr; }
+            if (stages) winrt::check_hresult(k->stage.Open((HWND)(UINT_PTR)s.hwnd)); open(k); return k;
+        } catch (winrt::hresult_error const& e) { s.err = e.code(); k->Close(m); return nullptr; }
     };
-    auto stop = [&](int i) { std::shared_ptr<CapShot> k; { std::lock_guard<std::mutex> l(m); k.swap(shots[i]); if (k) k->Close(); } CapSlot& s = sh->slot[i]; InterlockedIncrement(&s.gen); s.tex = 0; s.w = s.h = 0; InterlockedIncrement(&s.gen); };
+    auto stop = [&](int i) { std::shared_ptr<CapShot> k; { std::lock_guard<std::mutex> l(m); k.swap(shots[i]); } if (k) k->Close(m); CapSlot& s = sh->slot[i]; InterlockedIncrement(&s.gen); s.tex = 0; s.w = s.h = 0; InterlockedIncrement(&s.gen); };
     sh->ready = 1; SetEvent(done);
-    for (const HANDLE w[2] = {parent, wake}; WaitForMultipleObjects(2, w, FALSE, INFINITE) == WAIT_OBJECT_0 + 1; SetEvent(done))
+    const HANDLE w[3] = {parent, wake, come}; const DWORD hn = paced ? 3 : 2;
+    // Paced: every window whose time has come. All are asked about first and answered after that, so there is one wait for the graphics card and not one each.
+    auto take = [&] {
+        std::vector<Got> got; for (int i = 0; i < kCapSlots; ++i) if (const auto k = shots[i]) try {
+            if (stages && k->stage.Resized()) { k->Halt(m); open(k); k->last = -1e9; }   // Windows 10 sends no more frames of a window like this one once it has another size
+            if (!k->pool) continue; if (NowMs() - k->last < k->s->interval) continue; Got g; g.k = k; if (!fetch(*k, g)) continue;
+            if (stages && k->tex && k->tw == g.w && k->th == g.h && k->lock->AcquireSync(0, 250) == S_OK) { g.asked = same.Ask(dev.Get(), ctx.Get(), g.src.Get(), k->tex.Get(), g.w, g.h, k->same); k->lock->ReleaseSync(0); } got.push_back(std::move(g));
+        } catch (winrt::hresult_error const& e) { k->s->err = e.code(); if (!k->pool || !k->session) { k->Halt(m); k->stage.at = SIZE{}; } }   // tried again
+        for (Got& g : got) try { if (!g.asked || CapSame::Differs(ctx.Get(), g.k->same.Get())) publish(*g.k, g); finish(*g.k, g); } catch (winrt::hresult_error const& e) { g.k->s->err = e.code(); }
+    };
+    for (;;) {
+        // Windows of its own need their messages taken; and when paced, there may be a picture whose time has come.
+        int most = 0; if (paced) for (int i = 0; i < kCapSlots; ++i) if (shots[i]) most = most ? std::min<int>(most, sh->slot[i].interval) : std::max<int>(1, sh->slot[i].interval);
+        const DWORD r = MsgWaitForMultipleObjects(hn, w, FALSE, most ? std::clamp(most / 2, 5, 50) : INFINITE, stages ? QS_ALLINPUT : 0);
+        if (r == WAIT_OBJECT_0 || r == WAIT_FAILED) break; for (MSG q; stages && PeekMessageW(&q, nullptr, 0, 0, PM_REMOVE); ) DispatchMessageW(&q);
+        if (paced) take();
+        if (r != WAIT_OBJECT_0 + 1) continue;
         for (int i = 0; i < kCapSlots; ++i) {
             CapSlot& s = sh->slot[i]; const LONG st = s.state;
             if (st == SLOT_ASKED) {
                 auto k = start(s); { std::lock_guard<std::mutex> l(m); shots[i] = k; }
                 if (InterlockedCompareExchange(&s.state, k ? SLOT_ON : SLOT_FAILED, SLOT_ASKED) != SLOT_ASKED) { stop(i); s.state = SLOT_FREE; }   // the program has stopped waiting for it
+                SetEvent(done); if (paced) take();   // those that are running do not wait for the others to start
             } else if (st == SLOT_STOP) { stop(i); s.state = SLOT_FREE; }
         }
+        SetEvent(done);
+    }
     TerminateProcess(GetCurrentProcess(), 0); return 0;   // the program is gone
 }

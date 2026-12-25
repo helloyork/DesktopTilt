@@ -20,6 +20,12 @@ inline double QpcToMs(LONGLONG q) {
     static const double k = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1000.0 / f.QuadPart; }();
     return q * k;
 }
+// This process is not to be slowed down to save power. Windows 10 does not know the second flag and then refuses both.
+inline void FullSpeed() {
+    for (ULONG what : {PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED}) {
+        PROCESS_POWER_THROTTLING_STATE pt{PROCESS_POWER_THROTTLING_CURRENT_VERSION, what, 0}; if (SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt)) return;
+    }
+}
 inline std::wstring ExeDir() {
     wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
     std::wstring s = p; return s.substr(0, s.find_last_of(L'\\') + 1);

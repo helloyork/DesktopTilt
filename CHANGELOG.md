@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- Windows 10, version 2004 or later: live window pictures, and virtual desktops that can be switched, added and removed, as on Windows 11. Windows keep the square corners they have there.
+
 ## 0.2.2 - 2026-12-24
 
 ### Fixed

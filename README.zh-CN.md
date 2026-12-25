@@ -6,7 +6,7 @@
 
 Windows 上的另一种 Win+Tab。整个桌面后退一步、侧过身来，画面保持实时，右侧留给打开的窗口，下方留给虚拟桌面。选中一个，桌面就带着它回到眼前。也可以让窗口自己从原位飞出来，在前面排成阵列，桌面退到后面变模糊。
 
-支持 64 位（x64）的 Windows 11 24H2 及以上版本。界面有简体中文和英文，跟随 Windows 的显示语言，也可以在设置中指定。[下载](https://github.com/helloyork/DesktopTilt/releases/latest)
+支持 64 位（x64）的 Windows 11 24H2 及以上版本，以及 Windows 10 2004 及以上版本（在 22H2 上测试过）。界面有简体中文和英文，跟随 Windows 的显示语言，也可以在设置中指定。[下载](https://github.com/helloyork/DesktopTilt/releases/latest)
 
 ## 功能
 

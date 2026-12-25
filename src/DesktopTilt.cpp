@@ -267,6 +267,8 @@ struct Renderer {
         }
         dup->ReleaseFrame(); return res;
     }
+    // The first frame is about the mouse only, and the picture comes with the next one.
+    int FirstPicture() { int r = CAP_NONE; for (int i = 0; i < 10 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break; return r; }
     // ---- drawing
     void Bind(ID3D11VertexShader* v, ID3D11PixelShader* p, ID3D11ShaderResourceView* s) { ctx->VSSetShader(v, nullptr, 0); ctx->PSSetShader(p, nullptr, 0); ctx->PSSetShaderResources(0, 1, &s); }
     void SetCB(const CB& k) { D3D11_MAPPED_SUBRESOURCE m; if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &k, sizeof k); ctx->Unmap(cb.Get(), 0); } }
@@ -334,6 +336,9 @@ struct Renderer {
     // A window has a place on the desktop to leave from, and to go back to, if it is to be seen there.
     bool Homed(const Card& c, int q) const { const RECT& r = c.rect; return !c.minimized && (q == curDesk || (q == kSetPin && (c.desk < 0 || c.desk == curDesk))) && r.right > r.left && r.bottom > r.top && r.left < W && r.top < H && r.right > 0 && r.bottom > 0; }
     float Shape(const Card& c) const { const RECT& r = c.rect; return !c.minimized && r.right - r.left > 40 && r.bottom - r.top > 40 ? std::clamp(float(r.right - r.left) / float(r.bottom - r.top), .3f, 3.5f) : c.ga; }   // width over height
+    // Windows 11 is the first to know this attribute of windows, and the first to round their corners on the desktop.
+    static bool Windows11() { static const bool b = [] { DWORD v = 0; return SUCCEEDED(DwmGetWindowAttribute(g_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &v, sizeof v)); }(); return b; }
+    float WinR() const { return Windows11() ? 8 * S : 0; }   // the corners of a window that is not maximized
     float LabH() const { return 38 * S; }   // the room for a title above a window
     // How far a window is from its place on the desktop, 0, to its place in the grid, 1, when the grid is out by u. The later ones in
     // the grid set off a little later. One that has a place on the desktop leaves as what the screen shows of it there (rdy: it
@@ -346,7 +351,7 @@ struct Renderer {
     void Unpaint(const Plane& pl, float u, float lum, float rad) {   // setM held
         auto* w = wall[curDesk].srv.Get(); if (!w) return; auto* ic = iconCap && iconCap->srv && iconS.x > .001f ? iconCap->srv.Get() : nullptr; const RECT ia = iconAt; const float iw = (float)(ia.right - ia.left), ih = (float)(ia.bottom - ia.top);
         for (int q : {curDesk, (int)kSetPin}) for (auto& c : sets[q]) { if (!c->hwnd || c->pinned || !c->gplaced || !Homed(*c, q)) continue; const float a = Lift(*c, u, true) > 1e-5f ? In(*c) : 0; if (a <= .001f) continue;
-            RECT r; if (!IntersectRect(&r, &c->rect, &work)) continue; const bool cut = !EqualRect(&r, &c->rect); const float bw = (r.right - r.left) * .5f + 1, bh = (r.bottom - r.top) * .5f + 1; CB k = Base(pl, (r.left + r.right) * .5f - W * .5f, (r.top + r.bottom) * .5f - H * .5f, bw, bh, c->maximized || cut ? 0 : 8 * S, 2, 1);
+            RECT r; if (!IntersectRect(&r, &c->rect, &work)) continue; const bool cut = !EqualRect(&r, &c->rect); const float bw = (r.right - r.left) * .5f + 1, bh = (r.bottom - r.top) * .5f + 1; CB k = Base(pl, (r.left + r.right) * .5f - W * .5f, (r.top + r.bottom) * .5f - H * .5f, bw, bh, c->maximized || cut ? 0 : WinR(), 2, 1);
             k.clip[2] = W * .5f; k.clip[3] = H * .5f; k.clr[0] = rad; k.uvx[0] = 2 * bw / W; k.uvx[1] = 2 * bh / H; k.uvx[2] = (r.left - 1) / (float)W; k.uvx[3] = (r.top - 1) / (float)H; k.col[0] = k.col[1] = k.col[2] = lum; k.col[3] = a; Quad(k, w);
             if (ic && iw > 0 && ih > 0) { k.prm[2] = 0; k.uvx[0] = 2 * bw / iw; k.uvx[1] = 2 * bh / ih; k.uvx[2] = (r.left - 1 - ia.left) / iw; k.uvx[3] = (r.top - 1 - ia.top) / ih; k.col[0] = k.col[1] = k.col[2] = lum * (hdr ? t.hdrGain : 1); k.col[3] = a * iconS.x; Quad(k, ic); } }
     }
@@ -382,7 +387,7 @@ struct Renderer {
             float band = 1; if (gMax > 0) { const float full = 2 * sh + lh, out = std::max({gTop - (sy - sh - lh), sy + sh - gBot, 0.f}); band = 1 - Smooth(.2f * full, .85f * full, out); }   // in a row that is out of the room, or partly
             const float a = (home ? (L > 1e-5f ? In(c) : 0.f) * (1 - (1 - band) * Smooth(.3f, .9f, L)) : std::clamp(c.in.x * 1.5f, 0.f, 1.f) * Smooth(.1f, .6f, L) * band) * (1 - .6f * c.dim.x) * std::clamp(1 - std::fabs(side), 0.f, 1.f); if (a <= .001f) continue;
             if (home) { bw = (r.right - r.left) * .5f; bh = (r.bottom - r.top) * .5f; const float bx = r.left + bw - W * .5f + side * 1.012f * W, by = r.top + bh - H * .5f;
-                x = bx + (sx - bx) * L; y = by + (sy - by) * L; hw = bw + (sw - bw) * L; hh = bh + (sh - bh) * L; rr = (c.maximized ? 0 : 8 * S) * (1 - L) + 10 * S * L; pl = MakePlane(Lerp(desk, Pose{}, L), (float)W, (float)H, D); }
+                x = bx + (sx - bx) * L; y = by + (sy - by) * L; hw = bw + (sw - bw) * L; hh = bh + (sh - bh) * L; rr = (c.maximized ? 0 : WinR()) * (1 - L) + 10 * S * L; pl = MakePlane(Lerp(desk, Pose{}, L), (float)W, (float)H, D); }
             else { const float k = .86f + .14f * L; hw *= k; hh *= k; y += (1 - L) * 150 * S; }   // nowhere to come from: it rises into its place
             const float up = home ? Smooth(0, .5f, L) : 1, f = c.cap && c.cap->srv ? c.fade.x : 0;
             Shadow(pl, x, y, hw, hh, rr, 46 * S, 14 * S * up, .42f * a * up);
@@ -433,7 +438,7 @@ struct Renderer {
         if (wall[q].srv) Picture(flat, 0, 0, W * .5f, H * .5f, 0, 1, wall[q].srv.Get(), true);
         std::vector<Card*> zs; for (auto& c : sets[q]) zs.push_back(c.get()); std::stable_sort(zs.begin(), zs.end(), [](Card* a, Card* b) { return a->z > b->z; });
         for (Card* cz : zs) {   // back to front
-            Card& c = *cz; if (c.minimized || !c.cap || !c.cap->srv) continue; const RECT& k = c.rect; const float hw = (k.right - k.left) * .5f, hh = (k.bottom - k.top) * .5f, x = k.left + hw - W * .5f, y = k.top + hh - H * .5f, rr = c.maximized ? 0 : 8 * S;
+            Card& c = *cz; if (c.minimized || !c.cap || !c.cap->srv) continue; const RECT& k = c.rect; const float hw = (k.right - k.left) * .5f, hh = (k.bottom - k.top) * .5f, x = k.left + hw - W * .5f, y = k.top + hh - H * .5f, rr = c.maximized ? 0 : WinR();
             if (!c.maximized) Shadow(flat, x, y, hw, hh, rr, 36 * S, 12 * S, .35f); Picture(flat, x, y, hw, hh, rr, 1, c.cap->srv.Get(), false, 0, hdr ? t.hdrGain : 1); if (k.left <= 0 && k.top <= 0 && k.right >= W && k.bottom >= H && !c.maximized) covered = true;
         }
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
@@ -734,7 +739,7 @@ struct Renderer {
     void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
     bool Open(const Cmd& c) {
         sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; Log(L"settings reloaded"); }
-        if (!OpenDup()) return false; sess.dupReady = NowMs(); int r = CAP_NONE; for (int i = 0; i < 10 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break;
+        if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
@@ -747,6 +752,7 @@ struct Renderer {
         { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
         askWindows(); Backdrop(); g_visible = true; g_closing = false; g_openedAt = NowMs(); g_renderBeat = NowMs();
         Frame(false);   // identical to the screen, and already in the window when it appears
+        if (t.live && t.exclude && !Windows11()) { SetWindowDisplayAffinity(g_hwnd, WDA_NONE); SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE); }   // Windows 10 forgets it when the window is hidden, and the desktop would come out black from the second opening on
         SetWindowPos(g_hwnd, HWND_TOPMOST, od.DesktopCoordinates.left, od.DesktopCoordinates.top, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
         sess.shown = NowMs(); last = NowMs(); carry = 0; return true;
     }
@@ -818,7 +824,7 @@ struct Renderer {
         Aim(); dirty = true;
     }
     void Warm() {   // everything the first open would otherwise pay for, in the hidden window
-        if (!OpenDup()) return; const int r = Capture(100, true); if (r == CAP_NEW || r == CAP_ECHO) { D = t.eye * W; Backdrop(); work = RECT{0, 0, W, H}; Soften(1, 0); main.x = .5f; { std::lock_guard<std::mutex> l(setM); for (auto& c : sets[kSetB]) c->in.x = 1; } Draw(); swap->Present(0, 0); mustWait = true; main = Spring{}; std::lock_guard<std::mutex> l(setM); for (auto& c : sets[kSetB]) c->in = Spring{}; }
+        if (!OpenDup()) return; const int r = FirstPicture(); if (r == CAP_NEW || r == CAP_ECHO) { D = t.eye * W; Backdrop(); work = RECT{0, 0, W, H}; Soften(1, 0); main.x = .5f; { std::lock_guard<std::mutex> l(setM); for (auto& c : sets[kSetB]) c->in.x = 1; } Draw(); swap->Present(0, 0); mustWait = true; main = Spring{}; std::lock_guard<std::mutex> l(setM); for (auto& c : sets[kSetB]) c->in = Spring{}; }
         dup.Reset();
     }
     void Loop() {

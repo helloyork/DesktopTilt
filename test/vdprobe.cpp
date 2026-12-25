@@ -1,6 +1,7 @@
 // Virtual desktop probe, VM only: it creates a desktop and switches back and forth.
 // vdprobe            run everything, print findings
 // vdprobe make N     make sure there are at least N desktops, print the current one
+// vdprobe keep N     remove the desktops after the first N
 // vdprobe go N       switch to desktop N
 // vdprobe cards      click cards with the real mouse; DesktopTilt must be running (2560x1440, default
 //                    settings, Ctrl+Alt+D) and there must be three desktops
@@ -82,7 +83,8 @@ static void Watch(Gpu& g, VDesk& v, const GUID& to, HWND overlay, const char* la
 }
 static void Window(Gpu& g, const wchar_t* cls) {   // does window capture work, and keep working, from another desktop
     HWND h = FindWindowW(cls, nullptr); printf("window capture of %ls (cloaked %lu): ", cls, h ? Cloak(h) : 0); if (!h) { printf("not found\n"); return; }
-    WinCap c; if (!c.Start(g.d.Get(), h, false, 16)) { printf("Start failed\n"); return; } const double s = NowMs(); double first = 0; int distinct = 0; uint32_t last = 0;
+    static std::shared_ptr<CapHost> host; if (!host) { ComPtr<IDXGIDevice> x; ComPtr<IDXGIAdapter> a; DXGI_ADAPTER_DESC ad{}; g.d.As(&x); x->GetAdapter(&a); a->GetDesc(&ad); host = CapHost::Launch(ad.AdapterLuid); }   // the helper is this program too, see wmain
+    WinCap c; if (!c.Start(host, h, false, 16)) { printf("Start failed\n"); return; } const double s = NowMs(); double first = 0; int distinct = 0; uint32_t last = 0;
     while (NowMs() - s < 2000) { if (c.Update(g.d.Get(), g.c.Get())) { if (!first) first = NowMs() - s; const uint32_t p = g.Pixel(c.tex.Get(), c.tw / 2, c.th / 2); if (p != last) { ++distinct; last = p; } } Sleep(5); }
     printf("%d frames, first after %.0f ms, %d different colours, last %06X (%s), %dx%d\n", c.frames, first, distinct, last, Name(last), c.tw, c.th);
 }
@@ -101,12 +103,14 @@ static int Cards(VDesk& v) {
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; }; auto cls = [](HWND h) { wchar_t c[64] = L"-"; if (h) GetClassNameW(h, c, 64); return std::wstring(c); };
     auto pick = [&](const char* name, const wchar_t* c, int tile, bool close, auto good) {
         HWND h = nullptr; int y = 0; Hot(); if (!Until(true, 2000)) { check(name, false); printf("      did not open\n"); return; } Sleep(900); if (tile) { Click(998 + (tile - 2) * 252, 1270); Sleep(tile == 3 ? 420 : 800); }
-        if (!FindCard(v, c, y, h)) { check(name, false); printf("      no card of %ls\n", c); Hot(); Until(false, 3000); return; }
+        if (!FindCard(v, c, y, h)) { check(name, false); DeskList n; v.List(n); HWND w = FindWindowW(c, nullptr); int at = 0; GUID id{}; ComPtr<IVirtualDesktopManager> vdm; if (w && SUCCEEDED(CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm))) && SUCCEEDED(vdm->GetWindowDesktopId(w, &id))) for (size_t i = 0; i < n.d.size(); ++i) if (n.d[i].id == id) at = (int)i + 1;
+            printf("      no card of %ls on desktop %d: window %s, on desktop %d\n", c, n.current + 1, !w ? "gone" : IsWindowVisible(w) ? "visible" : "hidden", at); Hot(); Until(false, 3000); return; }
         if (close) { DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); Sleep(900); check(name, Up()); Hot(); Until(false, 3000); Sleep(300); return; }
         const double t = NowMs(); Click(2230, y); const bool gone = Until(false, 3000); const double back = NowMs() - t - 120; Sleep(250); HWND f = GetForegroundWindow(); const bool ok = gone && good(h, f); check(name, ok); printf("      back after %.0f ms, foreground %ls, minimised %d, maximised %d\n", back, cls(f).c_str(), IsIconic(h), IsZoomed(h));
     };
     DeskList l; v.List(l); if (l.d.size() < 3) { printf("needs three desktops\n"); return 1; } auto front = [](HWND h, HWND f) { return f == h && !IsIconic(h); };
-    v.Switch(l.d[2].id); Sleep(700); Spawn(L"D"); Sleep(1200); v.Switch(l.d[0].id); Sleep(700); Spawn(L"R"); Sleep(900); Spawn(L"G"); Sleep(1200);
+    auto go = [&](int i) { for (int k = 0; k < 5; ++k) { v.Switch(l.d[i].id); Sleep(700); DeskList n; if (v.List(n) && n.current == i) break; } };   // as administrator, the console of the task may open just now and pull Windows 10 back
+    go(2); Spawn(L"D"); Sleep(1200); go(0); Spawn(L"R"); Sleep(900); Spawn(L"G"); Sleep(1200);
     pick("window behind another", L"VdRed", 0, false, front);
     ShowWindowAsync(FindWindowW(L"VdGreen", nullptr), SW_MINIMIZE); Sleep(500); pick("minimised window", L"VdGreen", 0, false, front);
     { HWND g = FindWindowW(L"VdGreen", nullptr); ShowWindowAsync(g, SW_MAXIMIZE); Sleep(400); ShowWindowAsync(g, SW_MINIMIZE); Sleep(500); } pick("minimised from maximised", L"VdGreen", 0, false, [&](HWND h, HWND f) { return front(h, f) && IsZoomed(h); });
@@ -242,10 +246,12 @@ static int Demo(VDesk& v) {
     card(L"Notepad"); Sleep(1300); view(); Sleep(1300); card(L"CabinetWClass"); Sleep(1200); view(); Sleep(1300); Glide(900, 600, 700); Sleep(300); Press(); Until(false, 3000); Sleep(1000); return 0;
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc > 1 && !wcscmp(argv[1], L"--capture")) return CaptureMain(wcsstr(GetCommandLineW(), L"--capture"));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) g_stubborn = argv[2][0] == L'S'; if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
-    DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { Microsoft::WRL::ComPtr<IShellDesktop> d; printf("create desktop 0x%08X\n", (unsigned)v.m->CreateDesktop(&d)); Sleep(500); }
-    if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) { Microsoft::WRL::ComPtr<IShellDesktop> d; v.m->CreateDesktop(&d); } v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
+    DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { v.Create(); printf("create desktop 0x%08X\n", (unsigned)v.last); Sleep(500); v.List(l); }
+    if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) v.Create(); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
+    if (argc > 2 && !wcscmp(argv[1], L"keep")) { for (int i = (int)l.d.size(); i-- > std::max(1, _wtoi(argv[2]));) v.Remove(l.d[i].id); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
     if (argc > 2 && !wcscmp(argv[1], L"go")) { const int i = _wtoi(argv[2]) - 1; return i >= 0 && i < (int)l.d.size() && v.Switch(l.d[i].id) ? 0 : 1; }
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();

@@ -1,4 +1,4 @@
-﻿$v='D:\Program\VMware Workstation Pro\vmrun.exe';$cli='D:\Program\VMware Workstation Pro\vmcli.exe';$x='D:\tmp\desktop-recede-vm\recede.vmx'
+﻿$v='D:\Program\VMware Workstation Pro\vmrun.exe';$cli='D:\Program\VMware Workstation Pro\vmcli.exe';$x=if($env:DT_VM -eq '10'){'D:\Program\VM\vmware\desktop-tilt-vmw10\desktop-tilt-vmw10.vmx'}else{'D:\tmp\desktop-recede-vm\recede.vmx'}   # $env:DT_VM='10' before any test script: the Windows 10 one
 function G{ & $v -T ws -gu lab -gp 1111 @args 2>&1 | %{"$_"} }
 function Put($a,$b){G copyFileFromHostToGuest $x $a $b}
 function Get-G($a,$b){G copyFileFromGuestToHost $x $a $b}
@@ -17,3 +17,6 @@ function Shot($n){& $cli $x MKS captureScreenshot $n 2>&1|out-null;if(Test-Path 
 # hotkeys. "-Recording" is the special build (build.ps1 recording), with its settings window.
 function Deploy([switch]$Keys,[switch]$Recording){ $bin="$PSScriptRoot\..\$(if($Recording){'bin-recording'}else{'bin'})"; Put "$bin\DesktopTilt.exe" C:\r\DesktopTilt.exe; Put "$bin\DesktopTiltSettings.exe" C:\r\DesktopTiltSettings.exe
  $i="$env:TEMP\rg-tilt.ini"; $t=[IO.File]::ReadAllText("$bin\DesktopTilt.ini"); if(!$Keys){$t=$t -replace '(?m)^hotkey = [^#]*','hotkey = Ctrl+Alt+D, Ctrl+Alt+R, Ctrl+Shift+F9 ' -replace '(?m)^take_win_tab = 1','take_win_tab = 0'}; [IO.File]::WriteAllText($i,$t); Put $i C:\r\DesktopTilt.ini; ri $i }
+
+# Runs a program of C:\r on the guest's desktop with a time limit, and prints what it wrote
+function RunG([string]$exe,[string]$a='',[int]$sec=60){ PSG -I "`$p=Start-Process C:\r\$exe $(if($a){"'$a'"}) -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\r\out.txt; if(!`$p.WaitForExit($($sec*1000))){'TIME LIMIT'; `$p.Kill()}; gc C:\r\out.txt" }
