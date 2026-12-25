@@ -56,8 +56,24 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     else { hold = !g_visible || g_closing || NowMs() - picked < 700;   // on its way back counts as closed: this opens it again
         steps = 0; at = NowMs(); PostMessageW(g_hwnd, WM_HOTKEY, HK_TOGGLE, 0); } return 1;
 }
+// The wheel goes to the window that has the keyboard, unless Windows is set to scroll whatever the mouse is over (Settings,
+// Mouse, "Scroll inactive windows when hovering over them"; on unless someone turned it off), and the view never has the
+// keyboard. So while the view is up the wheel is taken on its way as well, and the window behind the view does not scroll
+// either. Only then: this one is called for every move of the mouse.
+static constexpr UINT kWheelHook = WM_APP + 40;   // to the hook thread: 1 take the wheel, 0 let go of it
+static LRESULT CALLBACK WheelHook(int code, WPARAM w, LPARAM l) {
+    if (code != HC_ACTION || w != WM_MOUSEWHEEL || !g_visible) return CallNextHookEx(nullptr, code, w, l);
+    const auto* m = (const MSLLHOOKSTRUCT*)l; RECT r; if (!GetWindowRect(g_hwnd, &r) || !PtInRect(&r, m->pt)) return CallNextHookEx(nullptr, code, w, l);   // over another monitor
+    PostMessageW(g_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, HIWORD(m->mouseData)), MAKELPARAM(m->pt.x, m->pt.y)); return 1;
+}
 static DWORD WINAPI HookThread(void* ok) {
-    MSG q; PeekMessageW(&q, nullptr, 0, 0, PM_NOREMOVE); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0); *(int*)ok = h ? 1 : -1; if (!h) return 0; MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); UnhookWindowsHookEx(h); return 0;
+    MSG q; PeekMessageW(&q, nullptr, 0, 0, PM_NOREMOVE); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0); *(int*)ok = h ? 1 : -1; if (!h) return 0; HHOOK wheel = nullptr; MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.hwnd || m.message != kWheelHook) { DispatchMessageW(&m); continue; }
+        if (m.wParam && !wheel) { wheel = SetWindowsHookExW(WH_MOUSE_LL, WheelHook, GetModuleHandleW(nullptr), 0); if (!wheel) Log(L"cannot take the wheel (%lu): it scrolls only where Windows sends it to the view", GetLastError()); }
+        else if (!m.wParam && wheel) { UnhookWindowsHookEx(wheel); wheel = nullptr; }
+    }
+    if (wheel) UnhookWindowsHookEx(wheel); UnhookWindowsHookEx(h); return 0;
 }
 static HANDLE g_hook; static DWORD g_hookId;
 static bool Hook(bool on) {   // true: it is there
@@ -75,7 +91,7 @@ static void NavKeys(bool on) {
 static void ViewKeys(bool on) {
     if (on) { if (!g_escOk) { g_escOk = RegisterHotKey(g_hwnd, HK_ESC, MOD_NOREPEAT, VK_ESCAPE) != 0; if (!g_escOk) Log(L"Esc is taken by another program; the watchdog polls it instead"); } }
     else { UnregisterHotKey(g_hwnd, HK_ESC); g_escOk = false; }
-    NavKeys(on);
+    NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0);
 }
 static void Toggle() {
     if (!g_visible) { std::wstring w; if (g_r.t.blockFs && FullscreenForeground(w)) { Log(L"ignored: full screen (%ls)", w.c_str()); return; } g_uiBeat = NowMs(); ViewKeys(true); } Post(CMD_TOGGLE);
