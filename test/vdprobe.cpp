@@ -12,7 +12,7 @@
 // vdprobe quick      Win+Tab, Tab again and again, before the view has gone; same settings
 // vdprobe grid       the grid layout with the keyboard: a lone Win, Win+Shift, the four directions, Q and E; same
 //                    settings, run in C:\r beside the settings file, which must say layout = tilt
-// vdprobe groups [tilt | pins | grid | back | many]   stacks of windows of one program, the second level of the grid and the keys of pinned windows; 2560x1440,
+// vdprobe groups [tilt | mouse | pins | grid | back | many]   stacks of windows of one program, the second level of the grid and the keys of pinned windows; 2560x1440,
 //                    default settings with the stacks (Deploy -Keys -Groups), no other window open. The other tests want none
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
@@ -226,7 +226,7 @@ static int Grid(VDesk& v) {
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
 }
 // Three windows of one program: this one's. All of them are one stack, in the middle of the column and of the grid.
-static int Groups(VDesk& v, const std::wstring& part) {   // part: tilt, pins, grid, back or many; empty: all of them, one after the other
+static int Groups(VDesk& v, const std::wstring& part) {   // part: tilt, mouse, pins, grid, back or many; empty: all of them, one after the other
     auto want = [&](const wchar_t* p) { return part.empty() || part == p; };
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, layout %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), LayoutInFile().c_str()); bad += !ok; fflush(stdout); };
     DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
@@ -246,8 +246,15 @@ static int Groups(VDesk& v, const std::wstring& part) {   // part: tilt, pins, g
     order(); Keys({VK_LWIN, VK_TAB}); Sleep(40); Keys({'S'}); Keys({'A'}); Keys({VK_SPACE}); check("tilt: S A Space in a hurry", done(G));
     order(); down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(600); down(VK_TAB, false); down(VK_TAB, true); Sleep(300); down(VK_LWIN, true); check("tilt: Win kept down, Tab Tab, still window by window", done(G));
     }
+    if (want(L"mouse")) {   // the keys and the mouse together: what was used last has the one card that stands out
+    order(); open(); tap('S'); tap('A'); hover(strip(2)); shot("mouse-after-keys"); tap(VK_SPACE); check("tilt: S A, the mouse to the third, Space: the third", done(S)); SetCursorPos(away.x, away.y);
+    order(); open(); hover(mid); tap('S'); tap('A'); Sleep(500); shot("keys-after-mouse"); tap(VK_SPACE); check("tilt: the mouse lies on the first, S A Space: the second", done(G));
+    order(); open(); { hover(mid); hover(strip(1)); tap('S'); tap('S'); tap('A'); POINT p; GetCursorPos(&p); SetCursorPos(p.x + 2, p.y); Sleep(300); tap(VK_SPACE); } check("tilt: a nudge of the mouse takes nothing from the keys", done(S)); SetCursorPos(away.x, away.y);
+    order(); open(); hover(mid); hover(strip(2)); tap('D'); tap(VK_SPACE); check("tilt: the mouse on the third, D Space: on from there, the second", done(G)); SetCursorPos(away.x, away.y);
+    order(); down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(900); down(VK_TAB, false); down(VK_TAB, true); Sleep(200); hover(mid); hover(strip(2)); down(VK_LWIN, true); check("tilt: Win kept down, Tab Tab, the mouse to the third, Win let go: still the second", done(G)); SetCursorPos(away.x, away.y);
+    }
     if (want(L"pins")) {   // the keys of pinned windows: the green one is pinned
-    order(); SetCursorPos(away.x, away.y); open(); hover(mid); { const POINT q = OnScreen(false, -w / 2 - 61, -262 / 2 + 22); hover(q); Click(q.x, q.y); } Sleep(900); check("tilt: the pin of a window that is spread out", Up() && IsWindow(G)); SetCursorPos(away.x, away.y); Sleep(700); shot("pinned");
+    order(); SetCursorPos(away.x, away.y); open(); hover(mid); { const POINT q = OnScreen(false, -step + w / 2 - 61, -262 / 2 + 22); hover(strip(1)); hover(q); Click(q.x, q.y); } Sleep(900); check("tilt: the pin of a window that is spread out", Up() && IsWindow(G)); SetCursorPos(away.x, away.y); Sleep(700); shot("pinned");
     tap('S'); tap('A'); tap('A'); shot("pin-keys"); tap(VK_SPACE); check("S A A Space: past the stack, the pinned column", done(G)); Front(R); open(); for (char k : {'S', 'A', 'A', 'A', 'D'}) tap((WORD)k); tap(VK_SPACE); check("S A A A D Space: and back to the stack", done(R)); open();
     tap('1'); check("1: the pinned window", done(G)); Front(R); Keys({VK_LWIN, VK_TAB}); Sleep(40); Keys({'1'}); check("1 in a hurry", done(G)); Front(R);
     down(VK_LWIN, false); down(VK_TAB, false); down(VK_TAB, true); Sleep(500); down('1', false); down('1', true); Sleep(100); down(VK_LWIN, true); check("1 with Win kept down", done(G)); Front(R);
