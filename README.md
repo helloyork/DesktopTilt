@@ -2,6 +2,8 @@
 
 # DesktopTilt
 
+> **Unofficial contribution preview.** This branch contains proposed changes to upstream DesktopTilt. Release links still refer to the original project, not these changes. No new binaries are published here.
+
 [简体中文](README.zh-CN.md)
 
 Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside, still live, and makes room for your open windows on the right and your virtual desktops below. Pick one, and the desktop comes forward again with it. Or have the windows themselves fly out of their places and line up in front of a desktop that steps back and blurs.
@@ -9,6 +11,8 @@ Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside
 For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004 or later (tried on 22H2). In English or Simplified Chinese: the language Windows is displayed in, or the one chosen in Settings. [Download](https://github.com/helloyork/DesktopTilt/releases/latest)
 
 ## Features
+
+- Optional Alt+Tab window picker: enable **Alt+Tab** in Settings. Press and hold Alt, cycle with Tab / Shift+Tab, and release Alt to switch. Esc cancels; hover selects a card; its × or middle click requests a normal close. Ctrl+Alt+Tab stays with Windows. Alt+Tab interception is off by default.
 
 - **Live**: the desktop goes on moving while it stands back, and so do the window cards. It starts and ends exactly on what is on your screen.
 - **Windows**: a click on a card switches to that window, minimized ones included. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
@@ -45,7 +49,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 
 - The installer isn't signed yet, so Windows may say **Windows protected your PC**: select **More info**, then **Run anyway**. The administrator prompt shows an unknown publisher for the same reason. `SHA256SUMS.txt` in each release has the checksum of the installer.
 - The files go to `%ProgramFiles%\DesktopTilt`; DesktopTilt appears in the Start menu and in Settings > Apps.
-- Once installed, it starts at sign-in with administrator rights and without a prompt, so that Win+Tab also works while an app that runs as administrator is in front. To keep it from starting with Windows, turn off **Start at sign-in** in the installer.
+- The installer registers an on-demand task with the highest available privilege. Start at sign-in is **off by default** for a fresh install; an update preserves the existing choice. The portable program can be run as an ordinary user without installing a task.
 - Update: run the installer of the new version and select **Update**. Your settings stay.
 - Uninstall: in Settings > Apps. This also removes the settings.
 

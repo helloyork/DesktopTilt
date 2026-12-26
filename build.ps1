@@ -1,4 +1,4 @@
-# Builds only; keeps off physical core 0 and below normal priority.
+# Builds without assuming a particular number of CPU cores.
 param([string]$What='')
-$p = Get-Process -Id $PID; $p.ProcessorAffinity = 0xFFFFFC; $p.PriorityClass = 'BelowNormal'
+try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
 & "$PSScriptRoot\build.cmd" $What; exit $LASTEXITCODE

@@ -3,80 +3,137 @@
 // because the file is read again right before every write.
 #pragma once
 #include <windows.h>
+#include <aclapi.h>
+#pragma comment(lib, "advapi32.lib")
 #include <map>
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
+#include "ini_text.h"
 
-struct IniFile {
+struct IniFile : IniText {
     std::wstring path; std::string shipped;                 // the file as it ships: the defaults
     std::vector<std::string> lines; bool bom = false, crlf = false; FILETIME stamp{};
+    std::wstring loadedPath; uint64_t bytes = 0; bool loaded = false;
     std::map<std::string, std::string> pending;             // changed here, not written yet
 
-    static std::string Trim(const std::string& s) { const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n"); return a == std::string::npos ? "" : s.substr(a, b - a + 1); }
-    static bool Split(const std::string& l, std::string& key, std::string& val, size_t* at = nullptr, size_t* end = nullptr) {   // the program's own rules: "#" and ";" start a comment
-        size_t c = l.find_first_of("#;"); if (c == std::string::npos) c = l.size(); const size_t e = l.find('='); if (e == std::string::npos || e >= c) return false;
-        key = Trim(l.substr(0, e)); val = Trim(l.substr(e + 1, c - e - 1)); if (at) *at = e + 1; if (end) *end = c; return !key.empty();
-    }
-    static std::vector<std::string> Lines(std::string t, bool* bom = nullptr, bool* crlf = nullptr) {
-        const bool b = t.compare(0, 3, "\xEF\xBB\xBF") == 0; if (b) t.erase(0, 3); if (bom) *bom = b; if (crlf) *crlf = t.find("\r\n") != std::string::npos;
-        std::vector<std::string> v; size_t i = 0; while (i <= t.size()) { size_t e = t.find('\n', i); if (e == std::string::npos) e = t.size(); std::string l = t.substr(i, e - i); if (!l.empty() && l.back() == '\r') l.pop_back(); v.push_back(l); i = e + 1; } return v;
-    }
-    static bool Find(const std::vector<std::string>& v, const std::string& key, std::string& val) { bool f = false; std::string k, x; for (auto& l : v) if (Split(l, k, x) && k == key) { val = x; f = true; } return f; }   // the last one counts
-    static bool Read(const std::wstring& p, std::string& out, FILETIME* t) {
-        for (int i = 0; i < 20; ++i) {
-            HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    static constexpr size_t kIniLimit = 4 * 1024 * 1024;
+    static bool Read(const std::wstring& p, std::string& out, FILETIME* t, size_t limit = 64 * 1024 * 1024) {
+        for (int i = 0; i < 6; ++i) {
+            // Deny in-place writes while reading, but permit atomic replacement by an editor.
+            HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
             if (f == INVALID_HANDLE_VALUE) { if (GetLastError() != ERROR_SHARING_VIOLATION) return false; Sleep(25); continue; }
-            out.clear(); char b[4096]; DWORD n = 0; bool ok; while ((ok = ReadFile(f, b, sizeof b, &n, nullptr) != 0) && n) out.append(b, n); if (t) GetFileTime(f, nullptr, nullptr, t); CloseHandle(f); return ok;
+            LARGE_INTEGER size{}; FILETIME time{};
+            if (!GetFileSizeEx(f, &size) || size.QuadPart < 0 || (uint64_t)size.QuadPart > limit || !GetFileTime(f, nullptr, nullptr, &time)) { CloseHandle(f); return false; }
+            std::string data; data.reserve((size_t)size.QuadPart); char b[8192]; DWORD n = 0; bool ok = true;
+            while ((ok = ReadFile(f, b, sizeof b, &n, nullptr) != 0) && n) {
+                if (n > limit || data.size() > limit - n) { ok = false; break; }
+                data.append(b, n);
+            }
+            CloseHandle(f);
+            if (!ok || data.size() != (size_t)size.QuadPart) return false;
+            if (t) *t = time; out.swap(data); return true;
         }
         return false;
     }
-    bool Load() { std::string t; const bool ok = Read(path, t, &stamp); if (!ok) t = shipped; lines = Lines(t, &bom, &crlf); return ok; }
-    bool ChangedOutside() const { WIN32_FILE_ATTRIBUTE_DATA d{}; return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &stamp) != 0; }
+    bool Load() {
+        std::string t; FILETIME time{}; const bool ok = Read(path, t, &time, kIniLimit);
+        // A temporary sharing or read error must not reset the UI to defaults.
+        // Keep the previous good snapshot only for the same file.
+        if (!ok && loaded && loadedPath == path) return false;
+        if (!ok) t = shipped;
+        lines = Lines(t, &bom, &crlf); loaded = ok; loadedPath = path;
+        stamp = time; bytes = t.size(); return ok;
+    }
+    bool ChangedOutside() const {
+        WIN32_FILE_ATTRIBUTE_DATA d{};
+        return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) &&
+            (!loaded || loadedPath != path || CompareFileTime(&d.ftLastWriteTime, &stamp) != 0 ||
+             ((uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow) != bytes);
+    }
 
     std::string Default(const std::string& key) const { std::string v; Find(Lines(shipped), key, v); return v; }
+    LegacyKeys OldHotkeys() const { std::string list; Find(lines, "hotkey", list); return ParseLegacyKeys(list); }
     std::string Get(const std::string& key) const {
         if (auto i = pending.find(key); i != pending.end()) return i->second;
-        std::string v; const bool has = Find(lines, key, v);
-        if (key == "hotkey" || key == "hotkey_spare") {      // older files: one list, with Win+Tab in it
-            std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) {
-                std::vector<std::string> k; size_t i = 0; while (i <= list.size()) { size_t e = list.find(',', i); if (e == std::string::npos) e = list.size(); const std::string x = Trim(list.substr(i, e - i)); if (!x.empty() && x != "Win+Tab") k.push_back(x); i = e + 1; }
-                const size_t at = key == "hotkey" ? 0 : 1; return at < k.size() ? k[at] : ""; } }
-        return has ? v : Default(key);
+        // The same migration rules as installer Merge; do not build a second list.
+        if (key == "hotkey" || key == "hotkey_spare")
+            if (auto k = OldHotkeys(); k.list) return key == "hotkey" ? k.first : k.second;
+        std::string v; return Find(lines, key, v) ? v : Default(key);
     }
     void Set(const std::string& key, const std::string& val) {
-        if (key == "hotkey" || key == "hotkey_spare") { std::string list; if (Find(lines, "hotkey", list) && list.find(',') != std::string::npos) for (const char* k : {"hotkey", "hotkey_spare"}) if (!pending.count(k)) pending[k] = Get(k); }
+        if (key == "hotkey" || key == "hotkey_spare") if (auto k = OldHotkeys(); k.list) {
+            pending.try_emplace("hotkey", std::move(k.first)); pending.try_emplace("hotkey_spare", std::move(k.second));
+        }
         pending[key] = val;
     }
-    static void Put(std::vector<std::string>& v, const std::vector<std::string>& ship, const std::string& key, const std::string& val) {
-        std::string k, x; size_t a = 0, e = 0; int at = -1; for (size_t i = 0; i < v.size(); ++i) if (Split(v[i], k, x) && k == key) at = (int)i;
-        std::string l = key + " = "; if (at >= 0) l = v[at]; else for (auto& s : ship) if (Split(s, k, x) && k == key) l = s;
-        if (!Split(l, k, x, &a, &e)) a = e = l.size(); const std::string tail = l.substr(e); std::string head = l.substr(0, a) + (val.empty() ? "" : " " + val);
-        if (!tail.empty()) head.append(head.size() + 1 < e ? e - head.size() : 1, ' ');      // the comment stays where it was
-        l = head + tail; if (at >= 0) v[at] = l; else { while (!v.empty() && v.back().empty()) v.pop_back(); v.push_back(l); v.push_back(""); }
+    // Serialize the two DesktopTilt writers (settings and renderer's layout save). A unique
+    // staging path cannot collide with the setup program's .new or another process's probe.
+    struct WriteLock {
+        HANDLE h = CreateMutexW(nullptr, FALSE, L"Global\\DesktopTilt.ini.writer");
+        bool held = false;
+        WriteLock() { if (h) { const DWORD r = WaitForSingleObject(h, 250); held = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED; } }
+        ~WriteLock() { if (held) ReleaseMutex(h); if (h) CloseHandle(h); }
+    };
+    static std::wstring TempPath(const std::wstring& path) {
+        static std::atomic<unsigned long> seq{0};
+        return path + L".new." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64()) + L"." + std::to_wstring(++seq);
     }
-    // An update: the new file, with its comments and entries, and the values the old one had for them; entries that are gone, are gone. The only
-    // place where the rules for older files are written down; test\setup.ps1 has the cases.
-    static std::string Merge(const std::string& old, const std::string& fresh) {
-        std::map<std::string, std::string> have; std::string k, x; for (auto& l : Lines(old)) if (Split(l, k, x)) have[k] = x;
-        if (have["hotkey"].find(',') != std::string::npos) {   // it used to be a list, with Win+Tab in it
-            bool tab = false; std::vector<std::string> v; const std::string list = have["hotkey"]; for (size_t i = 0; i <= list.size();) { size_t e = list.find(',', i); if (e == std::string::npos) e = list.size(); const std::string t = Trim(list.substr(i, e - i)); i = e + 1; if (t == "Win+Tab") tab = true; else if (!t.empty()) v.push_back(t); }
-            if (!have.count("take_win_tab")) have["take_win_tab"] = tab ? "1" : "0"; have["hotkey"] = v.empty() ? "" : v[0]; have["hotkey_spare"] = v.size() > 1 ? v[1] : "";
-        } else if (have["hotkey"].empty() && !Has(old, "hotkey")) have.erase("hotkey");
-        bool bom, crlf; auto v = Lines(fresh, &bom, &crlf); const auto ship = v; for (auto& h : have) if (Find(ship, h.first, x) && x != h.second) Put(v, ship, h.first, h.second);
-        // Left and right used to change the desktop in the tilt layout, before there were keys for that alone. Where they were set to what are
-        // now those, the desktops keep the keys, and left and right get their usual ones, unless something else has them.
-        const char* view[] = {"key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right"}; auto now = [&](const std::string& n) { std::string s; Find(v, n, s); return s; };
-        for (const char* side : {"key_left", "key_right"}) if (const std::string s = now(side); !s.empty() && (s == now("key_desk_left") || s == now("key_desk_right"))) { std::string d; Find(ship, side, d); for (const char* o : view) if (o != std::string(side) && now(o) == d) d = ""; Put(v, ship, side, d); }
-        std::string t = bom ? "\xEF\xBB\xBF" : ""; for (size_t i = 0; i < v.size(); ++i) { t += v[i]; if (i + 1 < v.size()) t += crlf ? "\r\n" : "\n"; } return t;
+    static bool SameVersion(const std::wstring& path, bool existed, FILETIME time, size_t size) {
+        WIN32_FILE_ATTRIBUTE_DATA d{};
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) {
+            const DWORD e = GetLastError(); return !existed && (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND);
+        }
+        const uint64_t bytes = (uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        return existed && !(d.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && bytes == size && !CompareFileTime(&time, &d.ftLastWriteTime);
     }
-    static bool Has(const std::string& text, const std::string& key) { std::string v; return Find(Lines(text), key, v); }
-    // All or nothing: written beside the file, then put in its place.
+    // Preserve existing security when replacing the configuration, especially when the
+    // elevated installation is edited through a different administrator account.
+    static bool CopySecurity(const std::wstring& from, const std::wstring& to) {
+        PSID owner = nullptr, current = nullptr; PACL dacl = nullptr; PSECURITY_DESCRIPTOR src = nullptr, dst = nullptr;
+        DWORD e = GetNamedSecurityInfoW(const_cast<wchar_t*>(from.c_str()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &src);
+        if (e == ERROR_SUCCESS) e = GetNamedSecurityInfoW(const_cast<wchar_t*>(to.c_str()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &current, nullptr, nullptr, nullptr, &dst);
+        SECURITY_DESCRIPTOR_CONTROL control = 0; DWORD revision = 0;
+        if (e == ERROR_SUCCESS && src && owner && current && GetSecurityDescriptorControl(src, &control, &revision)) {
+            SECURITY_INFORMATION change = DACL_SECURITY_INFORMATION | ((control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+            if (!EqualSid(owner, current)) change |= OWNER_SECURITY_INFORMATION;
+            e = SetNamedSecurityInfoW(const_cast<wchar_t*>(to.c_str()), SE_FILE_OBJECT, change, (change & OWNER_SECURITY_INFORMATION) ? owner : nullptr, nullptr, dacl, nullptr);
+        } else if (e == ERROR_SUCCESS) e = ERROR_INVALID_SECURITY_DESCR;
+        LocalFree(src); LocalFree(dst); return e == ERROR_SUCCESS;
+    }
+    // All or nothing for a normal completed write: preserve the other writer's changes and
+    // never turn a transient read failure into replacement by the shipped defaults.
     bool Save() {
-        if (pending.empty()) return true; Load(); const auto ship = Lines(shipped); for (auto& p : pending) Put(lines, ship, p.first, p.second);
-        std::string t = bom ? "\xEF\xBB\xBF" : ""; for (size_t i = 0; i < lines.size(); ++i) { t += lines[i]; if (i + 1 < lines.size()) t += crlf ? "\r\n" : "\n"; }
-        const std::wstring tmp = path + L".new"; HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
+        if (pending.empty()) return true;
+        WriteLock lock; if (!lock.held) return false;
+        const DWORD attr = GetFileAttributesW(path.c_str());
+        const DWORD attrErr = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        const bool existed = attr != INVALID_FILE_ATTRIBUTES;
+        if ((existed && (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) ||
+            (!existed && attrErr != ERROR_FILE_NOT_FOUND && attrErr != ERROR_PATH_NOT_FOUND)) return false;
+        std::string original; FILETIME time{}; if (existed && !Read(path, original, &time, kIniLimit)) return false;
+        const auto ship = Lines(shipped); bool outBom = false, outCRLF = false;
+        auto next = Lines(existed ? original : shipped, &outBom, &outCRLF);
+        for (auto& p : pending) Put(next, ship, p.first, p.second);
+        const std::string t = Join(next, outBom, outCRLF);
+        if (t.size() > kIniLimit) return false;
+        const std::wstring tmp = TempPath(path);
+        HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
         DWORD n = 0; bool ok = WriteFile(f, t.data(), (DWORD)t.size(), &n, nullptr) && n == t.size() && FlushFileBuffers(f); CloseHandle(f);
-        for (int i = 0; ok && !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); ++i) { if (i == 40) { ok = false; break; } Sleep(25); }   // the program may be reading it
-        if (!ok) { DeleteFileW(tmp.c_str()); return false; } pending.clear(); Load(); return true;
+        if (ok && existed) ok = CopySecurity(path, tmp);
+        // Another editor may have changed/replaced the original while we wrote our temporary file.
+        // Recheck on each retry, so it is never intentionally overwritten with a stale snapshot.
+        bool moved = false;
+        for (int i = 0; ok && i < 8; ++i) {
+            if (!SameVersion(path, existed, time, original.size())) break;
+            if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { moved = true; break; }
+            Sleep(25);
+        }
+        if (!moved) { DeleteFileW(tmp.c_str()); return false; }
+        pending.clear(); lines = std::move(next); bom = outBom; crlf = outCRLF;
+        loaded = true; loadedPath = path; bytes = t.size();
+        WIN32_FILE_ATTRIBUTE_DATA d{}; if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) stamp = d.ftLastWriteTime;
+        return true;
     }
 };
