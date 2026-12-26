@@ -31,8 +31,12 @@ static IniFile g_ini;
 
 static std::wstring W(const std::string &s) { std::wstring o((size_t)MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &o[0], (int)o.size()); return o; }
 static std::string U(const std::wstring &s) { std::string o((size_t)WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr), 0); WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), &o[0], (int)o.size(), nullptr, nullptr); return o; }
-static std::wstring Dir() { wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); std::wstring s = p; return s.substr(0, s.find_last_of(L'\\') + 1); }
-static HWND Program() { return FindWindowW(kOverlayClass, nullptr); }
+static std::wstring Dir() { return ModuleDir(); }
+static HWND Program() {
+    const HWND h = FindWindowW(kOverlayClass, nullptr); DWORD pid = 0; if (!h || !GetWindowThreadProcessId(h, &pid)) return nullptr;
+    const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return nullptr;
+    const bool match = ProcessHasPath(p, Dir() + L"DesktopTilt.exe"); CloseHandle(p); return match ? h : nullptr;
+}
 
 // ---------------------------------------------------------------- a row of a page
 
@@ -120,7 +124,7 @@ static const KeyItem kKeys[] = {
     { "record_key", {L"开始或停止录制", L"Start or stop recording"}, {L"全局快捷键；也可通过托盘菜单操作", L"Global shortcut. Also available from the tray icon menu"}, Role::Global },
 #endif
 };
-enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, Mbps, Rate };
+enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, Mbps, MiB, Seconds, Rate };
 struct NumItem { const char *key; Txt title, detail; float lo, hi, step; Show show; };
 static const NumItem kNums[] = {
     { "a_scale", {L"缩放比例", L"Size"}, {L"", L""}, .3f, 1, .01f, Show::Percent },
@@ -161,11 +165,16 @@ static const NumItem kNums[] = {
 #endif
     { "idle_max_fps", {L"静止时的最高帧率", L"Maximum frame rate when still"}, {L"动画结束后，仅在桌面内容变化时刷新", L"After an animation, updates only when the desktop changes"}, 10, 240, 5, Show::Fps },
     { "card_update_ms", {L"窗口卡片刷新间隔", L"Window card refresh interval"}, {L"间隔越短，画面越流畅，显卡占用越高", L"Shorter intervals look smoother and use more of the GPU"}, 0, 500, 1, Show::Ms },
+    { "inactive_card_update_ms", {L"其他桌面窗口刷新间隔", L"Other desktops: refresh interval"}, {L"非当前桌面的窗口降低刷新率，切回时恢复", L"Lower refresh rate for offscreen desktops; restores on switching."}, 0, 2000, 10, Show::Ms },
+    { "idle_release_s", {L"后台显存释放等待时间", L"Idle GPU memory release delay"}, {L"久未打开时释放较大的渲染缓存；0 为始终保持预热", L"Release large render caches after inactivity. 0 keeps them warm."}, 0, 600, 10, Show::Seconds },
+    { "capture_budget_mib", {L"窗口捕获显存预算", L"Window capture memory budget"}, {L"估算值，超出预算的窗口显示图标；0 为不限制", L"Estimated budget; extra windows use icons. 0 is unlimited."}, 0, 8192, 64, Show::MiB },
     { "hdr_card_gain", {L"HDR 窗口卡片亮度", L"Window card brightness in HDR"}, {L"仅在显示器启用 HDR 时生效", L"Applies only when HDR is on for the display"}, .3f, 3, .05f, Show::Rate },
 };
 struct SwitchItem { const char *key; Txt title, detail; };
 static const SwitchItem kSwitches[] = {
+    { "enable_global_hook", {L"启用全局键盘及鼠标钩子", L"Enable global keyboard and mouse hooks"}, {L"关闭后使用备用快捷键，Win+Tab 保留系统行为；部分手势与滚轮功能不可用", L"Off uses registered shortcuts; system Win+Tab is restored and some gestures/wheel behavior are unavailable."} },
     { "take_win_tab", {L"使用 Win+Tab 打开概览", L"Open the overview with Win+Tab"}, {L"关闭后，Win+Tab 将打开系统任务视图", L"When this is off, Win+Tab opens Task View in Windows"} },
+    { "take_alt_tab", {L"使用 Alt+Tab 美化窗口切换（实验）", L"Use Alt+Tab for window switching (experimental)"}, {L"需启用全局钩子。关闭此项即恢复系统 Alt+Tab。", L"Requires global hooks. Off restores native Alt+Tab."} },
     { "pin_digits", {L"用数字键切换到固定窗口", L"Switch to pinned windows with the number keys"}, {L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"} },
     { "group_windows", {L"聚合同一程序的窗口", L"Group windows of the same app"}, {L"倾斜布局中将鼠标移到卡片上展开，阵列布局中单击展开", L"Point at a group to spread it out in the tilt layout; select it in the grid layout"} },
     { "live", {L"实时预览", L"Live preview"}, {L"关闭后，仅显示打开概览时的静态画面", L"When this is off, the overview shows a still picture from when it opened"} },
@@ -183,7 +192,7 @@ static std::wstring Said(const NumItem &n, float v) {
     case Show::Percent: { const float p = v * 100; _snwprintf_s(b, _TRUNCATE, std::fabs(p - std::round(p)) < .02f ? L"%.0f%%" : L"%.1f%%", p); break; }
     case Show::Bounce: if (v > .995f) return TR(L"无", L"None"); _snwprintf_s(b, _TRUNCATE, L"%.0f%%", (1 - v) * 100); break;
     case Show::Ms: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 毫秒", L"%.0f ms"), v); break; case Show::Px: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 像素", L"%.0f px"), v); break; case Show::Degree: _snwprintf_s(b, _TRUNCATE, L"%.0f°", v); break;
-    case Show::Fps: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Mbps: _snwprintf_s(b, _TRUNCATE, L"%.0f Mbps", v); break; case Show::Rate: _snwprintf_s(b, _TRUNCATE, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: _snwprintf_s(b, _TRUNCATE, L"%.2f", v); } return b;
+    case Show::Fps: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Seconds: if (v == 0) return TR(L"始终预热", L"Keep warm"); _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 秒", L"%.0f s"), v); break; case Show::MiB: if (v == 0) return TR(L"不限制", L"Unlimited"); _snwprintf_s(b, _TRUNCATE, L"%.0f MiB", v); break; case Show::Mbps: _snwprintf_s(b, _TRUNCATE, L"%.0f Mbps", v); break; case Show::Rate: _snwprintf_s(b, _TRUNCATE, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: _snwprintf_s(b, _TRUNCATE, L"%.2f", v); } return b;
 }
 
 // Why a key cannot be used here; empty when it can. `fits` is it as it goes into the file.
@@ -195,11 +204,12 @@ static std::wstring Refuse(const KeyItem &it, Key k, HWND wnd, std::string &fits
     if (it.role == Role::Hold && (k.mod & ~(UINT)MOD_SHIFT)) return TR(L"仅支持单个按键，或 Shift 与单个按键的组合", L"Use a single key, or Shift with a single key");
     if (it.role == Role::Global && !(k.mod & ~(UINT)MOD_SHIFT) && !(k.vk >= VK_F1 && k.vk <= VK_F24)) return TR(L"须包含 Ctrl、Alt 或 Win，以免在输入文字时误触发", L"Include Ctrl, Alt or Win, so that typing does not trigger it");
     if (it.role != Role::Hold && k.mod == MOD_WIN && k.vk == VK_TAB) return TR(L"Win+Tab 由上方的开关控制", L"Win+Tab is controlled by the switch above");
+    if (it.role != Role::Hold && (k.mod == MOD_ALT || k.mod == (MOD_ALT | MOD_SHIFT)) && k.vk == VK_TAB) return TR(L"Alt+Tab 由上方的实验开关控制", L"Alt+Tab is controlled by the experimental switch above");
     for (auto &o : kKeys) { if (&o == &it || (o.role == Role::Hold) != (it.role == Role::Hold)) continue; UINT m, v; if (ParseKey(g_ini.Get(o.key), m, v) && m == k.mod && v == k.vk) return std::wstring(TR(L"已用于“", L"Already used for \u201C")) + o.title.get() + L"\u201D"; }
     if (it.role == Role::Global && !g_ours.count(fits)) { if (!RegisterHotKey(wnd, 99, k.mod | MOD_NOREPEAT, k.vk) || (k.mod == (MOD_CONTROL | MOD_ALT) && k.vk == 'J')) { UnregisterHotKey(wnd, 99); return KeyBox::Nice(fits) + TR(L" 已被系统或其他程序占用", L" is in use by Windows or another app"); } UnregisterHotKey(wnd, 99); }
     return L"";
 }
-static bool CanOpen(bool tab, const std::string &a, const std::string &b) { return tab || !a.empty() || !b.empty(); }
+static bool CanOpen(bool tab, const std::string &a, const std::string &b) { return (tab && g_ini.Get("enable_global_hook") != "0") || !a.empty() || !b.empty(); }
 
 // ---------------------------------------------------------------- the line that says a change was saved
 
@@ -232,7 +242,7 @@ struct Settings : Window {
 
     // ---- values
     void Set(const std::string &key, const std::string &v) { if (g_ini.Get(key) == v) return; g_ini.Set(key, v); saveLater.Start(this, 400, [this] { if (capture) return; Save(); }); Sync(); }
-    void Save() { saveLater.Stop(); if (g_ini.pending.empty()) return; if (g_ini.Save()) toast->Say(TR(L"已保存", L"Saved")); else toast->Say(TR(L"保存失败，无法写入 ", L"Your changes could not be saved to ") + g_ini.path, true); }
+    bool Save() { saveLater.Stop(); if (g_ini.pending.empty()) return true; if (g_ini.Save()) { toast->Say(TR(L"已保存", L"Saved")); return true; } toast->Say(TR(L"保存失败，无法写入 ", L"Your changes could not be saved to ") + g_ini.path, true); return false; }
     void Bind(std::function<void()> f) { f(); syncs.push_back(std::move(f)); }
     // Every text is made with its control, so another language is another set of controls: built again on
     // the same page, once the list that was just used has gone.
@@ -247,7 +257,7 @@ struct Settings : Window {
         const SwitchItem *it = nullptr; for (auto &k : kSwitches) if (!strcmp(k.key, key)) it = &k; Row *r = Line(s, it->title.get(), it->detail.get());
         auto *w = r->Set(new ToggleSwitch(L"", On(key), nullptr));
         w->onChange = [this, key, r, w](bool on) {
-            if (!strcmp(key, "take_win_tab") && !CanOpen(on, g_ini.Get("hotkey"), g_ini.Get("hotkey_spare"))) { w->on = true; r->Say(TR(L"请先设置下方的快捷键，否则将无法打开概览", L"Set a shortcut below first, or the overview cannot be opened")); return; }
+            if (((!strcmp(key, "take_win_tab") && !CanOpen(on, g_ini.Get("hotkey"), g_ini.Get("hotkey_spare"))) || (!strcmp(key, "enable_global_hook") && !on && g_ini.Get("hotkey").empty() && g_ini.Get("hotkey_spare").empty()))) { w->on = true; r->Say(TR(L"请先设置下方的快捷键，否则将无法打开概览", L"Set a shortcut below first, or the overview cannot be opened")); return; }
             r->Quiet(); Set(key, on ? "1" : "0"); };
         Bind([w, key] { w->on = On(key); }); return r;
     }
@@ -267,7 +277,7 @@ struct Settings : Window {
         Bind([w, x, r, it] { w->value = g_ini.Get(it->key); r->Enable(it->role != Role::Hold || On("take_win_tab")); x->enabled = r->enabled && !w->value.empty(); }); return r;
     }
     void Try(ScrollView *s) {
-        Row *r = Line(s, TR(L"预览效果", L"Try it out"), TR(L"打开概览以查看当前设置；单击桌面预览或按 Esc 返回", L"Opens the overview with these settings. Select the desktop preview or press Esc to return")); r->Set(new Button(TR(L"预览", L"Preview"), ButtonStyle::Accent, [this, r] { Save(); HWND h = Program(); if (!h) { Start(); r->Say(TR(L"DesktopTilt 未运行，正在启动，请稍后重试", L"DesktopTilt was not running and is starting now. Try again in a moment")); return; } PostMessageW(h, WM_APP_COMMAND, kCommandToggle, 0); }));
+        Row *r = Line(s, TR(L"预览效果", L"Try it out"), TR(L"打开概览以查看当前设置；单击桌面预览或按 Esc 返回", L"Opens the overview with these settings. Select the desktop preview or press Esc to return")); r->Set(new Button(TR(L"预览", L"Preview"), ButtonStyle::Accent, [this, r] { if (!Save()) return; HWND h = Program(); if (!h) { if (FindWindowW(kOverlayClass, nullptr)) { r->Say(TR(L"请先退出另一个 DesktopTilt 实例", L"Exit the other DesktopTilt instance first.")); return; } Start(); r->Say(TR(L"DesktopTilt 未运行，正在启动，请稍后重试", L"DesktopTilt was not running and is starting now. Try again in a moment")); return; } PostMessageW(h, WM_APP_COMMAND, kCommandToggle, 0); }));
     }
     void Reset(ScrollView *s, std::vector<std::string> keys) {
         s->Add(new Label(L"", TextRole::Caption)); auto *line = s->Add(new View()); auto *l = new RowLayout(); line->SetLayout(l); s->Add(new Label(L"", TextRole::Caption));
@@ -288,10 +298,10 @@ struct Settings : Window {
     // ---- pages
     void Build() {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
-        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
+        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "enable_global_hook"); Switch(s, "take_win_tab"); Switch(s, "take_alt_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
           s->Add(new Heading(TR(L"概览中的操作", L"In the overview"))); for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k); Switch(s, "pin_digits");
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
-          Reset(s, { "take_win_tab", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
+          Reset(s, { "enable_global_hook", "take_win_tab", "take_alt_tab", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
           { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); } Switch(s, "group_windows"); all.push_back("group_windows");
@@ -306,7 +316,7 @@ struct Settings : Window {
           s->Add(new Label(TR(L"录制内容包含鼠标指针，不包含声音。", L"Recordings include the mouse pointer but no sound."), TextRole::Caption))->secondary = true; Reset(s, { "record_key", "record_fps", "record_mbps", "record_folder" }); }
 #endif
         { auto *s = Page(glyph::kSettings, TR(L"高级", L"Advanced")); Switch(s, "live"); Row *r = Line(s, TR(L"全屏程序运行时", L"When a full-screen app is in front"), TR(L"概览无法显示在独占全屏的程序上方", L"The overview cannot appear over apps in exclusive full screen")); auto *w = r->Set(new DropDown({ TR(L"始终允许打开", L"Always open"), TR(L"独占全屏时不打开", L"Not in exclusive full screen"), TR(L"任何全屏时不打开", L"Not in any full screen") }, 0, [this](int i) { Set("block_fullscreen", std::to_string(i)); })); Bind([w] { w->selected = std::clamp(atoi(g_ini.Get("block_fullscreen").c_str()), 0, 2); });
-          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "hdr_card_gain", "own_pointer", "block_injected" }); }
+          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "inactive_card_update_ms"); Number(s, "idle_release_s"); Number(s, "capture_budget_mib"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "inactive_card_update_ms", "idle_release_s", "capture_budget_mib", "hdr_card_gain", "own_pointer", "block_injected" }); }
         { auto *s = Page(glyph::kInfo, TR(L"关于", L"About"));
           Row *g = Line(s, TR(L"语言", L"Language"), TR(L"Language", L"\u8BED\u8A00")); auto *w = g->Set(new DropDown({ TR(L"跟随系统", L"Use Windows language"), L"\u7B80\u4F53\u4E2D\u6587", L"English" }, 0, [this](int i) { Set("language", kLanguages[i]); })); Bind([w] { const std::string l = g_ini.Get("language"); w->selected = l == "zh" ? 1 : l == "en" ? 2 : 0; });
           Row *r = Line(s, L"DesktopTilt"); auto *b = r->Set(new Button(TR(L"启动", L"Start"), ButtonStyle::Standard, [] { Start(); })); Bind([this, r, b] { r->detail = (running ? TR(L"正在运行", L"Running") : TR(L"未运行", L"Not running")) + std::wstring(L"  ·  " L"" DT_VERSION); b->visible = !running; r->content = running ? nullptr : b; });
@@ -314,7 +324,7 @@ struct Settings : Window {
           file(TR(L"配置文件", L"Settings file"), L"DesktopTilt.ini"); file(TR(L"日志文件", L"Log file"), L"DesktopTilt.log"); file(TR(L"第三方许可", L"Third-party licenses"), L"licenses.txt"); s->Add(new Label(TR(L"界面基于 Micula " MICULA_VERSION_STRING L" 构建", L"Interface built with Micula " MICULA_VERSION_STRING), TextRole::Caption))->secondary = true; }
         nav->Select(0);
     }
-    void Watch() { look.Start(this, 1000, [this] { const bool r = Program() != nullptr, f = !g_cap.box && !capture && g_ini.pending.empty() && g_ini.ChangedOutside(); if (f) g_ini.Load(); if (r != running || f) { running = r; Sync(); } }); }
+    void Watch() { look.Start(this, 1000, [this] { const bool r = Program() != nullptr, f = !g_cap.box && !capture && g_ini.pending.empty() && g_ini.ChangedOutside() && g_ini.Load(); if (r != running || f) { running = r; Sync(); } }); }
     bool OnAppMessage(UINT m, WPARAM w, LPARAM l) override {
         if (m == WM_APP_KEY) { KeyBox::OnMessage(w, l); return true; }
         if (m == WM_APP_RAISE) { if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); return true; }
@@ -327,7 +337,7 @@ struct Settings : Window {
 
 // ---------------------------------------------------------------- start
 
-static bool CanWrite() { const std::wstring t = Dir() + L"DesktopTilt.ini.new"; HANDLE f = CreateFileW(t.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr); if (f == INVALID_HANDLE_VALUE) return false; CloseHandle(f); return true; }
+static bool CanWrite() { const std::wstring t = IniFile::TempPath(Dir() + L"DesktopTilt.ini.probe"); HANDLE f = CreateFileW(t.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT, nullptr); if (f == INVALID_HANDLE_VALUE) return false; CloseHandle(f); return true; }
 static bool Elevated() { HANDLE t; TOKEN_ELEVATION e{}; DWORD n = 0; if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return false; GetTokenInformation(t, TokenElevation, &e, sizeof e, &n); CloseHandle(t); return e.TokenIsElevated != 0; }
 
 // --check <file>: the tables above against the settings file that ships, the writing of keys, and the
@@ -352,21 +362,32 @@ static int Check(const std::wstring &out, HINSTANCE inst) {
       file("a = 1\nenter_ms = 1 # c\n"); f.Set("enter_ms", "2"); { HANDLE h = CreateFileW(f.path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); DWORD n; const char t[] = "a = 9\nenter_ms = 1 # c\n"; WriteFile(h, t, sizeof t - 1, &n, nullptr); CloseHandle(h); } check(f.Save() && now() == "a = 9\nenter_ms = 2 # c\n", "change made elsewhere kept: " + now());
       file("a = 1\n"); f.Set("pin_x", "0.5"); f.Save(); check(f.Get("pin_x") == "0.5" && now().compare(0, 6, "a = 1\n") == 0, "a new entry: " + now());
       file("hotkey = Win+Tab, Win+Shift+Q, Ctrl+Alt+D  # old\n"); check(f.Get("hotkey") == "Win+Shift+Q" && f.Get("hotkey_spare") == "Ctrl+Alt+D", "old list"); f.Set("hotkey_spare", "Ctrl+Alt+E"); f.Save(); check(f.Get("hotkey") == "Win+Shift+Q" && f.Get("hotkey_spare") == "Ctrl+Alt+E", "old list, edited: " + now()); DeleteFileW(f.path.c_str());
+      // A sharing error must retain the last good snapshot; same-timestamp edits with a different size
+      // are detected and reloaded after the lock has been released.
+      file("enter_ms = 777\n");
+      { HANDLE held = CreateFileW(f.path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "test: exclusive lock acquired");
+        if (held != INVALID_HANDLE_VALUE) { check(!f.Load() && f.Get("enter_ms") == "777", "locked reload retains good snapshot"); CloseHandle(held); } }
+      { const FILETIME originalTime = f.stamp; HANDLE h = CreateFileW(f.path.c_str(), GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        check(h != INVALID_HANDLE_VALUE, "test: same timestamp write opened");
+        if (h != INVALID_HANDLE_VALUE) { const char t[] = "enter_ms = 1234\n"; DWORD n = 0; check(WriteFile(h, t, sizeof t - 1, &n, nullptr) && n == sizeof t - 1 && SetFileTime(h, nullptr, nullptr, &originalTime), "test: changed length and retained timestamp"); CloseHandle(h); }
+        check(f.ChangedOutside() && f.Load() && f.Get("enter_ms") == "1234", "same stamp different size reloaded"); }
+      DeleteFileW(f.path.c_str());
       f.path = out + L".none\\x.ini"; f.pending.clear(); f.Load(); check(f.Get("enter_ms") == f.Default("enter_ms"), "no file: defaults"); f.Set("enter_ms", "1"); check(!f.Save() && !f.pending.empty(), "a failed save is reported and kept"); }
     fwprintf(o, L"%d failed, %zu settings\n", bad, known.size()); fclose(o); return bad ? 1 : 0;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, wchar_t *, int) {
-    TrueEnvironment();   // before anything is looked up: environment.h
+    TrueEnvironment(); SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);   // before anything is looked up: environment.h
     EnablePerMonitorDpi(); int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc); std::wstring check; bool asked = false; int page = 0;
     for (int i = 1; i < argc; ++i) { if (!wcscmp(argv[i], L"--check") && i + 1 < argc) check = argv[++i]; else if (!wcscmp(argv[i], L"--asked")) asked = true; else if (!wcscmp(argv[i], L"--page") && i + 1 < argc) page = _wtoi(argv[++i]); }
     if (HRSRC r = FindResourceW(inst, MAKEINTRESOURCEW(1), RT_RCDATA)) g_ini.shipped.assign((const char *)LockResource(LoadResource(inst, r)), SizeofResource(inst, r));
-    g_ini.path = Dir() + L"DesktopTilt.ini"; g_ini.Load(); if (!check.empty()) return Check(check, inst); g_zh = ZhFor(g_ini.Get("language")); if (g_zh) SetTextLocale(L"zh-CN");
+    if (Dir().empty()) return 1; g_ini.path = Dir() + L"DesktopTilt.ini"; g_ini.Load(); if (!check.empty()) return Check(check, inst); g_zh = ZhFor(g_ini.Get("language")); if (g_zh) SetTextLocale(L"zh-CN");
     if (HWND h = FindWindowW(kSettingsClass, nullptr)) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); AllowSetForegroundWindow(pid); PostMessageW(h, WM_APP_RAISE, 0, 0); return 0; }
     // The installed copy: only an administrator may change what is in Program Files. From the tray this
     // is one already, because the program is.
     if (!CanWrite() && !Elevated() && !asked) {
-        wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); if ((INT_PTR)ShellExecuteW(nullptr, L"runas", exe, (L"--asked --page " + std::to_wstring(page)).c_str(), Dir().c_str(), SW_SHOWNORMAL) > 32) return 0;
+        const auto exe = ModulePath(); if (!exe.empty() && (INT_PTR)ShellExecuteW(nullptr, L"runas", exe.c_str(), (L"--asked --page " + std::to_wstring(page)).c_str(), Dir().c_str(), SW_SHOWNORMAL) > 32) return 0;
         MessageBoxW(nullptr, TR(L"更改设置需要管理员权限。\n\n从 DesktopTilt 的托盘图标打开设置时，无需确认。", L"Administrator permission is needed to change settings.\n\nNo confirmation is needed when you open Settings from the DesktopTilt tray icon."), TR(L"DesktopTilt 设置", L"DesktopTilt Settings"), MB_ICONINFORMATION); return 1;
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); int code = 1;

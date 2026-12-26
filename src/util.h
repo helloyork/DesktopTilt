@@ -11,6 +11,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "app.h"
+#include "inifile.h"
 
 inline double NowMs() {
     static const double k = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1000.0 / f.QuadPart; }();
@@ -26,10 +28,8 @@ inline void FullSpeed() {
         PROCESS_POWER_THROTTLING_STATE pt{PROCESS_POWER_THROTTLING_CURRENT_VERSION, what, 0}; if (SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt)) return;
     }
 }
-inline std::wstring ExeDir() {
-    wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
-    std::wstring s = p; return s.substr(0, s.find_last_of(L'\\') + 1);
-}
+inline std::wstring ExePath() { return ModulePath(); }
+inline std::wstring ExeDir() { return ModuleDir(); }
 inline void Log(const wchar_t* f, ...) {
     static std::mutex m; std::lock_guard<std::mutex> l(m);
     wchar_t b[2048]; va_list a; va_start(a, f); _vsnwprintf_s(b, _TRUNCATE, f, a); va_end(a);
@@ -39,27 +39,38 @@ inline void Log(const wchar_t* f, ...) {
     fwprintf(fp, L"%02d:%02d:%02d.%03d %ls\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, b); fclose(fp);
 }
 
+// A HWND alone can be reused after a window closes. Retain the thread/process identity
+// at enumeration, and validate it again before posting an action or attaching a capture.
+struct WindowId {
+    HWND h = nullptr; DWORD pid = 0, tid = 0;
+    static WindowId Read(HWND h) { DWORD p = 0; const DWORD t = h ? GetWindowThreadProcessId(h, &p) : 0; return p && t ? WindowId{h, p, t} : WindowId{}; }
+    bool operator==(const WindowId& b) const { return h == b.h && pid == b.pid && tid == b.tid; }
+    bool operator!=(const WindowId& b) const { return !(*this == b); }
+    bool Valid() const { return h && pid && tid; }
+    bool Matches() const { return Valid() && *this == Read(h); }
+};
 // ---- config: flat key=value, '#' or ';' comments. Reloaded on open when the file changed.
 struct Config {
-    std::map<std::string, std::string> kv; FILETIME stamp{};
+    std::map<std::string, std::string> kv; FILETIME stamp{}; uint64_t bytes = 0; bool loaded = false;
     std::wstring path = ExeDir() + L"DesktopTilt.ini";
-    bool Reload() {
+    bool Changed() const {
         WIN32_FILE_ATTRIBUTE_DATA d{};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return false;
-        if (!CompareFileTime(&d.ftLastWriteTime, &stamp)) return false;
-        FILE* f = nullptr; if (_wfopen_s(&f, path.c_str(), L"rb") || !f) return false;   // just being replaced: the next time
-        stamp = d.ftLastWriteTime;
-        std::map<std::string, std::string> n; char line[512];
-        auto trim = [](std::string s) { size_t a = s.find_first_not_of(" \t\r\n\xEF\xBB\xBF"), b = s.find_last_not_of(" \t\r\n"); return a == std::string::npos ? std::string() : s.substr(a, b - a + 1); };
-        while (fgets(line, sizeof line, f)) {
-            std::string s = line; size_t c = s.find_first_of("#;"); if (c != std::string::npos) s.resize(c);
-            size_t e = s.find('='); if (e != std::string::npos) n[trim(s.substr(0, e))] = trim(s.substr(e + 1));
-        }
-        fclose(f); kv.swap(n); return true;
+        return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d) &&
+               (!loaded || CompareFileTime(&d.ftLastWriteTime, &stamp) || ((uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow) != bytes);
+    }
+    bool Reload() {
+        if (!Changed()) return false;
+        FILETIME time{}; std::string data;
+        if (!IniFile::Read(path, data, &time, IniFile::kIniLimit)) return false;
+        std::map<std::string, std::string> next;
+        IniFile::EachLine(data, [&](std::string_view line) {
+            std::string_view key, val; if (IniFile::SplitView(line, key, val)) next[std::string(key)] = val;
+        });
+        stamp = time; bytes = data.size(); loaded = true; kv.swap(next); return true;
     }
     float F(const char* k, float def, float lo = -1e9f, float hi = 1e9f) const {
         auto i = kv.find(k); if (i == kv.end()) return def;
-        char* e; float v = strtof(i->second.c_str(), &e); if (e == i->second.c_str() || !std::isfinite(v)) return def;
+        char* e; float v = strtof(i->second.c_str(), &e); if (e == i->second.c_str() || *e != 0 || !std::isfinite(v)) return def;
         return std::clamp(v, lo, hi);
     }
     std::string S(const char* k, const char* def) const { auto i = kv.find(k); return i == kv.end() ? def : i->second; }

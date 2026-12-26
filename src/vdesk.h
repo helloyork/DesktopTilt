@@ -67,23 +67,23 @@ struct VDesk {
         static const GUID svc = {0xC5E0CDCA, 0x7B6E, 0x41B2, {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
         m.Reset(); m10.Reset(); Microsoft::WRL::ComPtr<IServiceProvider> sp;
         if (FAILED(last = CoCreateInstance(shell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp)))) return false;
-        if (SUCCEEDED(last = sp->QueryService(svc, IID_PPV_ARGS(&m))) && m) return true;
-        return SUCCEEDED(sp->QueryService(svc, IID_PPV_ARGS(&m10))) && m10 ? (last = S_OK, true) : false;
+        if (!sp) { last = E_POINTER; return false; } if (SUCCEEDED(last = sp->QueryService(svc, IID_PPV_ARGS(&m))) && m) return true; m.Reset();
+        last = sp->QueryService(svc, IID_PPV_ARGS(&m10)); if (SUCCEEDED(last) && m10) return true; m10.Reset(); return false;
     }
     // f(the manager, a null pointer that says what a desktop is to it)
     template <class F> HRESULT With(F& f) { return m ? f(m.Get(), (IShellDesktop*)nullptr) : f(m10.Get(), (IShellDesktop10*)nullptr); }
     // Runs a call; explorer may have been restarted since the last one, so a dead connection is
     // renewed once.
-    template <class F> bool Call(F f) {
+    template <class F> bool Call(F f, bool repeat = true) {
         for (int i = 0; i < 2; ++i) {
             if (!m && !m10 && !Connect()) return false;
             if (SUCCEEDED(last = With(f))) return true;
             if (last != RPC_E_DISCONNECTED && last != RPC_E_SERVER_DIED && last != RPC_E_SERVER_DIED_DNE && last != CO_E_OBJNOTCONNECTED && last != HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) && last != HRESULT_FROM_WIN32(RPC_S_CALL_FAILED)) return false;
-            m.Reset(); m10.Reset();
+            m.Reset(); m10.Reset(); if (!repeat) return false;
         }
         return false;
     }
-    static std::wstring Take(HSTRING h) { UINT32 n = 0; const wchar_t* p = WindowsGetStringRawBuffer(h, &n); std::wstring s(p, n); WindowsDeleteString(h); return s; }
+    static std::wstring Take(HSTRING h) { UINT32 n = 0; const wchar_t* p = WindowsGetStringRawBuffer(h, &n); std::wstring s = p && n ? std::wstring(p, n) : std::wstring(); WindowsDeleteString(h); return s; }
     static void Describe(IShellDesktop* d, DeskInfo& k) { HSTRING s = nullptr; if (SUCCEEDED(d->GetName(&s))) k.name = Take(s); s = nullptr; if (SUCCEEDED(d->GetWallpaperPath(&s))) k.wallpaper = Take(s); }
     static void Describe(IShellDesktop10* d, DeskInfo& k) { Microsoft::WRL::ComPtr<IShellDesktopName10> n; HSTRING s = nullptr; if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&n))) && SUCCEEDED(n->GetName(&s))) k.name = Take(s); }
     template <class P> using Desk = Microsoft::WRL::ComPtr<std::remove_pointer_t<P>>;
@@ -94,7 +94,7 @@ struct VDesk {
             D cur; if (FAILED(hr = m->GetCurrentDesktop(&cur))) return hr; if (!cur) return E_POINTER; GUID cid{}; if (FAILED(hr = cur->GetId(&cid))) return hr;
             UINT n = 0; if (FAILED(hr = a->GetCount(&n))) return hr;
             for (UINT i = 0; i < n; ++i) {
-                D d; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr;
+                D d; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (!d) return E_POINTER;
                 DeskInfo k; if (FAILED(hr = d->GetId(&k.id))) return hr; Describe(d.Get(), k);
                 if (k.id == cid) out.current = (int)i; out.d.push_back(std::move(k));
             }
@@ -104,7 +104,7 @@ struct VDesk {
     bool Switch(const GUID& id) {
         return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; HRESULT hr = m->FindDesktop(&id, &d); if (FAILED(hr)) return hr; return d ? m->SwitchDesktop(d.Get()) : E_POINTER; });
     }
-    bool Create() { return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; return m->CreateDesktop(&d); }); }   // at the end of the row; the user stays where they are
+    bool Create() { return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; return m->CreateDesktop(&d); }, false); }   // at the end of the row; the user stays where they are
     // Its windows go to the desktop on its left, or to the second one when it is the first, as in Task
     // View; the shell goes there too when it is the one on screen. The last desktop stays, and one that
     // is no longer there is not an error.
@@ -112,8 +112,8 @@ struct VDesk {
         return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>;
             Microsoft::WRL::ComPtr<IObjectArray> a; HRESULT hr = m->GetDesktops(&a); if (FAILED(hr)) return hr; if (!a) return E_POINTER; UINT n = 0; if (FAILED(hr = a->GetCount(&n))) return hr; if (n < 2) return S_FALSE;
             for (UINT i = 0; i < n; ++i) {
-                D d, to; GUID g{}; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (FAILED(hr = d->GetId(&g))) return hr; if (g != id) continue;
-                if (FAILED(hr = a->GetAt(i ? i - 1 : 1, IID_PPV_ARGS(&to)))) return hr; return m->RemoveDesktop(d.Get(), to.Get());
+                D d, to; GUID g{}; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (!d) return E_POINTER; if (FAILED(hr = d->GetId(&g))) return hr; if (g != id) continue;
+                if (FAILED(hr = a->GetAt(i ? i - 1 : 1, IID_PPV_ARGS(&to)))) return hr; return to ? m->RemoveDesktop(d.Get(), to.Get()) : E_POINTER;
             }
             return S_FALSE;
         });

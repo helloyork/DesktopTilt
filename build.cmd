@@ -7,7 +7,7 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"
 if not exist bin mkdir bin
 if not exist obj mkdir obj
-set F=/nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /MT /DUNICODE /D_UNICODE /DNOMINMAX /Foobj\
+set F=/nologo /O2 /EHsc /std:c++20 /utf-8 /W3 /MT /DUNICODE /D_UNICODE /DNOMINMAX /Foobj\
 rem For what is shipped, on top.
 set H=/sdl /guard:cf
 rem The manifest inside the exe. With none, Windows takes one that lies beside the exe, or a "<exe>.local",
@@ -18,12 +18,13 @@ if "%1"=="vdprobe" goto vdprobe
 if "%1"=="settings" goto settings
 if "%1"=="setup" goto setup
 if "%1"=="recording" goto recording
+if "%1"=="testmain" goto testmain
 rc /nologo /fo obj\app.res src\app.rc || exit /b 1
-cl %F% %H% src\DesktopTilt.cpp obj\app.res /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% || exit /b 1
+cl %F% %H% src\DesktopTilt.cpp obj\app.res /Fe:bin\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% /DEPENDENTLOADFLAG:0x800 || exit /b 1
 if "%1"=="main" exit /b 0
 :settings
 rc /nologo /fo obj\settings.res src\settings.rc || exit /b 1
-cl %F% %H% /Ivendor\micula\include src\settings.cpp obj\settings.res /Fe:bin\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% || exit /b 1
+cl %F% %H% /Ivendor\micula\include src\settings.cpp obj\settings.res /Fe:bin\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% /DEPENDENTLOADFLAG:0x800 || exit /b 1
 if "%1"=="settings" exit /b 0
 :setup
 rem Never with recording: what is installed runs as administrator (src\app.h).
@@ -45,6 +46,16 @@ if not exist obj\recording mkdir obj\recording
 for %%f in (DesktopTilt.ini DesktopTilt.en.ini) do copy /b /y bin\%%f + src\recording\%%f bin-recording\%%f >nul || exit /b 1
 set R=%F:/Foobj\=/Foobj\recording\% %H% /DDESKTOPTILT_RECORDING
 rc /nologo /fo obj\recording\app.res src\app.rc || exit /b 1
-cl %R% src\DesktopTilt.cpp obj\recording\app.res /Fe:bin-recording\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% || exit /b 1
+cl %R% src\DesktopTilt.cpp obj\recording\app.res /Fe:bin-recording\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% /DEPENDENTLOADFLAG:0x800 || exit /b 1
 rc /nologo /dDESKTOPTILT_RECORDING /fo obj\recording\settings.res src\settings.rc || exit /b 1
-cl %R% /Ivendor\micula\include src\settings.cpp obj\recording\settings.res /Fe:bin-recording\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% || exit /b 1
+cl %R% /Ivendor\micula\include src\settings.cpp obj\recording\settings.res /Fe:bin-recording\DesktopTiltSettings.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% /DEPENDENTLOADFLAG:0x800 || exit /b 1
+exit /b 0
+
+:testmain
+if not exist bin-testing mkdir bin-testing
+if not exist obj\testing mkdir obj\testing
+copy /y bin\DesktopTilt.ini bin-testing\DesktopTilt.ini >nul || exit /b 1
+copy /y bin\DesktopTilt.en.ini bin-testing\DesktopTilt.en.ini >nul || exit /b 1
+rc /nologo /fo obj\testing\app.res src\app.rc || exit /b 1
+cl %F:/Foobj\=/Foobj\testing\% %H% /DDESKTOPTILT_ENABLE_TESTS src\DesktopTilt.cpp obj\testing\app.res /Fe:bin-testing\DesktopTilt.exe /link /SUBSYSTEM:WINDOWS /guard:cf /CETCOMPAT %M% /DEPENDENTLOADFLAG:0x800 || exit /b 1
+exit /b 0

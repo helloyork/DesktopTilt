@@ -34,7 +34,7 @@ static const float kLabW = 420, kLabH = 30, kLabText = 28;   // the title of a w
 #include "capture.h"   // WinCap: the live picture of one window
 
 struct Card {
-    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
+    HWND hwnd = nullptr; WindowId identity{}; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
     RECT rect{}; bool minimized = false, maximized = false;
     float y = 0, w = 0, h = 0;               // plane px, y = centre
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
@@ -43,7 +43,7 @@ struct Card {
     Tex tlab; float tlx = 0, tlw = 0, tlh = 0;   // the title, apart from the card: how far from its left edge, and how large
     bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
     int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list
-    double closeAt = 0; bool stuck = false, capTried = false; Spring dim;   // asked to close; and still there after a while
+    double closeAt = 0, capRetryAt = 0, paintRetryAt = 0, labelRetryAt = 0; bool stuck = false, capTried = false, budgetBlocked = false; Spring dim;   // asked to close; and still there after a while
     // The grid layout: the window itself is the card. glab: icon and title, to go above it; gbody: what to show while there is no
     // picture of it; ga: its width over its height. gx, gy, gw: its place in the grid, screen px from the centre, on its way there.
     // rdy: there is something to show, so it may leave its place on the desktop. gi: its number in the grid.
@@ -63,7 +63,9 @@ using CardSet = std::vector<std::shared_ptr<Card>>;
 
 // ---- CPU drawing
 struct Painter {
-    ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICImagingFactory> wic; ID3D11Device* dev = nullptr; std::map<std::wstring, ComPtr<IWICBitmap>> store;   // store: icons of store apps (StoreIcon)
+    ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICImagingFactory> wic; ID3D11Device* dev = nullptr; std::map<std::wstring, ComPtr<IWICBitmap>> store;
+    struct IconEntry { WindowId id; double created = 0, used = 0; ComPtr<IWICBitmap> bitmap; };
+    std::map<HWND, IconEntry> icons;   // store: icons of store apps (StoreIcon)
     bool Init(ID3D11Device* d) {
         dev = d;
         return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, IID_PPV_ARGS(&d2d))) &&
@@ -75,37 +77,40 @@ struct Painter {
         void Col(uint32_t rgb, float a = 1) { br->SetColor(D2D1::ColorF(rgb, a)); }
         void Box(float x, float y, float bw, float bh, float r, uint32_t rgb, float a = 1) { Col(rgb, a); rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), r, r), br.Get()); }
         void Grad(float x, float y, float bw, float bh, float r, uint32_t c0, uint32_t c1) {
-            D2D1_GRADIENT_STOP s[2] = {{0, D2D1::ColorF(c0)}, {1, D2D1::ColorF(c1)}}; ComPtr<ID2D1GradientStopCollection> sc; rt->CreateGradientStopCollection(s, 2, &sc);
-            ComPtr<ID2D1LinearGradientBrush> g; rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({x, y}, {x + bw, y + bh}), sc.Get(), &g);
+            D2D1_GRADIENT_STOP s[2] = {{0, D2D1::ColorF(c0)}, {1, D2D1::ColorF(c1)}}; ComPtr<ID2D1GradientStopCollection> sc; if (FAILED(rt->CreateGradientStopCollection(s, 2, &sc))) return;
+            ComPtr<ID2D1LinearGradientBrush> g; if (FAILED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({x, y}, {x + bw, y + bh}), sc.Get(), &g))) return;
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), r, r), g.Get());
         }
         void Disc(float x, float y, float r, uint32_t rgb, float a = 1) { Col(rgb, a); rt->FillEllipse(D2D1::Ellipse({x, y}, r, r), br.Get()); }
         // align: 0 left, 1 centre, 2 right; vertically centred in the box, one line, ellipsis
         void Text(const std::wstring& s, float x, float y, float bw, float bh, float size, uint32_t rgb, float a = 1, int align = 0, int weight = 400, const wchar_t* font = L"Microsoft YaHei UI") {
-            ComPtr<IDWriteTextFormat> f; p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f);
+            ComPtr<IDWriteTextFormat> f; if (FAILED(p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f))) return;
             f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             f->SetTextAlignment(align == 0 ? DWRITE_TEXT_ALIGNMENT_LEADING : align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
             DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());
             Col(rgb, a); rt->DrawText(s.c_str(), (UINT)s.size(), f.Get(), D2D1::RectF(x, y, x + bw, y + bh), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
         void Icon(IWICBitmap* b, float x, float y, float s) {
-            if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
+            if (!b) return; ComPtr<IWICFormatConverter> c; if (FAILED(p->wic->CreateFormatConverter(&c))) return;
             if (FAILED(c->Initialize(b, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
             ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
     };
     bool Begin(Canvas& c, float w, float h, float ss) {   // drawn in plane px, rasterised at ss times that
-        c.p = this; c.w = w; c.h = h; const UINT pw = (UINT)std::ceil(w * ss), ph = (UINT)std::ceil(h * ss);
+        c.p = this; c.w = w; c.h = h;
+        if (!std::isfinite(w * ss) || !std::isfinite(h * ss) || w * ss < 1 || h * ss < 1 || w * ss > 16384 || h * ss > 16384) return false;
+        const UINT pw = (UINT)std::ceil(w * ss), ph = (UINT)std::ceil(h * ss);
+        if (uint64_t(pw) * ph > 64ull * 1024 * 1024) return false;
         if (FAILED(wic->CreateBitmap(pw, ph, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &c.bmp))) return false;
         auto rp = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96 * ss, 96 * ss);
         if (FAILED(d2d->CreateWicBitmapRenderTarget(c.bmp.Get(), rp, &c.rt))) return false;
-        c.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); c.rt->CreateSolidColorBrush(D2D1::ColorF(0xffffff), &c.br);
+        c.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); if (FAILED(c.rt->CreateSolidColorBrush(D2D1::ColorF(0xffffff), &c.br))) return false;
         c.rt->BeginDraw(); c.rt->Clear(D2D1::ColorF(0, 0, 0, 0)); return true;
     }
     Tex End(Canvas& c) {
-        Tex t; if (FAILED(c.rt->EndDraw())) return t; UINT w, h; c.bmp->GetSize(&w, &h);
+        Tex t; if (!dev || FAILED(c.rt->EndDraw())) return t; UINT w = 0, h = 0; if (FAILED(c.bmp->GetSize(&w, &h)) || !w || !h) return t;
         ComPtr<IWICBitmapLock> l; WICRect r{0, 0, (INT)w, (INT)h}; if (FAILED(c.bmp->Lock(&r, WICBitmapLockRead, &l))) return t;
-        UINT st, n; BYTE* src; l->GetStride(&st); l->GetDataPointer(&n, &src);
+        UINT st = 0, n = 0; BYTE* src = nullptr; if (FAILED(l->GetStride(&st)) || FAILED(l->GetDataPointer(&n, &src)) || !src || st < w * 4 || size_t(st) * (h - 1) + size_t(w) * 4 > n) return t;
         std::vector<std::vector<uint8_t>> m; std::vector<D3D11_SUBRESOURCE_DATA> sd; UINT mw = w, mh = h;
         m.emplace_back(size_t(w) * h * 4); for (UINT y = 0; y < h; ++y) memcpy(&m[0][size_t(y) * w * 4], src + size_t(y) * st, w * 4);
         while (mw > 1 || mh > 1) {
@@ -143,12 +148,20 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 }
 
 // ---- window list, in Alt+Tab terms
-struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; };   // desk: -1 = on all of them. app: filled in by who needs it (AppOf)
+struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; WindowId identity; std::wstring app; };   // desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
-    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
-        if (!IsWindowVisible(h)) continue; DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == me) continue;
+    // EnumWindows is safe when another process is concurrently creating/destroying windows.
+    // GetWindow(GW_HWNDNEXT) can walk invalid handles or cycle under those changes.
+    std::vector<HWND> candidates;
+    EnumWindows([](HWND h, LPARAM data) -> BOOL {
+        auto& a = *reinterpret_cast<std::vector<HWND>*>(data);
+        if (a.size() >= 8192) return FALSE;
+        a.push_back(h); return TRUE;
+    }, reinterpret_cast<LPARAM>(&candidates));
+    for (HWND h : candidates) {
+        if (!IsWindowVisible(h)) continue; const WindowId id = WindowId::Read(h); if (!id.Valid() || id.pid == me) continue;
         const LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW))) continue;
         if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) continue;
         DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof cl); if (cl && cl != DWM_CLOAKED_SHELL) continue; const int desk = deskOf(h); if (cl && (desk < 0 || desk == current)) continue;
@@ -156,7 +169,7 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
         GetWindowTextW(h, t, 256); if (!t[0]) continue;
         RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
         const bool mn = IsIconic(h) != 0; if (!mn && (r.right - r.left < 40 || r.bottom - r.top < 40)) continue;
-        v.push_back({h, t, mn, IsZoomed(h) != 0, r, desk});
+        if (id.Matches()) v.push_back({h, t, mn, IsZoomed(h) != 0, r, desk, id});
     }
     return v;
 }
@@ -175,7 +188,7 @@ inline std::wstring AppOf(HWND h, DWORD pid) {
 // The icon the system has for a store app. Its window is one of ApplicationFrameHost.exe: it has no icon of its own, and that of the
 // file is the one Windows has for programs without any. Reading it takes 15 to 65 ms, so it is kept, and an ID without one too.
 inline ComPtr<IWICBitmap> StoreIcon(Painter& p, const std::wstring& id) {
-    if (const auto i = p.store.find(id); i != p.store.end()) return i->second; auto& out = p.store[id]; ComPtr<IShellItemImageFactory> f; HBITMAP hb = nullptr;
+    if (const auto i = p.store.find(id); i != p.store.end()) return i->second; if (p.store.size() >= 256) p.store.erase(p.store.begin()); auto& out = p.store[id]; ComPtr<IShellItemImageFactory> f; HBITMAP hb = nullptr;
     if (FAILED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, id.c_str(), IID_PPV_ARGS(&f))) || FAILED(f->GetImage({kStoreIcon, kStoreIcon}, SIIGBF_ICONONLY, &hb))) return out;
     BITMAP m{}; if (GetObjectW(hb, sizeof m, &m) && m.bmBitsPixel == 32 && m.bmBits) {   // its colours are as they are or already times its alpha: that is not said, but one brighter than its alpha gives it away
         bool plain = false; const BYTE* b = (const BYTE*)m.bmBits; for (LONG y = 0; y < m.bmHeight && !plain; ++y) for (LONG x = 0; x < m.bmWidth; ++x) { const BYTE* q = b + size_t(y) * m.bmWidthBytes + size_t(x) * 4; if (std::max({q[0], q[1], q[2]}) > q[3]) { plain = true; break; } }
@@ -183,7 +196,7 @@ inline ComPtr<IWICBitmap> StoreIcon(Painter& p, const std::wstring& id) {
     }
     DeleteObject(hb); return out;
 }
-inline ComPtr<IWICBitmap> WindowIcon(Painter& p, HWND h) {
+inline ComPtr<IWICBitmap> ReadWindowIcon(Painter& p, HWND h) {
     DWORD_PTR r = 0; ComPtr<IWICBitmap> b; auto has = [&] { return r && SUCCEEDED(p.wic->CreateBitmapFromHICON((HICON)r, &b)); };
     for (WPARAM k : {ICON_BIG, ICON_SMALL2, ICON_SMALL}) if (SendMessageTimeoutW(h, WM_GETICON, k, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 25, &r) && has()) return b;
     for (int k : {GCLP_HICON, GCLP_HICONSM}) { r = GetClassLongPtrW(h, k); if (has()) return b; }
@@ -191,4 +204,15 @@ inline ComPtr<IWICBitmap> WindowIcon(Painter& p, HWND h) {
     DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE o = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!o) return b;
     wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; SHFILEINFOW si{}; if (QueryFullProcessImageNameW(o, 0, path, &n)) SHGetFileInfoW(path, 0, &si, sizeof si, SHGFI_ICON | SHGFI_LARGEICON);
     CloseHandle(o); r = (DWORD_PTR)si.hIcon; has(); if (si.hIcon) DestroyIcon(si.hIcon); return b;
+}
+
+inline ComPtr<IWICBitmap> WindowIcon(Painter& p, WindowId id) {
+    if (!id.Matches()) return {};
+    const double now = NowMs(); auto i = p.icons.find(id.h);
+    if (i != p.icons.end() && i->second.id == id && now - i->second.created < 10000) { i->second.used = now; return i->second.bitmap; }
+    if (i != p.icons.end()) p.icons.erase(i);
+    if (p.icons.size() >= 256) { const auto old = std::min_element(p.icons.begin(), p.icons.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }); p.icons.erase(old); }
+    auto bitmap = ReadWindowIcon(p, id.h);
+    if (!id.Matches()) return {};
+    p.icons.emplace(id.h, Painter::IconEntry{id, now, now, bitmap}); return bitmap;
 }
