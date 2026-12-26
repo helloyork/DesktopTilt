@@ -647,13 +647,20 @@ struct Renderer {
         // A stack is drawn from the back, and one that is spread out after everything else: it lies over the pinned column.
         std::vector<std::pair<int, Card*>> cards, wide; if (tilt > .001f) for (int q = 0; q < kSets; ++q) for (auto& c : sets[q]) {
             if (q >= kMaxDesks || c->gn < 2 || c->pinned) { cards.push_back({q, c.get()}); continue; } if (c->si) continue; auto& to = c->app == fan || c->stk.x < .97f ? wide : cards; const size_t at = to.size(); for (auto& o : sets[q]) if (o->gn > 1 && !o->pinned && o->app == c->app) to.insert(to.begin() + at, {q, o.get()}); }
-        std::stable_partition(wide.begin(), wide.end(), [&](auto& k) { return k.second->app != fan; }); std::stable_partition(wide.begin(), wide.end(), [&](auto& k) { return !OnTop(*k.second); });
+        std::stable_partition(wide.begin(), wide.end(), [&](auto& k) { return k.second->app != fan; });
         cards.insert(cards.end(), wide.begin(), wide.end());
-        for (auto& qc : cards) { const int q = qc.first; Card* c = qc.second;
+        auto grow = [&](const Card& c) { return (1 + .022f * c.hover.x * (c.gn > 1 && !c.pinned ? c.stk.x : 1)) * (1 - kStackLess * std::min(c.si, 2) * c.stk.x); };   // not in one that is spread out: it would lie over its neighbour
+        std::vector<CB> rings;   // around what is to be seen of a card, so over the one that covers the rest of it
+        for (size_t n = 0; n < cards.size(); ++n) { const int q = cards[n].first; Card* c = cards[n].second;
             const Plane& cp = c->pin ? pinP : colP; float a = std::clamp(c->in.x * 1.5f, 0.f, 1.f) * vis * tilt * (1 - .6f * c->dim.x); if (a <= .001f) continue; const float y = c->pos.x - scroll[q].x, lim = t.colH * S * .5f;
             a *= Smooth(lim + 60 * S, lim - 10 * S, std::fabs(y) + c->h * .5f - c->h * .35f) * (c->si > 2 ? 1 - c->stk.x : 1); if (a <= .001f) continue;
-            const float x = ((1 - c->in.x) * (c->pinned ? -.8f : c->pin ? .5f : 1) + gs) * t.slide * S + c->ox.x, g = (1 + (c->vis > 0 ? 0 : .022f) * c->hover.x) * (1 - kStackLess * std::min(c->si, 2) * c->stk.x), w = c->w * .5f * g, h = c->h * .5f * g, rr = (c->pin ? 11 : 16) * S;   // to and from the pinned column
+            const float x = ((1 - c->in.x) * (c->pinned ? -.8f : c->pin ? .5f : 1) + gs) * t.slide * S + c->ox.x, g = grow(*c), w = c->w * .5f * g, h = c->h * .5f * g, rr = (c->pin ? 11 : 16) * S;   // to and from the pinned column
             Shadow(cp, x, y, w, h, rr, 46 * S, 14 * S, .42f * a); Picture(cp, x, y, w, h, rr, a * (c->gn > 1 ? 1 : t.cardAlpha), c->base.srv.Get(), true, c->hover.x);   // in a stack nothing shines through
+            float room = w * 2; if (c->gn > 1 && c->si && !c->pinned && n + 1 < cards.size()) { const Card& o = *cards[n + 1].second; if (o.gn > 1 && o.app == c->app) room = std::clamp(o.ox.x - o.w * .5f * grow(o) - (c->ox.x - w), 0.f, w * 2); }   // how much of it is to be seen, from the left
+            if (auto* s = c->tlab.srv.Get()) {   // the title, in what room there is; it makes way for the buttons
+                float len = std::min(c->tlw * g, room - (c->tlx + 8 * S) * g); if (c->hwnd && q != kSetGone && HasButtons(*c) && !Low(*c)) { const Btn b = Button(*c, 2); len += std::min(0.f, (b.x - b.h - 6 * S + c->w * .5f - c->tlx) * g - len) * c->hover.x; }
+                if (len > 4 * S) { CB k = Base(cp, x - w + c->tlx * g + len * .5f, y - h + c->tlh * .5f * g, len * .5f, c->tlh * .5f * g, 0, 0, 9); k.uvx[0] = len / (c->tlw * g); k.prm[3] = std::clamp(c->tlw * g - len, .01f, 18 * S); k.col[0] = .89f; k.col[1] = .90f; k.col[2] = .91f; k.col[3] = .95f * a; Quad(k, s); }
+            }
             if (c->cap && c->cap->srv && c->tw > 0) {
                 const float ar = (float)c->cap->tw / c->cap->th, bx = c->tw / c->th; float pw = c->tw, phh = c->th, u = 1, v = 1, r2 = (c->pin ? 6 : 9) * S;
                 if (ar >= bx * .72f && ar <= bx) v = ar / bx; else if (ar < bx) pw = phh * ar; else if (ar <= bx * 1.25f) u = bx / ar; else phh = pw / ar;   // fill when only a little is cut off, otherwise fit
@@ -661,14 +668,19 @@ struct Renderer {
             }
             if (c->gn > 1 && c->si) Plate(cp, x, y, w, h, rr, c->si, a * c->stk.x); if (c->gn > 1) Ring(cp, x, y, w, h, rr, 1 * S, .10f * a * (1 - c->stk.x), 1, 1, 1);   // a line only where they lie over one another
             if (c->gn > 1 && !c->si) Badge(cp, x + (c->tw * .5f - 27 * S) * g, y + (c->ty + c->th * .5f - 20 * S) * g, c->gn, true, a * c->stk.x); if (c->num && t.pinDigits) Badge(cp, x + (18 * S - c->tw * .5f) * g, y + (c->ty + c->th * .5f - 18 * S) * g, c->num, false, a);
-            if (c->hwnd && c->hover.x > .01f && q != kSetGone && HasButtons(*c)) {   // the buttons, over the end of the title
+            if (c->hwnd && c->hover.x > .01f && q != kSetGone && HasButtons(*c)) {   // the buttons, at the end of what is to be seen of it
                 const float v = a * c->hover.x, lift = .035f * c->hover.x; const Btn b1 = Button(*c, 1), b2 = Button(*c, 2); const float x0 = (b2.x - b2.h - 5 * S) * g, x1 = (b1.x + b1.h) * g;
-                { CB k = Base(cp, x + (x0 + x1) * .5f, y + b1.y * g, (x1 - x0) * .5f, b1.h * g, 0, 2, 5); k.col[0] = .0137f + lift; k.col[1] = .0152f + lift; k.col[2] = .0194f + lift; k.col[3] = v; Quad(k, nullptr); }
+                if (Low(*c)) { CB k = Base(cp, x + (x0 + x1) * .5f, y + b1.y * g, (x1 - x0) * .5f + 1 * S, b1.h * g + 1 * S, 8 * S, 2, 5); k.col[0] = .0137f + lift; k.col[1] = .0152f + lift; k.col[2] = .0194f + lift; k.col[3] = .9f * v; Quad(k, nullptr); }   // over the picture, which can be of any colour
                 for (int i = 1; i <= 2; ++i) { const Btn& b = i == 1 ? b1 : b2; Face(cp, x + b.x * g, y + b.y * g, b.h * g, b.h * g, 6 * S, i == 1 ? 0 : c->pin ? 2 : 1, c->hot[i - 1].x, v); }
             }
-            if (c->stuck) Ring(cp, x, y, w + 2 * S, h + 2 * S, rr + 2 * S, 3 * S, a, 1, .42f, .03f);   // asked to close, but it wants something first
-            const bool sel = c == selCard.get() || Chosen(*c); if (sel) { CB k = Base(cp, x, y, w + 3 * S, h + 3 * S, rr + 3 * S, 3.5f * S + 3, 3); k.prm[3] = 3.5f * S; k.col[0] = .30f; k.col[1] = .62f; k.col[3] = a; Quad(k, nullptr); }
+            auto around = [&](float out, float wide, float r, float gr, float b, float o) {
+                const bool part = room < w * 2 - .5f; const float l = x - w - out, e = part ? x - w + room - wide : x + w + out; if (e - l < 8 * S) return;
+                CB k = Base(cp, (l + e) * .5f, y, (e - l) * .5f, h + out, std::min(rr + out, (e - l) * .5f), wide + 3, 3); k.prm[3] = wide; k.col[0] = r; k.col[1] = gr; k.col[2] = b; k.col[3] = o; if (part) rings.push_back(k); else Quad(k, nullptr);
+            };
+            if (c->stuck) around(2 * S, 3 * S, 1, .42f, .03f, a);   // asked to close, but it wants something first
+            const bool sel = c == selCard.get() || Chosen(*c); if (sel) around(3 * S, 3.5f * S, .30f, .62f, 1, a);
         }
+        for (auto& k : rings) Quad(k, nullptr);
         const bool two = lv.x > .01f; if (u > .0005f) DrawGrid(ps, u, two ? 0 : 2); Bar(gMax, gscroll, u);
         if (two && u > .0005f) { Veil(bb.Get(), r, std::clamp(lv.x, 0.f, 1.f)); DrawGrid(ps, u, 1); Bar(lMax, lscroll, u * lv.x); }
     }
@@ -677,11 +689,10 @@ struct Renderer {
     }
     // ---- input
     struct Btn { float x, y, h; };   // centre, relative to the card, and half size
-    Btn Button(const Card& c, int i) const { const float m = c.pin ? 17.f : 25.f, step = c.pin ? 26.f : 36.f; return {(c.si && c.vis > 0 && !Whole(c) ? c.vis - c.w * .5f : c.w * .5f) - (m + (i - 1) * step) * S, -c.h * .5f + (c.pin ? 17 : 22) * S, (c.pin ? 12 : 16) * S}; }
-    // In a stack that is spread out, one lies over the others: the one chosen with the keys, or the one under the mouse. Whole: all of it is
-    // for the mouse, then, as it looks. Not with little to be seen of each: there the mouse goes along the edges, one card after the other.
-    bool OnTop(const Card& c) const { return c.vis > 0 && (byKey ? Chosen(c) : c.hover.target > .5f); }
-    bool Whole(const Card& c) const { return byKey ? OnTop(c) : c.vis >= .45f * c.w; }
+    Btn Button(const Card& c, int i) const { const float m = c.pin ? 17.f : 25.f, step = c.pin ? 26.f : 36.f; return {(c.si && c.vis > 0 ? c.vis - c.w * .5f : c.w * .5f) - (m + (i - 1) * step) * S, -c.h * .5f + (c.pin ? 17 : Low(c) ? 68 : 22) * S, (c.pin ? 12 : 16) * S}; }
+    // The cards of a stack that is spread out always lie in the same order: none comes to the front for being under the mouse or chosen.
+    // Low: too little is to be seen of it for its title and the buttons side by side, so they are below the title.
+    bool Low(const Card& c) const { return c.si && c.vis > 0 && c.vis < 188 * S; }
     bool HasButtons(const Card& c) const { return c.gn < 2 || (c.stk.target < .5f && (!c.si || c.vis > 84 * S)); }   // not a stack: which window would they be for. Of one that is spread out, at the end of what is to be seen of each
     float Scr(const Card& c) const { return c.up ? lscroll.x : gscroll.x; }
     std::shared_ptr<Card> hotCard;
@@ -697,9 +708,9 @@ struct Renderer {
         if (grid) return !layout && gridS.x > .5f && main.x > .5f && HitGrid(mx, my, set, c, part);
         for (int k = 0; k < (layout ? 1 : 2); ++k) {
             set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > t.colH * S * .5f + 20) continue;
-            for (int over = 1; over >= 0; --over) for (auto& q : sets[set]) { if (over && !(OnTop(*q) && Whole(*q))) continue; const float dy = y - (q->pos.x - scroll[set].x);   // over: first the one that lies over the others, all of it
+            for (auto& q : sets[set]) { const float dy = y - (q->pos.x - scroll[set].x);
                 if (q->pinned || q->in.x <= .5f || std::fabs(dy) >= q->h * .5f) continue;
-                const bool many = q->gn > 1, out = many && q->stk.target < .5f; if (many && !out && q->si) continue; const float at = q->ox.target, l = at - q->w * .5f - (many && !out ? 26 * S : 0), r = out && q->si && !over ? at - q->w * .5f + q->vis : at + q->w * .5f; if (x <= l || x >= r) continue;   // of each card in a stack that is spread out, what is to be seen of it
+                const bool many = q->gn > 1, out = many && q->stk.target < .5f; if (many && !out && q->si) continue; const float at = q->ox.target, l = at - q->w * .5f - (many && !out ? 26 * S : 0), r = out && q->si ? at - q->w * .5f + q->vis : at + q->w * .5f; if (x <= l || x >= r) continue;   // of each card in a stack that is spread out, what is to be seen of it
                 c = q; part = 0; if (q->hwnd && HasButtons(*q)) for (int i = 1; i <= 2; ++i) { const Btn b = Button(*q, i); if (std::fabs(x - at - b.x) < b.h + 2 * S && std::fabs(dy - b.y) < b.h + 2 * S) part = i; } return true; }
         }
         return false;

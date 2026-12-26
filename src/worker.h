@@ -26,16 +26,14 @@ struct CardPainter {
     template <class F> std::shared_ptr<Card> Make(float h, F draw) {
         auto c = std::make_shared<Card>(); C k; if (!p.Begin(k, W, h, ss())) return c; k.rt->Clear(D2D1::ColorF(0x1f2126)); draw(k); c->base = p.End(k); c->w = W * S; c->h = h * S; return c;
     }
-    void Header(C& k, const std::wstring& title, HICON ic) {
-        if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170);
-        k.Text(title, 46, 0, W - 62, 44, 15.5f, 0xf2f3f5, .95f);
-    }
+    // The title is a picture of its own: it is cut short where another card or the buttons need the room.
+    void Title(Card& c, const std::wstring& s, float x, float w, float h, float size) { C k; if (!p.Begin(k, w, h, ss())) return; k.Text(s, 0, 0, w, h, size, 0xffffff); c.tlab = p.End(k); c.tlx = x * S; c.tlw = w * S; c.tlh = h * S; }
     // bare: only what it is and where, nothing drawn. That takes no time, and is all the grid needs to let the windows go.
     std::shared_ptr<Card> Blank(const WinInfo& w, float h) { auto c = std::make_shared<Card>(); c->w = W * S; c->h = h * S; c->bare = true; Shape(*c, w); return c; }
     std::shared_ptr<Card> Window(const WinInfo& w, float h, bool bare = false) {
-        bool own = false; HICON ic = bare ? nullptr : WindowIcon(w.h, own);
-        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { Header(k, w.title, ic); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
-        if (!bare) Grid(*c, w, ic); if (own) DestroyIcon(ic); Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
+        ComPtr<IWICBitmap> icon; if (!bare) icon = WindowIcon(p, w.h); IWICBitmap* ic = icon.Get();
+        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
+        if (!bare) { Title(*c, w.title, 46, W - 62, 44, 15.5f); Grid(*c, w, ic); } Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
     }
     // For the grid layout, where the window itself is the card: its title, and a ground with its icon for as long as there is no
     // picture of it, in the shape of the window. A minimized window has the shape it will have when it is back.
@@ -43,7 +41,7 @@ struct CardPainter {
         RECT r = w.r; if (w.minimized) { WINDOWPLACEMENT wp{sizeof wp}; r = RECT{}; if (GetWindowPlacement(w.h, &wp)) r = (wp.flags & WPF_RESTORETOMAXIMIZED) ? RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)} : wp.rcNormalPosition; }
         if (r.right - r.left > 40 && r.bottom - r.top > 40) c.ga = std::clamp(float(r.right - r.left) / float(r.bottom - r.top), .45f, 2.8f);
     }
-    void Grid(Card& c, const WinInfo& w, HICON ic) {
+    void Grid(Card& c, const WinInfo& w, IWICBitmap* ic) {
         { C k; if (p.Begin(k, kLabW, kLabH, ss())) { if (ic) k.Icon(ic, 0, 5, 20); else k.Box(0, 5, 20, 20, 5, 0x5b6170); k.Text(w.title, kLabText, 0, kLabW - kLabText, kLabH, 14.5f, 0xffffff); c.glab = p.End(k); } }
         Shape(c, w);
         const float bw = 360, bh = std::round(bw / c.ga); C k; if (!p.Begin(k, bw, bh, ss())) return; k.rt->Clear(D2D1::ColorF(0x16171b)); k.Icon(ic, bw / 2 - 24, bh / 2 - (w.minimized ? 36 : 24), 48);
@@ -51,9 +49,9 @@ struct CardPainter {
     }
     static void Take(Card& c, const WinInfo& w) { c.hwnd = w.h; c.title = w.title; c.rect = w.r; c.minimized = w.minimized; c.maximized = w.maximized; c.desk = w.desk; c.app = w.app; }
     std::shared_ptr<Card> Small(const WinInfo& w, bool bare = false) {   // for the pinned column
-        bool own = false; HICON ic = bare ? nullptr : WindowIcon(w.h, own); const float ph = std::round((W - 14) * 9 / 16), h = 34 + ph + 7;
-        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Text(w.title, 33, 0, W - 42, 34, 12.5f, 0xf2f3f5, .95f); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
-        if (!bare) Grid(*c, w, ic); if (own) DestroyIcon(ic); Take(*c, w); c->pin = true; c->tx = 0; c->ty = (34 + ph / 2 - h / 2) * S; c->tw = (W - 14) * S; c->th = ph * S; return c;
+        ComPtr<IWICBitmap> icon; if (!bare) icon = WindowIcon(p, w.h); IWICBitmap* ic = icon.Get(); const float ph = std::round((W - 14) * 9 / 16), h = 34 + ph + 7;
+        auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 9, 8, 18); else k.Box(9, 8, 18, 18, 5, 0x5b6170); k.Box(7, 34, W - 14, ph, 6, 0x16171b); k.Icon(ic, W / 2 - 16, 34 + ph / 2 - (w.minimized ? 25 : 16), 32); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 7, 34 + ph / 2 + 12, W - 14, 20, 11, 0xffffff, .5f, 1); });
+        if (!bare) { Title(*c, w.title, 33, W - 42, 34, 12.5f); Grid(*c, w, ic); } Take(*c, w); c->pin = true; c->tx = 0; c->ty = (34 + ph / 2 - h / 2) * S; c->tw = (W - 14) * S; c->th = ph * S; return c;
     }
     Tex Glyph(wchar_t g) { ComPtr<IDWriteFontCollection> fc; UINT32 at; BOOL has = FALSE; p.dw->GetSystemFontCollection(&fc); if (fc) fc->FindFamilyName(L"Segoe Fluent Icons", &at, &has); C k; if (!p.Begin(k, 32, 32, ss())) return {}; k.Text(std::wstring(1, g), 0, 0, 32, 32, 15, 0xffffff, 1, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets"); return p.End(k); }
     Tex Digit(wchar_t g) { C k; if (!p.Begin(k, 24, 32, ss() * 1.5f)) return {}; k.Text(std::wstring(1, g), 0, 0, 24, 32, 20, 0xffffff, 1, 1, 600, L"Segoe UI"); return p.End(k); }
@@ -116,7 +114,8 @@ static void WorkerMain() {
         { std::lock_guard<std::mutex> k(g_r.setM); if (g_r.dev.Get() != d.Get()) return false; g_r.icon[0] = a; g_r.icon[1] = b; g_r.icon[2] = c; g_r.icon[3] = e; for (int i = 0; i < 11; ++i) g_r.num[i] = num[i]; g_r.poke = true; }
         layoutB(); wp.Get(L""); return true;
     };
-    device(); g_workReady = true; int seen = 0;
+    device(); g_workReady = true; for (auto& w : ListWindows(-1, [](HWND) { return 0; })) if (const auto id = AppId(w.h); !id.empty()) StoreIcon(p, id);   // the first opening does not wait for these
+    int seen = 0;
     // Which program a window is of is asked for once, and again now and then: a web app says so only a moment after its window is there.
     struct App { DWORD pid; std::wstring name; double at; }; std::map<HWND, App> apps;
     auto name = [&](std::vector<WinInfo>& ws, bool hurry) { std::map<HWND, App> now; for (auto& w : ws) { DWORD pid = 0; GetWindowThreadProcessId(w.h, &pid); auto i = apps.find(w.h); App a = i != apps.end() && i->second.pid == pid && (hurry || NowMs() - i->second.at < 3000) ? i->second : App{pid, AppOf(w.h, pid), NowMs()}; w.app = a.name; now[w.h] = std::move(a); } apps = std::move(now); };

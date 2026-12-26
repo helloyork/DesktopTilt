@@ -8,6 +8,7 @@
 #include <dwmapi.h>
 #include <dwrite.h>
 #include <dxgi1_6.h>
+#include <map>
 #include <memory>
 #include <propsys.h>
 #include <shellapi.h>
@@ -27,6 +28,7 @@ namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgd = winrt::Windows::Graphics::DirectX;
 
 struct Tex { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0; };
+static const int kStoreIcon = 48;   // px
 static const float kLabW = 420, kLabH = 30, kLabText = 28;   // the title of a window in the grid layout, plane px: its icon, then its name from kLabText on
 
 #include "capture.h"   // WinCap: the live picture of one window
@@ -38,6 +40,7 @@ struct Card {
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
     Spring in, hover, hot[2]; float delay = 0; bool want = false; Spring fade; bool clickable = true;
     Spring pos; bool placed = false;         // where it is drawn, on its way to y
+    Tex tlab; float tlx = 0, tlw = 0, tlh = 0;   // the title, apart from the card: how far from its left edge, and how large
     bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
     int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list
     double closeAt = 0; bool stuck = false, capTried = false; Spring dim;   // asked to close; and still there after a while
@@ -60,7 +63,7 @@ using CardSet = std::vector<std::shared_ptr<Card>>;
 
 // ---- CPU drawing
 struct Painter {
-    ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICImagingFactory> wic; ID3D11Device* dev = nullptr;
+    ComPtr<ID2D1Factory> d2d; ComPtr<IDWriteFactory> dw; ComPtr<IWICImagingFactory> wic; ID3D11Device* dev = nullptr; std::map<std::wstring, ComPtr<IWICBitmap>> store;   // store: icons of store apps (StoreIcon)
     bool Init(ID3D11Device* d) {
         dev = d;
         return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, IID_PPV_ARGS(&d2d))) &&
@@ -85,10 +88,9 @@ struct Painter {
             DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());
             Col(rgb, a); rt->DrawText(s.c_str(), (UINT)s.size(), f.Get(), D2D1::RectF(x, y, x + bw, y + bh), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        void Icon(HICON ic, float x, float y, float s) {
-            if (!ic) return; ComPtr<IWICBitmap> b; if (FAILED(p->wic->CreateBitmapFromHICON(ic, &b))) return;
-            ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
-            if (FAILED(c->Initialize(b.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
+        void Icon(IWICBitmap* b, float x, float y, float s) {
+            if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
+            if (FAILED(c->Initialize(b, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
             ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
     };
@@ -160,19 +162,33 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
 }
 // The program a window belongs to, as the taskbar sees it: the ID the window carries (web apps and store apps have one, though
 // their windows are made by a browser or by one process of the system), or the file of its process.
-inline std::wstring AppOf(HWND h, DWORD pid) {
+inline std::wstring AppId(HWND h) {
     static const PROPERTYKEY id = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5}; ComPtr<IPropertyStore> ps; PROPVARIANT v; PropVariantInit(&v); std::wstring s;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->GetValue(id, &v)) && v.vt == VT_LPWSTR && v.pwszVal && v.pwszVal[0]) s = std::wstring(L"id:") + v.pwszVal; PropVariantClear(&v);
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->GetValue(id, &v)) && v.vt == VT_LPWSTR && v.pwszVal) s = v.pwszVal; PropVariantClear(&v); return s;
+}
+inline std::wstring AppOf(HWND h, DWORD pid) {
+    std::wstring s = AppId(h); if (!s.empty()) s = L"id:" + s;
     if (s.empty()) if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { wchar_t b[1024]; DWORD n = 1024; if (QueryFullProcessImageNameW(p, 0, b, &n)) s = b; CloseHandle(p); }
     if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); const wchar_t host[] = L"\\applicationframehost.exe"; const size_t n = ARRAYSIZE(host) - 1;
     if (s.empty()) return L"pid:" + std::to_wstring(pid); if (s.size() > n && !s.compare(s.size() - n, n, host)) return L"wnd:" + std::to_wstring((size_t)h); return s;   // the frame of store apps, and it does not say which: by itself
 }
-inline HICON WindowIcon(HWND h, bool& owned) {
-    owned = false; DWORD_PTR r = 0;
-    for (WPARAM k : {ICON_BIG, ICON_SMALL2, ICON_SMALL}) if (SendMessageTimeoutW(h, WM_GETICON, k, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 25, &r) && r) return (HICON)r;
-    if ((r = GetClassLongPtrW(h, GCLP_HICON))) return (HICON)r; if ((r = GetClassLongPtrW(h, GCLP_HICONSM))) return (HICON)r;
-    DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return nullptr;
-    wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; SHFILEINFOW si{};
-    if (QueryFullProcessImageNameW(p, 0, path, &n)) SHGetFileInfoW(path, 0, &si, sizeof si, SHGFI_ICON | SHGFI_LARGEICON);
-    CloseHandle(p); owned = si.hIcon != nullptr; return si.hIcon;
+// The icon the system has for a store app. Its window is one of ApplicationFrameHost.exe: it has no icon of its own, and that of the
+// file is the one Windows has for programs without any. Reading it takes 15 to 65 ms, so it is kept, and an ID without one too.
+inline ComPtr<IWICBitmap> StoreIcon(Painter& p, const std::wstring& id) {
+    if (const auto i = p.store.find(id); i != p.store.end()) return i->second; auto& out = p.store[id]; ComPtr<IShellItemImageFactory> f; HBITMAP hb = nullptr;
+    if (FAILED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, id.c_str(), IID_PPV_ARGS(&f))) || FAILED(f->GetImage({kStoreIcon, kStoreIcon}, SIIGBF_ICONONLY, &hb))) return out;
+    BITMAP m{}; if (GetObjectW(hb, sizeof m, &m) && m.bmBitsPixel == 32 && m.bmBits) {   // its colours are as they are or already times its alpha: that is not said, but one brighter than its alpha gives it away
+        bool plain = false; const BYTE* b = (const BYTE*)m.bmBits; for (LONG y = 0; y < m.bmHeight && !plain; ++y) for (LONG x = 0; x < m.bmWidth; ++x) { const BYTE* q = b + size_t(y) * m.bmWidthBytes + size_t(x) * 4; if (std::max({q[0], q[1], q[2]}) > q[3]) { plain = true; break; } }
+        p.wic->CreateBitmapFromHBITMAP(hb, nullptr, plain ? WICBitmapUseAlpha : WICBitmapUsePremultipliedAlpha, &out);
+    }
+    DeleteObject(hb); return out;
+}
+inline ComPtr<IWICBitmap> WindowIcon(Painter& p, HWND h) {
+    DWORD_PTR r = 0; ComPtr<IWICBitmap> b; auto has = [&] { return r && SUCCEEDED(p.wic->CreateBitmapFromHICON((HICON)r, &b)); };
+    for (WPARAM k : {ICON_BIG, ICON_SMALL2, ICON_SMALL}) if (SendMessageTimeoutW(h, WM_GETICON, k, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 25, &r) && has()) return b;
+    for (int k : {GCLP_HICON, GCLP_HICONSM}) { r = GetClassLongPtrW(h, k); if (has()) return b; }
+    if (const std::wstring id = AppId(h); !id.empty()) if (auto s = StoreIcon(p, id)) return s;
+    DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE o = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!o) return b;
+    wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; SHFILEINFOW si{}; if (QueryFullProcessImageNameW(o, 0, path, &n)) SHGetFileInfoW(path, 0, &si, sizeof si, SHGFI_ICON | SHGFI_LARGEICON);
+    CloseHandle(o); r = (DWORD_PTR)si.hIcon; has(); if (si.hIcon) DestroyIcon(si.hIcon); return b;
 }

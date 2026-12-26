@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A and D choose the window on the left or right in the tilt layout, too: within a stack that is spread out, and between the column of windows and the pinned ones. They no longer change the desktop there: Q and E do, in both layouts. If you have set other keys for left and right, they stay, with the new meaning. If those were Q and E, they are A and D again.
 - Only one window is highlighted at a time, by what you used last: the keys, or the mouse once it is moved onto a card. The keys go on from the window the mouse is on.
 - In the grid layout a window has one thin line around it, not two, and its corners are clean.
+- The title of a card makes way for the pin and the close button instead of being covered by them.
+
+### Fixed
+
+- Settings, Calculator and other store apps have their own icons, not the one for programs without any.
 
 ## 0.2.2 - 2026-12-24
 
