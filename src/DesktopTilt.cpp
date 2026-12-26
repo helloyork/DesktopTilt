@@ -125,7 +125,7 @@ struct Renderer {
     ComPtr<ID3D11Texture2D> blurT[2]; ComPtr<ID3D11ShaderResourceView> blurS[2]; ComPtr<ID3D11RenderTargetView> blurR[2];
     ComPtr<ID3D11Texture2D> softT[2]; ComPtr<ID3D11ShaderResourceView> softS[2]; ComPtr<ID3D11RenderTargetView> softR[2]; int softW = 1, softH = 1;   // the desktop behind the grid, a quarter of its size
     ComPtr<ID3D11Query> qd[8], q0[8], q1[8]; int qn = 0; bool qbusy[8] = {};
-    float white = 1; bool hdr = false, fakeLinear = false; double period = 1000.0 / 60; float opacityAll = 1;
+    float white = 1; bool hdr = false, linear = false, fakeLinear = false; double period = 1000.0 / 60; float opacityAll = 1;
     ComPtr<ID3D11RenderTargetView> rtv; Pointer ptr[2]; POINT ptrAt{-1, -1}; double ptrMoved = 0;   // arrow, hand; where it was last drawn
 
     // scene
@@ -162,17 +162,24 @@ struct Renderer {
     double last = 0, carry = 0, lastRender = 0; Session sess; bool dirty = false; std::wstring dumpNext;
 
     // ---- setup
-    static float SdrWhite(const wchar_t* name) {
-        UINT32 np = 0, nm = 0; if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm)) return 1;
+    // What Windows composes the desktop of this monitor in. linear: advanced color is on, that is FP16 scRGB; with HDR, and also
+    // without it when Windows manages colors by itself ("Automatically manage color for apps"), which DXGI reports as plain SDR.
+    // white: what SDR white is there with HDR on.
+    struct Color { bool linear = false; float white = 1; };
+    static Color ColorOf(const wchar_t* name) {
+        UINT32 np = 0, nm = 0; if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm)) return {};
         std::vector<DISPLAYCONFIG_PATH_INFO> p(np); std::vector<DISPLAYCONFIG_MODE_INFO> m(nm);
-        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr)) return 1;
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr)) return {};
         for (UINT32 i = 0; i < np; ++i) {
             DISPLAYCONFIG_SOURCE_DEVICE_NAME s{}; s.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof s, p[i].sourceInfo.adapterId, p[i].sourceInfo.id};
             if (DisplayConfigGetDeviceInfo(&s.header) || _wcsicmp(s.viewGdiDeviceName, name)) continue;
+            Color c; DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO a{}; a.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof a, p[i].targetInfo.adapterId, p[i].targetInfo.id};
+            if (!DisplayConfigGetDeviceInfo(&a.header)) c.linear = a.advancedColorEnabled;
             DISPLAYCONFIG_SDR_WHITE_LEVEL w{}; w.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof w, p[i].targetInfo.adapterId, p[i].targetInfo.id};
-            if (!DisplayConfigGetDeviceInfo(&w.header) && w.SDRWhiteLevel) return w.SDRWhiteLevel / 1000.f;
+            if (!DisplayConfigGetDeviceInfo(&w.header) && w.SDRWhiteLevel) c.white = w.SDRWhiteLevel / 1000.f;
+            return c;
         }
-        return 1;
+        return {};
     }
     bool FindOutput() {   // the primary monitor
         ComPtr<IDXGIFactory1> f; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false; ComPtr<IDXGIAdapter1> a;
@@ -245,12 +252,15 @@ struct Renderer {
         }
         ComPtr<IDXGIOutput6> o6; out.As(&o6); if (o6) o6->GetDesc1(&od);
         const DXGI_FORMAT fm[] = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM}; const int force = (int)cfg.F("force_format", 0);   // tests: 8 or 16
-        // With HDR off, ask for 8 bits only: FP16 of an SDR desktop comes back gamma encoded, not linear.
-        const bool sdr = force ? force == 8 : od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; fakeLinear = force == 16;
+        // Windows converts the format and never the encoding. A desktop composed in FP16 is linear, and asked for in 8 bits it stays
+        // that: far too dark. One composed in 8 bits is gamma encoded, and in FP16 it stays that: so 8 bits only.
+        const Color c = ColorOf(od.DeviceName); const bool isHdr = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, sdr = force ? force == 8 : !isHdr && !c.linear; fakeLinear = force == 16 && !isHdr && !c.linear;
         HRESULT hr = out->DuplicateOutput1(dev.Get(), 0, sdr || force ? 1 : 2, sdr ? fm + 1 : fm, &dup);
         if (FAILED(hr)) { Log(L"DuplicateOutput1 0x%08X", hr); return false; }
         DXGI_OUTDUPL_DESC d; dup->GetDesc(&d); dupW = (int)d.ModeDesc.Width; dupH = (int)d.ModeDesc.Height; const auto r = d.ModeDesc.RefreshRate; if (r.Numerator && r.Denominator) period = 1000.0 * r.Denominator / r.Numerator;
-        hdr = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; white = hdr ? SdrWhite(od.DeviceName) : 1.f; echo = 0; return true;
+        // Turned on or off while the view is up: what is drawn already was made for the other state.
+        const float wh = isHdr ? c.white : 1.f; if (isHdr != hdr || c.linear != linear || wh != white) { Log(L"color: hdr %d, linear %d, SDR white %.2f", isHdr, c.linear, wh); if (open) Post(CMD_ABORT); }
+        hdr = isHdr; linear = c.linear; white = wh; echo = 0; return true;
     }
     int dupW = 0, dupH = 0;
     enum { CAP_NONE, CAP_ECHO, CAP_NEW, CAP_LOST };
