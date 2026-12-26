@@ -2,6 +2,19 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- Windows of the same app are stacked, with their number on the front one. In the tilt layout a stack spreads out towards the middle of the screen when the mouse is on it or one of its windows is chosen with the keys; the cards lie partly over one another, the more the more there are. In the grid layout a click on a stack, or Space, lines its windows up on a level of their own while everything else goes out of focus; the right mouse button, Esc or a click beside them goes back to all windows. Win+Tab, Tab still goes through the windows one by one. "Group windows of the same app" in Settings turns this off.
+- The first ten pinned windows have a key, 1 to 9 and 0, shown on their cards. It works while the overview is open, and with Win still kept down after Win+Tab. "Switch to pinned windows with the number keys" in Settings turns this off.
+- The right mouse button goes back one step, anywhere in the overview, as Esc does.
+
+### Changed
+
+- A and D choose the window on the left or right in the tilt layout, too: within a stack that is spread out, and between the column of windows and the pinned ones. They no longer change the desktop there: Q and E do, in both layouts. If you have set other keys for left and right, they stay, with the new meaning. If those were Q and E, they are A and D again.
+- In the grid layout a window has one thin line around it, not two, and its corners are clean.
+
 ## 0.2.2 - 2026-12-24
 
 ### Fixed

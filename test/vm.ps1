@@ -15,5 +15,7 @@ function PSG([string]$body,[switch]$I){
 function Shot($n){& $cli $x MKS captureScreenshot $n 2>&1|out-null;if(Test-Path $n){"$n"}}
 # The program and its settings file. The test scripts press Ctrl+Alt+D; "Deploy -Keys" keeps the shipped
 # hotkeys. "-Recording" is the special build (build.ps1 recording), with its settings window.
-function Deploy([switch]$Keys,[switch]$Recording){ $bin="$PSScriptRoot\..\$(if($Recording){'bin-recording'}else{'bin'})"; Put "$bin\DesktopTilt.exe" C:\r\DesktopTilt.exe; Put "$bin\DesktopTiltSettings.exe" C:\r\DesktopTiltSettings.exe
- $i="$env:TEMP\rg-tilt.ini"; $t=[IO.File]::ReadAllText("$bin\DesktopTilt.ini"); if(!$Keys){$t=$t -replace '(?m)^hotkey = [^#]*','hotkey = Ctrl+Alt+D, Ctrl+Alt+R, Ctrl+Shift+F9 ' -replace '(?m)^take_win_tab = 1','take_win_tab = 0'}; [IO.File]::WriteAllText($i,$t); Put $i C:\r\DesktopTilt.ini; ri $i }
+# "-Groups" keeps windows of one program stacked, as shipped; without it every window has its own card, which the older tests
+# count on (all their windows are of one program).
+function Deploy([switch]$Keys,[switch]$Recording,[switch]$Groups){ $bin="$PSScriptRoot\..\$(if($Recording){'bin-recording'}else{'bin'})"; Put "$bin\DesktopTilt.exe" C:\r\DesktopTilt.exe; Put "$bin\DesktopTiltSettings.exe" C:\r\DesktopTiltSettings.exe
+ $i="$env:TEMP\rg-tilt.ini"; $t=[IO.File]::ReadAllText("$bin\DesktopTilt.ini"); if(!$Keys){$t=$t -replace '(?m)^hotkey = [^#]*','hotkey = Ctrl+Alt+D, Ctrl+Alt+R, Ctrl+Shift+F9 ' -replace '(?m)^take_win_tab = 1','take_win_tab = 0'}; if(!$Groups){$t=$t -replace '(?m)^group_windows = 1','group_windows = 0'}; [IO.File]::WriteAllText($i,$t); Put $i C:\r\DesktopTilt.ini; ri $i }

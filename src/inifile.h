@@ -63,6 +63,10 @@ struct IniFile {
             if (!have.count("take_win_tab")) have["take_win_tab"] = tab ? "1" : "0"; have["hotkey"] = v.empty() ? "" : v[0]; have["hotkey_spare"] = v.size() > 1 ? v[1] : "";
         } else if (have["hotkey"].empty() && !Has(old, "hotkey")) have.erase("hotkey");
         bool bom, crlf; auto v = Lines(fresh, &bom, &crlf); const auto ship = v; for (auto& h : have) if (Find(ship, h.first, x) && x != h.second) Put(v, ship, h.first, h.second);
+        // Left and right used to change the desktop in the tilt layout, before there were keys for that alone. Where they were set to what are
+        // now those, the desktops keep the keys, and left and right get their usual ones, unless something else has them.
+        const char* view[] = {"key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right"}; auto now = [&](const std::string& n) { std::string s; Find(v, n, s); return s; };
+        for (const char* side : {"key_left", "key_right"}) if (const std::string s = now(side); !s.empty() && (s == now("key_desk_left") || s == now("key_desk_right"))) { std::string d; Find(ship, side, d); for (const char* o : view) if (o != std::string(side) && now(o) == d) d = ""; Put(v, ship, side, d); }
         std::string t = bom ? "\xEF\xBB\xBF" : ""; for (size_t i = 0; i < v.size(); ++i) { t += v[i]; if (i + 1 < v.size()) t += crlf ? "\r\n" : "\n"; } return t;
     }
     static bool Has(const std::string& text, const std::string& key) { std::string v; return Find(Lines(text), key, v); }

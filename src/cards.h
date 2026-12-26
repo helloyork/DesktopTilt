@@ -9,6 +9,7 @@
 #include <dwrite.h>
 #include <dxgi1_6.h>
 #include <memory>
+#include <propsys.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wincodec.h>
@@ -45,6 +46,15 @@ struct Card {
     // rdy: there is something to show, so it may leave its place on the desktop. gi: its number in the grid.
     // bare: nothing has been drawn for it yet. The grid needs to know at once where the windows are, their names can follow.
     Tex glab, gbody; float ga = 1.6f; Spring gx, gy, gw, rdy; bool gplaced = false, bare = false; int gi = 0;
+    // Windows of one program lie on one another as a stack. app: which program. gn: how many windows the stack has, 1 = none.
+    // si: its place in it, 0 in front; gs: the same in the grid, where the chosen one comes to the front (top: how much it is
+    // there). stk: 1 = in the stack, 0 = spread out. ox: how far it is moved sideways in the column; vis: how much of it is to
+    // be seen there beside the card before it. up: on the second level of the grid; high: drawn above the blur, until that has gone.
+    std::wstring app; int gn = 1, si = 0, gs = 0; Spring ox, stk, top; float vis = 0, ghm = 1e9f;   // ghm: under the first one of a stack in the grid, half as high at the most
+     bool oplaced = false, up = false, high = false;
+    int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
+    // What a card made anew, for another title or picture, takes over from the one it replaces.
+    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; }
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -131,7 +141,7 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 }
 
 // ---- window list, in Alt+Tab terms
-struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; };   // desk: -1 = on all of them
+struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; };   // desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
@@ -147,6 +157,15 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
         v.push_back({h, t, mn, IsZoomed(h) != 0, r, desk});
     }
     return v;
+}
+// The program a window belongs to, as the taskbar sees it: the ID the window carries (web apps and store apps have one, though
+// their windows are made by a browser or by one process of the system), or the file of its process.
+inline std::wstring AppOf(HWND h, DWORD pid) {
+    static const PROPERTYKEY id = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5}; ComPtr<IPropertyStore> ps; PROPVARIANT v; PropVariantInit(&v); std::wstring s;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->GetValue(id, &v)) && v.vt == VT_LPWSTR && v.pwszVal && v.pwszVal[0]) s = std::wstring(L"id:") + v.pwszVal; PropVariantClear(&v);
+    if (s.empty()) if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { wchar_t b[1024]; DWORD n = 1024; if (QueryFullProcessImageNameW(p, 0, b, &n)) s = b; CloseHandle(p); }
+    if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); const wchar_t host[] = L"\\applicationframehost.exe"; const size_t n = ARRAYSIZE(host) - 1;
+    if (s.empty()) return L"pid:" + std::to_wstring(pid); if (s.size() > n && !s.compare(s.size() - n, n, host)) return L"wnd:" + std::to_wstring((size_t)h); return s;   // the frame of store apps, and it does not say which: by itself
 }
 inline HICON WindowIcon(HWND h, bool& owned) {
     owned = false; DWORD_PTR r = 0;

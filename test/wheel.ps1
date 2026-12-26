@@ -27,8 +27,9 @@ public static void Wheel(int d){mouse_event(0x0800,0,0,unchecked((uint)d),UIntPt
 public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",null));}}
 "@
 $null = [W]::SetProcessDPIAware(); $was = [W]::Route(-1)
-$w = 1..10 | % { Start-Process charmap -PassThru }; Start-Sleep 2     # more cards than the column is high
-$o = @("routing was $was, now $([W]::Route($Routing))")
+$w = 1..10 | % { Start-Process charmap -PassThru }     # more cards than the column is high
+$t = [Diagnostics.Stopwatch]::StartNew(); do { Start-Sleep -Milliseconds 300; $n = @($w | ? { $_.Refresh(); $_.MainWindowHandle -ne 0 }).Count } while ($n -lt 10 -and $t.Elapsed.TotalSeconds -lt 30); Start-Sleep 1     # with a busy host they take their time
+$o = @("$n windows", "routing was $was, now $([W]::Route($Routing))")
 [W]::SetCursorPos([W]::GetSystemMetrics(0) / 2, [W]::GetSystemMetrics(1) / 2) | Out-Null     # over the desktop, away from the cards
 $dt = Start-Process C:\r\DesktopTilt.exe -PassThru; Start-Sleep 2; [W]::Hot(); Start-Sleep 4; $o += "up=$([W]::Up())"
 'up' | Set-Content wheel.up; Wait wheel.go        # the host takes the first picture

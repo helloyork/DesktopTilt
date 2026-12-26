@@ -22,7 +22,7 @@ static bool FullscreenForeground(std::wstring& why) {
 // window run as administrator is in front; the registered hotkey still works then.
 // Win kept down after opening the view: Tab and Shift+Tab (hold_next, hold_prev) go through the cards,
 // letting go of Win takes the chosen one. With a single Tab the view just stays.
-static std::atomic<Key> g_holdKey[2]; static std::atomic<UINT> g_layTap{0}; static std::atomic<bool> g_takeTab{false};
+static std::atomic<Key> g_holdKey[2]; static std::atomic<UINT> g_layTap{0}; static std::atomic<bool> g_takeTab{false}, g_pinDigits{false};
 // Shift (or Ctrl) pressed and let go of with nothing in between, while the view is up: the layout key.
 static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
     static bool tap = false, held = false; static double at = 0; const UINT lay = g_layTap; if (!lay || k.vkCode == 0xE8) return; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
@@ -42,10 +42,19 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     LayoutTap(*k, down); if (k->vkCode == 0xE8) return CallNextHookEx(nullptr, code, w, l);
     if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) {
         if (down) { if (!win) { hold = false; lone = g_visible && !g_closing && !on(VK_CONTROL) && !on(VK_MENU) ? on(VK_SHIFT) ? 2 : 1 : 0; } win = true; }
-        else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } else if (lone) { Filler(); if (g_visible && !g_closing) PostMessageW(g_hwnd, lone == 2 ? WM_HOTKEY : WM_APP_ESC, lone == 2 ? HK_LAYOUT : 0, 0); } win = hold = false; lone = 0; }
+        else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } else if (lone) { Filler(); if (g_visible && !g_closing) PostMessageW(g_hwnd, lone == 2 ? WM_HOTKEY : WM_APP_ESC, lone == 2 ? HK_LAYOUT : 1, 0); } win = hold = false; lone = 0; }
         return CallNextHookEx(nullptr, code, w, l); }
     if (lone) { const bool shift = k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT; if (!shift) { if (down) lone = 0; } else if (down) lone = 2; else Filler(); }
-    const Key hk[2] = {g_holdKey[0], g_holdKey[1]}; if (k->vkCode != VK_TAB && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) return CallNextHookEx(nullptr, code, w, l);
+    const Key hk[2] = {g_holdKey[0], g_holdKey[1]};
+    // Win kept down and a digit: a pinned window. The taskbar, whose keys these are otherwise, does not get them while the view is
+    // up. Without Win the digits are hotkeys (NavKeys).
+    if (static DWORD digit = 0; k->vkCode >= '0' && k->vkCode <= '9' && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) {
+        if (!down) { if (digit != k->vkCode) return CallNextHookEx(nullptr, code, w, l); digit = 0; return 1; } if (digit == k->vkCode) return 1;
+        const bool up = (g_visible && !g_closing) || (hold && !g_visible && NowMs() - at < 1000);   // or on its way
+        if (!g_pinDigits || !up || !(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU) || on(VK_SHIFT)) return CallNextHookEx(nullptr, code, w, l);
+        digit = k->vkCode; Filler(); PostMessageW(g_hwnd, WM_APP_HOLD, 3, digit == '0' ? 10 : digit - '0'); return 1;
+    }
+    if (k->vkCode != VK_TAB && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) return CallNextHookEx(nullptr, code, w, l);
     if (!down) { if (held != k->vkCode) return CallNextHookEx(nullptr, code, w, l); held = 0; return 1; } if (held == k->vkCode) return 1;
     if (!(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU)) return CallNextHookEx(nullptr, code, w, l);
     const bool shift = on(VK_SHIFT); int go = 0; if (hold && (g_visible || NowMs() - at < 1000)) for (int i = 0; i < 2; ++i) if (k->vkCode == hk[i].vk && shift == ((hk[i].mod & MOD_SHIFT) != 0)) go = i ? -1 : 1;
@@ -83,10 +92,12 @@ static bool Hook(bool on) {   // true: it is there
 }
 // Up, down, left, right, choose, choose or leave, the desktop on the left and on the right, and the layout key unless it is a lone
 // Shift: plain keys, so only while the view is up and not on its way back.
+static const int HK_PIN = 64;   // and the next nine
 static const int kNavKeys = 8; static Key g_navKey[kNavKeys]; static bool g_navOn = false;
-static void NavKeys(bool on) {
+static void NavKeys(bool on) {   // those for the desktops first: a key that is set for two things stays theirs
     if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
-    for (int i = 0; i < kNavKeys; ++i) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 2 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
+    for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
+    static bool pins = false; if (on ? g_pinDigits.load() : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && g_pinDigits;   // one that is a key above already stays that
 }
 static void ViewKeys(bool on) {
     if (on) { if (!g_escOk) { g_escOk = RegisterHotKey(g_hwnd, HK_ESC, MOD_NOREPEAT, VK_ESCAPE) != 0; if (!g_escOk) Log(L"Esc is taken by another program; the watchdog polls it instead"); } }
@@ -106,11 +117,11 @@ static void CheckSettings();
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     switch (m) {
-    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_CLOSE); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
+    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
-    case WM_APP_ESC: Post(CMD_CLOSE); return 0;
-    case WM_APP_HOLD: if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
+    case WM_APP_ESC: Post(CMD_BACK, w ? 2 : 1); return 0;   // w: Win by itself, not Esc
+    case WM_APP_HOLD: if (w == 3) Post(CMD_PIN, (int)l); else if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
 #ifdef DESKTOPTILT_RECORDING
     case WM_APP_REC: { decltype(g_recEnd.q) q; { std::lock_guard<std::mutex> k(g_recEnd.m); q.swap(g_recEnd.q); } for (auto& e : q) if (!g_quit) Tray(NIM_MODIFY, e.first ? (TR(L"录制已保存：", L"Recording saved: ") + e.second).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !e.first); return 0; }
@@ -126,6 +137,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE: { g_over = true; g_mx = GET_X_LPARAM(l); g_my = GET_Y_LPARAM(l); TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
     case WM_MOUSELEAVE: g_mx = -1; g_over = false; SetEvent(g_wake); return 0;
     case WM_LBUTTONUP: Post(CMD_CLICK, GET_X_LPARAM(l), GET_Y_LPARAM(l)); return 0;
+    case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
     case WM_DISPLAYCHANGE: if (g_visible) Post(CMD_ABORT); return 0;
     case WM_ERASEBKGND: return 1; case WM_PAINT: ValidateRect(h, nullptr); return 0; case WM_CLOSE: Post(CMD_CLOSE); return 0;
@@ -138,6 +150,7 @@ static DWORD WINAPI Watchdog(void*) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); bool down = false; double esc = 0; int ticks = 0;
     for (;;) { Sleep(30); if (!g_visible) { esc = 0; down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0; continue; }
         const double n = NowMs(); const bool d = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0; if (d && !down) { esc = n; PostMessageW(g_hwnd, WM_APP_ESC, 0, 0); } down = d;
+        if (esc && g_escUsed > esc - 300) esc = 0;   // it closed the second level of the grid, and the view stays
         if (esc && !g_closing && n - esc > 700) { if (n - g_renderBeat < 300 && n - g_uiBeat < 700 && ++ticks > 200) esc = 0; } else ticks = 0;   // reopened on purpose
         int code = 0; if (n - g_renderBeat > 1000) code = 101; else if (n - g_uiBeat > 1500) code = 102; else if (esc && n - esc > 2500 + g_r.t.exit) code = 103;
         if (code) { TerminateProcess(GetCurrentProcess(), code); } }
@@ -155,7 +168,7 @@ static void SetupKeys(const Config& c) {
     const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}, {"key_desk_left", "Q"}, {"key_desk_right", "E"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
     std::wstring hook; bool ok = false; std::string tried;
-    g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
+    g_pinDigits = c.F("pin_digits", 1) != 0; g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
     if (g_takeTab) { if (hooked) hook = L"Win+Tab"; else tried += "Win+Tab "; }
     // One key and a spare; a list, as in older settings files, works too.
     std::string list = c.S("hotkey", "Win+Shift+Q") + "," + c.S("hotkey_spare", "Ctrl+Alt+D");
@@ -182,7 +195,7 @@ static void CheckSettings() {
     if (g_uiCfg.Reload()) {
         auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
         if (differs("language")) { g_zh = ZhFor(g_uiCfg.S("language", "auto")); Tray(NIM_MODIFY); }
-        bool keys = false; for (const char* k : {"take_win_tab", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
+        bool keys = false; for (const char* k : {"take_win_tab", "pin_digits", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
         if (differs("block_injected")) again = true;
     }
     if (!again IF_RECORDING(|| g_rec.Busy())) return; again = false;

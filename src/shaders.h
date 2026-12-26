@@ -41,8 +41,8 @@ float hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(.06711056, .0
 
 float4 ps(V i) : SV_Target {
     int mode = (int)prm.z;
-    float d = sdf(i.l, rect.zw, prm.x), w = max(fwidth(d), 1e-4), cov = saturate(.5 - d / w), a = col.a;
-    if (clip.z > 0) { float dc = sdf(i.l + rect.xy - clip.xy, clip.zw, clr.x); cov *= saturate(.5 - dc / max(fwidth(dc), 1e-4)); }
+    float d = sdf(i.l, rect.zw, prm.x), w = max(fwidth(d), 1e-4), cov = saturate(.5 - d / w), in_ = 1, a = col.a;
+    if (clip.z > 0) { float dc = sdf(i.l + rect.xy - clip.xy, clip.zw, clr.x); in_ = saturate(.5 - dc / max(fwidth(dc), 1e-4)); cov *= in_; }
     if (mode == 0) {            // captured picture, already in output units; p3 = highlight 0..1
         if (any(i.uv < 0) || any(i.uv > 1)) { float2 o = max(-i.uv, i.uv - 1); if (max(o.x, o.y) > max(fwidth(i.uv.x), fwidth(i.uv.y))) discard; }
         float3 c = max(fetch(saturate(i.uv)).rgb, -1e3) * col.rgb;
@@ -59,7 +59,7 @@ float4 ps(V i) : SV_Target {
     }
     if (mode == 3) {            // ring just outside the rect, p3 = width
         float e = saturate(.5 - (d - prm.w) / w) * saturate(.5 + d / w);
-        return float4(col.rgb * scr.x, 1) * (e * a);
+        return float4(col.rgb * scr.x, 1) * (e * a * in_);
     }
     if (mode == 4) {            // text mask
         float m = tex.SampleBias(smp, i.uv, -.5).a;

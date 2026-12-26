@@ -14,8 +14,10 @@ For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chi
 - **Windows**: a click on a card switches to that window, minimized ones included. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
 - **Virtual desktops**: a click on one below switches to it while the overview stays open. The plus adds a desktop; the cross on one removes it, and its windows move to the desktop beside it.
 - **Two layouts**: in the tilt layout the desktop turns aside and the windows are cards in a column. In the grid layout every window leaves its place on the desktop and they line up in front, as large as they fit, while the desktop steps straight back, blurred and dimmed; on the way back each one flies home. Win+Shift, pressed by themselves in the overview, changes between the two, and it opens in the one used last.
+- **Windows of one app together**: they are stacked, with their number on the front one. In the tilt layout, point at a stack and it spreads out sideways, each card partly over the next; in the grid layout, click it and its windows line up by themselves in front of everything else, which goes out of focus. This can be turned off in Settings.
+- **Number keys for pinned windows**: pinned windows keep their order, and the first ten show their key, 1 to 9 and 0. Press it in the overview, or straight after Win+Tab with Win still down.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
-- **Keyboard**: W and S choose a window, A and D change desktops, Tab or Space switches, Esc or Win goes back. In the grid layout W, A, S and D move among the windows, and Q and E change desktops. Every key can be changed.
+- **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
 
 ## Keys
@@ -24,12 +26,14 @@ For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chi
 |---|---|
 | Win+Tab, or Win+Shift+Q | Opens and closes the overview |
 | Win kept down, then Tab or Shift+Tab | Chooses the next or previous window; letting go of Win switches to it |
-| W / S | Chooses the previous or next window; in the grid layout, the one above or below |
-| A / D | Switches to the desktop on the left or right; in the grid layout, chooses the window on the left or right |
+| W / S | Chooses the window above or below; a stack counts as one |
+| A / D | Chooses the window on the left or right; in the tilt layout, also within a stack that is spread out |
 | Q / E | Switches to the desktop on the left or right, in both layouts |
-| Space | Switches to the chosen window |
+| 1 to 9, 0 | Switches to the pinned window with that number, with or without Win kept down |
+| Space | Switches to the chosen window; in the grid layout, opens a stack |
 | Tab | Switches to the chosen window, or goes back if none is chosen |
-| Esc, Win by itself, or a click on the desktop | Goes back |
+| Right mouse button, Esc, or Win by itself | Goes back one step: from an open stack in the grid layout to all windows, otherwise to the desktop |
+| A click on the desktop | Goes back |
 | Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
 | Mouse wheel | Scrolls the windows when there are many; in the grid layout, through the rows that do not fit |
 
