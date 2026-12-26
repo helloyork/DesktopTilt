@@ -6,7 +6,7 @@
 
 Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside, still live, and makes room for your open windows on the right and your virtual desktops below. Pick one, and the desktop comes forward again with it. Or have the windows themselves fly out of their places and line up in front of a desktop that steps back and blurs.
 
-For 64-bit (x64) Windows 11, version 24H2 or later. In English or Simplified Chinese: the language Windows is displayed in, or the one chosen in Settings. [Download](https://github.com/helloyork/DesktopTilt/releases/latest)
+For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004 or later (tried on 22H2). In English or Simplified Chinese: the language Windows is displayed in, or the one chosen in Settings. [Download](https://github.com/helloyork/DesktopTilt/releases/latest)
 
 ## Features
 

@@ -1,13 +1,15 @@
 // Virtual desktops. Windows documents no way to switch between them, so this talks to the shell's
 // private interface. Its IIDs change between Windows releases: when they do not match, Connect()
-// fails cleanly and nothing is ever called through a wrong vtable. The ones below are for 24H2 and
-// later (checked in the system files of 26300.9457).
+// fails cleanly and nothing is ever called through a wrong vtable. There are two sets below: for Windows
+// 11 24H2 and later (checked in the system files of 26300.9457), and for Windows 10 2004 to 22H2 (tried
+// on 19045.2965). The Windows 11 versions between them have others and are not covered.
 //
 // Use from one multi-threaded-apartment thread only. The calls go to explorer.exe and can take a while.
 #pragma once
 #include "util.h"
 #include <objectarray.h>
 #include <servprov.h>
+#include <type_traits>
 #include <winstring.h>
 #include <wrl/client.h>
 #pragma comment(lib, "runtimeobject.lib")
@@ -33,57 +35,84 @@ MIDL_INTERFACE("53F5CA0B-158F-4124-900C-057158060B27") IShellDesktops : public I
     virtual HRESULT STDMETHODCALLTYPE FindDesktop(const GUID* id, IShellDesktop** d) = 0;
 };
 
+// Windows 10. A desktop has no wallpaper of its own there, and its name is on a second interface.
+MIDL_INTERFACE("FF72FFDD-BE7E-43FC-9C03-AD81681E88E4") IShellDesktop10 : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE IsViewVisible(IUnknown* view, UINT* visible) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetId(GUID* id) = 0;
+};
+MIDL_INTERFACE("31EBDE3F-6EC3-4CBD-B9FB-0EF6D09B41F4") IShellDesktopName10 : public IShellDesktop10 {
+    virtual HRESULT STDMETHODCALLTYPE GetName(HSTRING* name) = 0;
+};
+MIDL_INTERFACE("F31574D6-B682-4CDC-BD56-1827860ABEC6") IShellDesktops10 : public IUnknown {   // as above, without MoveDesktop
+    virtual HRESULT STDMETHODCALLTYPE GetCount(UINT* n) = 0;
+    virtual HRESULT STDMETHODCALLTYPE MoveViewToDesktop(IUnknown* view, IShellDesktop10* d) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CanViewMoveDesktops(IUnknown* view, int* can) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCurrentDesktop(IShellDesktop10** d) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDesktops(IObjectArray** a) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAdjacentDesktop(IShellDesktop10* from, UINT dir, IShellDesktop10** d) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(IShellDesktop10* d) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateDesktop(IShellDesktop10** d) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RemoveDesktop(IShellDesktop10* d, IShellDesktop10* fallback) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FindDesktop(const GUID* id, IShellDesktop10** d) = 0;
+};
+
 struct DeskInfo { GUID id{}; std::wstring name, wallpaper; };   // name is empty unless the user gave one
 struct DeskList { std::vector<DeskInfo> d; int current = -1; };
 
 struct VDesk {
-    Microsoft::WRL::ComPtr<IShellDesktops> m; HRESULT last = S_OK;
+    Microsoft::WRL::ComPtr<IShellDesktops> m; Microsoft::WRL::ComPtr<IShellDesktops10> m10; HRESULT last = S_OK;   // one of the two, or neither
 
     bool Connect() {
         static const GUID shell = {0xC2F03A33, 0x21F5, 0x47FA, {0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}};
         static const GUID svc = {0xC5E0CDCA, 0x7B6E, 0x41B2, {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
-        m.Reset(); Microsoft::WRL::ComPtr<IServiceProvider> sp;
+        m.Reset(); m10.Reset(); Microsoft::WRL::ComPtr<IServiceProvider> sp;
         if (FAILED(last = CoCreateInstance(shell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp)))) return false;
-        return SUCCEEDED(last = sp->QueryService(svc, IID_PPV_ARGS(&m))) && m;
+        if (SUCCEEDED(last = sp->QueryService(svc, IID_PPV_ARGS(&m))) && m) return true;
+        return SUCCEEDED(sp->QueryService(svc, IID_PPV_ARGS(&m10))) && m10 ? (last = S_OK, true) : false;
     }
+    // f(the manager, a null pointer that says what a desktop is to it)
+    template <class F> HRESULT With(F& f) { return m ? f(m.Get(), (IShellDesktop*)nullptr) : f(m10.Get(), (IShellDesktop10*)nullptr); }
     // Runs a call; explorer may have been restarted since the last one, so a dead connection is
     // renewed once.
     template <class F> bool Call(F f) {
         for (int i = 0; i < 2; ++i) {
-            if (!m && !Connect()) return false;
-            if (SUCCEEDED(last = f())) return true;
+            if (!m && !m10 && !Connect()) return false;
+            if (SUCCEEDED(last = With(f))) return true;
             if (last != RPC_E_DISCONNECTED && last != RPC_E_SERVER_DIED && last != RPC_E_SERVER_DIED_DNE && last != CO_E_OBJNOTCONNECTED && last != HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) && last != HRESULT_FROM_WIN32(RPC_S_CALL_FAILED)) return false;
-            m.Reset();
+            m.Reset(); m10.Reset();
         }
         return false;
     }
     static std::wstring Take(HSTRING h) { UINT32 n = 0; const wchar_t* p = WindowsGetStringRawBuffer(h, &n); std::wstring s(p, n); WindowsDeleteString(h); return s; }
+    static void Describe(IShellDesktop* d, DeskInfo& k) { HSTRING s = nullptr; if (SUCCEEDED(d->GetName(&s))) k.name = Take(s); s = nullptr; if (SUCCEEDED(d->GetWallpaperPath(&s))) k.wallpaper = Take(s); }
+    static void Describe(IShellDesktop10* d, DeskInfo& k) { Microsoft::WRL::ComPtr<IShellDesktopName10> n; HSTRING s = nullptr; if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&n))) && SUCCEEDED(n->GetName(&s))) k.name = Take(s); }
+    template <class P> using Desk = Microsoft::WRL::ComPtr<std::remove_pointer_t<P>>;
     bool List(DeskList& out) {
         out = DeskList{};
-        return Call([&]() -> HRESULT {
+        return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>;
             out = DeskList{}; Microsoft::WRL::ComPtr<IObjectArray> a; HRESULT hr = m->GetDesktops(&a); if (FAILED(hr)) return hr; if (!a) return E_POINTER;
-            Microsoft::WRL::ComPtr<IShellDesktop> cur; if (FAILED(hr = m->GetCurrentDesktop(&cur))) return hr; if (!cur) return E_POINTER; GUID cid{}; if (FAILED(hr = cur->GetId(&cid))) return hr;
+            D cur; if (FAILED(hr = m->GetCurrentDesktop(&cur))) return hr; if (!cur) return E_POINTER; GUID cid{}; if (FAILED(hr = cur->GetId(&cid))) return hr;
             UINT n = 0; if (FAILED(hr = a->GetCount(&n))) return hr;
             for (UINT i = 0; i < n; ++i) {
-                Microsoft::WRL::ComPtr<IShellDesktop> d; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr;
-                DeskInfo k; if (FAILED(hr = d->GetId(&k.id))) return hr; HSTRING s = nullptr; if (SUCCEEDED(d->GetName(&s))) k.name = Take(s); s = nullptr; if (SUCCEEDED(d->GetWallpaperPath(&s))) k.wallpaper = Take(s);
+                D d; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr;
+                DeskInfo k; if (FAILED(hr = d->GetId(&k.id))) return hr; Describe(d.Get(), k);
                 if (k.id == cid) out.current = (int)i; out.d.push_back(std::move(k));
             }
             return out.current >= 0 ? S_OK : E_UNEXPECTED;
         });
     }
     bool Switch(const GUID& id) {
-        return Call([&]() -> HRESULT { Microsoft::WRL::ComPtr<IShellDesktop> d; HRESULT hr = m->FindDesktop(&id, &d); if (FAILED(hr)) return hr; return d ? m->SwitchDesktop(d.Get()) : E_POINTER; });
+        return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; HRESULT hr = m->FindDesktop(&id, &d); if (FAILED(hr)) return hr; return d ? m->SwitchDesktop(d.Get()) : E_POINTER; });
     }
-    bool Create() { return Call([&]() -> HRESULT { Microsoft::WRL::ComPtr<IShellDesktop> d; return m->CreateDesktop(&d); }); }   // at the end of the row; the user stays where they are
+    bool Create() { return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; return m->CreateDesktop(&d); }); }   // at the end of the row; the user stays where they are
     // Its windows go to the desktop on its left, or to the second one when it is the first, as in Task
     // View; the shell goes there too when it is the one on screen. The last desktop stays, and one that
     // is no longer there is not an error.
     bool Remove(const GUID& id) {
-        return Call([&]() -> HRESULT {
+        return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>;
             Microsoft::WRL::ComPtr<IObjectArray> a; HRESULT hr = m->GetDesktops(&a); if (FAILED(hr)) return hr; if (!a) return E_POINTER; UINT n = 0; if (FAILED(hr = a->GetCount(&n))) return hr; if (n < 2) return S_FALSE;
             for (UINT i = 0; i < n; ++i) {
-                Microsoft::WRL::ComPtr<IShellDesktop> d, to; GUID g{}; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (FAILED(hr = d->GetId(&g))) return hr; if (g != id) continue;
+                D d, to; GUID g{}; if (FAILED(hr = a->GetAt(i, IID_PPV_ARGS(&d)))) return hr; if (FAILED(hr = d->GetId(&g))) return hr; if (g != id) continue;
                 if (FAILED(hr = a->GetAt(i ? i - 1 : 1, IID_PPV_ARGS(&to)))) return hr; return m->RemoveDesktop(d.Get(), to.Get());
             }
             return S_FALSE;

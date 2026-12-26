@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Windows of the same app are stacked, with their number on the front one. In the tilt layout a stack spreads out towards the middle of the screen when the mouse is on it or one of its windows is chosen with the keys; the cards lie partly over one another, the more the more there are. In the grid layout a click on a stack, or Space, lines its windows up on a level of their own while everything else goes out of focus; the right mouse button, Esc or a click beside them goes back to all windows. Win+Tab, Tab still goes through the windows one by one. "Group windows of the same app" in Settings turns this off.
 - The first ten pinned windows have a key, 1 to 9 and 0, shown on their cards. It works while the overview is open, and with Win still kept down after Win+Tab. "Switch to pinned windows with the number keys" in Settings turns this off.
 - The right mouse button goes back one step, anywhere in the overview, as Esc does.
+- Windows 10, version 2004 or later: live window pictures, and virtual desktops that can be switched, added and removed, as on Windows 11. Windows keep the square corners they have there.
 
 ### Changed
 
