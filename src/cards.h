@@ -41,7 +41,7 @@ struct Card {
     Spring in, hover, hot[2]; float delay = 0; bool want = false; Spring fade; bool clickable = true;
     Spring pos; bool placed = false;         // where it is drawn, on its way to y
     Tex tlab; float tlx = 0, tlw = 0, tlh = 0;   // the title, apart from the card: how far from its left edge, and how large
-    bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, so its ordinary card is not shown
+    bool pin = false, pinned = false;        // pin: a small card in the pinned column. pinned: the window has one, and keeps a pin by its name
     int desk = -1, z = 0; double missing = 0;   // z: 0 = in front. missing: since when the window is not in the list
     double closeAt = 0; bool stuck = false, capTried = false; Spring dim;   // asked to close; and still there after a while
     // The grid layout: the window itself is the card. glab: icon and title, to go above it; gbody: what to show while there is no
@@ -58,6 +58,9 @@ struct Card {
     int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
     // What a card made anew, for another title or picture, takes over from the one it replaces.
     void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; }
+    // The find field: hit is 0 when a search has left this window out, above 0 how well its name answers
+    // it, and -1 while nothing is being looked for. keyLow, keyIni: its name made ready for that, once.
+    int hit = -1; std::wstring keyLow, keyIni;
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -92,6 +95,15 @@ struct Painter {
             if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
             if (FAILED(c->Initialize(b, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
             ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        float Measure(const std::wstring& s, float size, int weight = 400, const wchar_t* font = L"Microsoft YaHei UI") {   // how wide it comes out, same settings as Text
+            ComPtr<IDWriteTextFormat> f; if (FAILED(p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f))) return 0;
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); ComPtr<IDWriteTextLayout> l;
+            if (FAILED(p->dw->CreateTextLayout(s.c_str(), (UINT)s.size(), f.Get(), 1e5f, size * 2, &l))) return 0;
+            DWRITE_TEXT_METRICS m{}; return l && SUCCEEDED(l->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0;
+        }
+        void Icon(HICON ic, float x, float y, float s) {
+            if (!ic) return; ComPtr<IWICBitmap> b; if (FAILED(p->wic->CreateBitmapFromHICON(ic, &b))) return; Icon(b.Get(), x, y, s);
         }
     };
     bool Begin(Canvas& c, float w, float h, float ss) {   // drawn in plane px, rasterised at ss times that
@@ -191,4 +203,12 @@ inline ComPtr<IWICBitmap> WindowIcon(Painter& p, HWND h) {
     DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE o = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!o) return b;
     wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; SHFILEINFOW si{}; if (QueryFullProcessImageNameW(o, 0, path, &n)) SHGetFileInfoW(path, 0, &si, sizeof si, SHGFI_ICON | SHGFI_LARGEICON);
     CloseHandle(o); r = (DWORD_PTR)si.hIcon; has(); if (si.hIcon) DestroyIcon(si.hIcon); return b;
+}
+
+// Puts the cards one below the other, centred. The ones already on show glide to their new place. A card
+// the find field has left out (hit 0) takes no room, so the others close up around it; it keeps its place
+// until it is asked for again.
+static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
+    float total = -gap; for (auto& c : v) if (c->hit != 0 && !c->si) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
+    for (auto& c : v) { if (c->hit == 0) continue; if (c->si) c->y = at[c->app]; else { const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; if (c->gn > 1) at[c->app] = c->y; } if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
 }

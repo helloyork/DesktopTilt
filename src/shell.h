@@ -36,6 +36,32 @@ static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
 // Shift is let go of: what is sent from in here arrives before the key that is being looked at, so sent as Win goes down it
 // would come before Win and change nothing.
 static void Filler() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); }   // an unused key: after it, letting go of Win does not open Start, nor a lone Shift change the language of the input method
+// ---- typing into the find field. The keys are taken on their way to the window behind, since the view never has the
+// keyboard: nothing typed ends up in it, and the focused window keeps its title bar as it is. Ctrl, Alt and Win keep
+// what they do, and a key the view has a use for keeps that use while nothing has been typed, so nothing is lost.
+static const int kNavKeys = 8; static Key g_navKey[kNavKeys];
+static wchar_t TypedChar(const KBDLLHOOKSTRUCT& k) {   // what a key would put in a name, or 0
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0; const UINT v = k.vkCode;
+    if (v >= 'A' && v <= 'Z') return (wchar_t)(shift ? v : v - 'A' + 'a'); if (v >= '0' && v <= '9') return (wchar_t)v;
+    if (v == VK_SPACE) return L' '; if (v == VK_OEM_MINUS) return shift ? L'_' : L'-'; if (v == VK_OEM_PERIOD) return L'.'; if (v == VK_OEM_COMMA) return L','; if (v == VK_OEM_2) return L'/'; if (v == VK_OEM_1) return L';'; if (v == VK_OEM_7) return L'\''; if (v == VK_OEM_4) return L'['; if (v == VK_OEM_6) return L']'; if (v == VK_OEM_5) return L'\\';
+    return 0;
+}
+static bool Typed(const KBDLLHOOKSTRUCT& k, bool down) {
+    if (!g_visible || g_closing) return false;
+    auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
+    if (on(VK_CONTROL) || on(VK_MENU) || on(VK_LWIN) || on(VK_RWIN)) return false;
+    const UINT v = k.vkCode; const bool find = g_findOn;
+    if (find) {   // something is typed: the keys that work the field, and everything else that can be part of a name
+        if (v == VK_RETURN) { if (down) Post(CMD_PICK, 0); return true; }   // Enter: the one the field is on
+        if (v == VK_BACK) { if (down) Post(CMD_FIND, -1); return true; }
+        if (v == VK_ESCAPE) { if (down) Post(CMD_FIND, -2); return true; }
+    } else {      // nothing typed: the view's own keys, and Esc. Backspace goes nowhere: not to the window behind
+        if (v == VK_ESCAPE || v == VK_RETURN || v == VK_TAB || v == VK_BACK) return v == VK_BACK;
+        for (int i = 0; i < kNavKeys; ++i) if (g_navKey[i].vk == v) return false;
+    }
+    const wchar_t c = TypedChar(k); if (!c) return false;
+    if (down) Post(CMD_FIND, (int)c); return true;
+}
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     static bool win = false, hold = false; static DWORD held = 0; static int steps = 0, lone = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
     const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
@@ -47,13 +73,14 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     if (lone) { const bool shift = k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT; if (!shift) { if (down) lone = 0; } else if (down) lone = 2; else Filler(); }
     const Key hk[2] = {g_holdKey[0], g_holdKey[1]};
     // Win kept down and a digit: a pinned window. The taskbar, whose keys these are otherwise, does not get them while the view is
-    // up. Without Win the digits are hotkeys (NavKeys).
+    // up. Without Win the digits go to the find field, or are hotkeys (NavKeys) when nothing is typed.
     if (static DWORD digit = 0; k->vkCode >= '0' && k->vkCode <= '9' && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) {
         if (!down) { if (digit != k->vkCode) return CallNextHookEx(nullptr, code, w, l); digit = 0; return 1; } if (digit == k->vkCode) return 1;
         const bool up = (g_visible && !g_closing) || (hold && !g_visible && NowMs() - at < 1000);   // or on its way
         if (!g_pinDigits || !up || !(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU) || on(VK_SHIFT)) return CallNextHookEx(nullptr, code, w, l);
         digit = k->vkCode; Filler(); PostMessageW(g_hwnd, WM_APP_HOLD, 3, digit == '0' ? 10 : digit - '0'); return 1;
     }
+    if (Typed(*k, down)) return 1;   // a key that may be part of a window's name
     if (k->vkCode != VK_TAB && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) return CallNextHookEx(nullptr, code, w, l);
     if (!down) { if (held != k->vkCode) return CallNextHookEx(nullptr, code, w, l); held = 0; return 1; } if (held == k->vkCode) return 1;
     if (!(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU)) return CallNextHookEx(nullptr, code, w, l);
@@ -93,8 +120,8 @@ static bool Hook(bool on) {   // true: it is there
 // Up, down, left, right, choose, choose or leave, the desktop on the left and on the right, and the layout key unless it is a lone
 // Shift: plain keys, so only while the view is up and not on its way back.
 static const int HK_PIN = 64;   // and the next nine
-static const int kNavKeys = 8; static Key g_navKey[kNavKeys]; static bool g_navOn = false;
-static void NavKeys(bool on) {   // those for the desktops first: a key that is set for two things stays theirs
+static bool g_navOn = false;   // kNavKeys and g_navKey are declared above the hook: what is typed needs them
+static void NavKeys(bool on) {
     if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
     for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
     static bool pins = false; if (on ? g_pinDigits.load() : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && g_pinDigits;   // one that is a key above already stays that
@@ -165,7 +192,7 @@ static void SetupKeys(const Config& c) {
     auto get = [&](const char* k, const char* def) { Key r; const std::string s = c.S(k, def); if (!s.empty() && !ParseKey(s, r.mod, r.vk)) { r = {}; bad += std::string(k) + " "; } return r; };
     const std::string lay = kWidgets ? c.S("layout_key", "Shift") : "";
     g_layTap = LoneMod(lay); g_layKey = {}; if (!g_layTap && !lay.empty() && !ParseKey(lay, g_layKey.mod, g_layKey.vk)) { g_layKey = {}; bad += "layout_key "; }
-    const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}, {"key_desk_left", "Q"}, {"key_desk_right", "E"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
+    const char* nav[kNavKeys][2] = {{"key_up", "Up"}, {"key_down", "Down"}, {"key_left", "Left"}, {"key_right", "Right"}, {"key_choose", "Space"}, {"key_leave", "Tab"}, {"key_desk_left", "Ctrl+Left"}, {"key_desk_right", "Ctrl+Right"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);   // the arrows, so that every letter is free for the find field
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
     std::wstring hook; bool ok = false; std::string tried;
     g_pinDigits = c.F("pin_digits", 1) != 0; g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
@@ -226,7 +253,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     if (!wcsncmp(cmd, L"--capture ", 10)) return CaptureMain(cmd);   // the helper that takes the pictures of the windows: capture.h
     const std::wstring args = cmd; auto has = [&](const wchar_t* s) { return args.find(s) != std::wstring::npos; };
     // A switch that this build does not have does nothing: it neither opens the view of a running one nor starts one.
-    for (size_t i = args.find(L"--"); i != std::wstring::npos; i = args.find(L"--", i + 2)) if (!i || args[i - 1] == L' ') { const std::wstring a = args.substr(i, args.find(L' ', i) - i); bool known = a.compare(0, 7, L"--test-") == 0; for (const wchar_t* k : {L"--quit", L"--layout", IF_RECORDING(L"--record",) L"--bench", L"--align", L"--livealign", L"--desks", L"--deskshots", L"--pointer", L"--ptrshots", L"--shots", L"--force", L"--unsealed"}) known |= a == k; if (!known) return 2; }
+    for (size_t i = args.find(L"--"); i != std::wstring::npos; i = args.find(L"--", i + 2)) if (!i || args[i - 1] == L' ') { const std::wstring a = args.substr(i, args.find(L' ', i) - i); bool known = a.compare(0, 7, L"--test-") == 0; for (const wchar_t* k : {L"--quit", L"--layout", IF_RECORDING(L"--record",) L"--bench", L"--align", L"--livealign", L"--desks", L"--deskshots", L"--find", L"--findshots", L"--pin", L"--pinshots", L"--fit", L"--fitshots", L"--pointer", L"--ptrshots", L"--shots", L"--force", L"--unsealed"}) known |= a == k; if (!known) return 2; }
     HANDLE mx = CreateMutexW(nullptr, FALSE, L"Local\\DesktopTilt"); if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED) {   // denied: the installed one, run as administrator
         if (GiveWay(has(L"--quit") ? CMD_QUIT : has(L"--layout") ? CMD_LAYOUT : IF_RECORDING(has(L"--record") ? CMD_REC :) CMD_TOGGLE, args)) return 0; } g_mutex = mx; g_args = args;
     if (has(L"--quit") IF_RECORDING(|| has(L"--record"))) return 0;   // these talk to a running one
@@ -256,7 +283,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
     g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
-    if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
+    if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer") || has(L"--find") || has(L"--pin") || has(L"--fit")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
     g_recent.Used(GetForegroundWindow()); SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { g_recent.Used(h); }, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     SetTimer(g_hwnd, 1, 200, nullptr); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     ShowWindow(g_hwnd, SW_HIDE); g_visible = false; IF_RECORDING(g_rec.Finish(6000);)   // a file that is not finished cannot be played

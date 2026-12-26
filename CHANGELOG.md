@@ -2,6 +2,32 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+A find field, cards in the shape of their windows, a pinned window that is an ordinary card, and a lighter overview.
+
+### Added
+
+- A find field in the overview. Typing a letter keeps the windows whose name answers it and the rest step out of the column, which closes up around what is left; Enter opens the best of them, Backspace takes back a letter, and Esc takes them all back and leaves the overview open. A name answers by what it starts with, by the first letters of its words, by letters kept in order anywhere in it, and by the pinyin initials of a Chinese one, so 技术面 is found by "jsm" as well. Equally good answers are ordered by which window was used last. The field shows how many windows answer out of how many there are, and the desktop thumbnails below dim while something is typed.
+
+### Changed
+
+- The keys that choose are now the arrow keys: Up and Down choose a window, Left and Right choose a window in the grid layout and switch desktops in the tilt layout, and Ctrl+Left and Ctrl+Right switch desktops in both. W, A, S, D, Q and E are left free for typing, and a settings file that still has all six of them as they were gets the new keys when it is read. The settings that were W, A, S, D, Q and E keep their meaning for a file where they were changed, and any key can still be changed in Settings; a key set to a letter navigates and no longer types that letter.
+- A card is made in the shape of the window it shows, so the picture fills it: no black bands down the sides of a window that is not as wide as the card, and nothing cut off either. The column is laid out by each card's own height, and a window that changes its shape gets a new card.
+- A pinned window is an ordinary card at the top of the column, with a pin by its name, instead of a small card in a column of its own. It is still on every desktop, and the pin button on the card takes the mark off again.
+- The name of a desktop stands above its thumbnail rather than under it, with room between the two, so it no longer runs into the find field at the bottom of the screen. The field itself sits a little lower.
+- A window's picture is caught at the size the card draws it and shrunk on the graphics card in one pass, so a screen full of windows holds a third of the video memory it did and each frame copies a quarter as much. The swap chain keeps two buffers instead of three: same latency, one screen less memory held.
+- The other desktops are drawn from pictures kept at half the screen, and given back when the overview closes; a still scene no longer redraws itself, since the overview's own frames come back from the desktop as changed pictures.
+- The overview opens with the picture it kept from last time and takes the new one a frame later: key to first frame is 1.4 ms and key to the screen 4 ms, on a 2560x1600 screen at 240 Hz.
+
+### Removed
+
+- The settings `pin_x` and `pin_width`, and with them the separate pinned column.
+
+### Fixed
+
+- A window's picture is whole again in its card. The capture was asked for at a smaller size than the window, and Windows answers that by cutting the picture off at that corner rather than by shrinking the window into it, so every card showed the top left part of its window, larger than life, with the rest gone. The capture now always takes the window at its own size, and the smaller picture the card draws is made from the whole frame.
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

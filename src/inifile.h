@@ -63,6 +63,11 @@ struct IniFile {
             if (!have.count("take_win_tab")) have["take_win_tab"] = tab ? "1" : "0"; have["hotkey"] = v.empty() ? "" : v[0]; have["hotkey_spare"] = v.size() > 1 ? v[1] : "";
         } else if (have["hotkey"].empty() && !Has(old, "hotkey")) have.erase("hotkey");
         bool bom, crlf; auto v = Lines(fresh, &bom, &crlf); const auto ship = v; for (auto& h : have) if (Find(ship, h.first, x) && x != h.second) Put(v, ship, h.first, h.second);
+        // Up to 0.3.0 the keys that choose were W, S, A and D, and the desktops Q and E. They are the arrows now, with Ctrl for the desktops,
+        // so that every letter is free for the find field: a file that still has all six as they were gets the new ones.
+        const char* was[6][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_desk_left", "Q"}, {"key_desk_right", "E"}};
+        bool untouched = true; for (auto& w : was) if (have[w[0]] != w[1]) untouched = false;
+        if (untouched) for (auto& w : was) { std::string d; if (Find(ship, w[0], d)) Put(v, ship, w[0], d); }
         // Left and right used to change the desktop in the tilt layout, before there were keys for that alone. Where they were set to what are
         // now those, the desktops keep the keys, and left and right get their usual ones, unless something else has them.
         const char* view[] = {"key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right"}; auto now = [&](const std::string& n) { std::string s; Find(v, n, s); return s; };
