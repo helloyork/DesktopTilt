@@ -1,8 +1,8 @@
 // DesktopTilt's settings window, made with micula. It edits DesktopTilt.ini and nothing else; the
 // program notices that the file has changed. Every change saves itself: no OK, no Apply.
 // One line of description per setting at most. Its words: 概览 is the stepped-back view, 桌面预览 the big
-// picture in it, 窗口列表 the column on the right, 窗口卡片 one card, 固定窗口 the pinned column. In English:
-// overview, desktop preview, window list, window card, pinned windows. The two layouts are 倾斜布局 and 阵列布局, tilt layout
+// picture in it, 窗口列表 the column on the right, 窗口卡片 one card. In English:
+// overview, desktop preview, window list, window card. The two layouts are 倾斜布局 and 阵列布局, tilt layout
 // and grid layout; in the grid there are no cards, only 窗口, windows.
 #include <micula/micula.h>
 #include <shellapi.h>
@@ -132,8 +132,6 @@ static const NumItem kNums[] = {
     { "column_height", {L"最大高度", L"Maximum height"}, {L"超出部分可使用滚轮查看", L"Use the mouse wheel to see the rest"}, 400, 1440, 20, Show::Px },
     { "column_gap", {L"卡片间距", L"Space between cards"}, {L"", L""}, 0, 80, 1, Show::Px },
     { "column_tilt", {L"倾斜角度", L"Tilt"}, {L"", L""}, -45, 45, 1, Show::Degree },
-    { "pin_x", {L"水平位置", L"Horizontal position"}, {L"", L""}, 0, 1.2f, .001f, Show::Percent },
-    { "pin_width", {L"宽度", L"Width"}, {L"", L""}, 80, 400, 5, Show::Px },
     { "row_y", {L"垂直位置", L"Vertical position"}, {L"", L""}, 0, 1.2f, .005f, Show::Percent },
     { "row_tile_width", {L"缩略图宽度", L"Thumbnail width"}, {L"桌面数量较多时自动缩小", L"Shrinks automatically when there are many desktops"}, 80, 500, 4, Show::Px },
     { "row_gap", {L"缩略图间距", L"Space between thumbnails"}, {L"", L""}, 0, 120, 2, Show::Px },
@@ -160,6 +158,8 @@ static const NumItem kNums[] = {
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
 #endif
     { "idle_max_fps", {L"静止时的最高帧率", L"Maximum frame rate when still"}, {L"动画结束后，仅在桌面内容变化时刷新", L"After an animation, updates only when the desktop changes"}, 10, 240, 5, Show::Fps },
+    { "desk_picture_scale", {L"桌面画面分辨率", L"Desktop picture size"}, {L"桌面副本和壁纸按此比例绘制，越低越省显存", L"The desktop copy and wallpapers are drawn at this fraction; lower saves memory"}, .25f, 1, .05f, Show::Percent },
+    { "capture_scale", {L"窗口画面分辨率", L"Window picture size"}, {L"窗口画面按此比例抓取，越低越省显存", L"Window pictures are captured at this fraction; lower saves memory"}, .25f, 1, .05f, Show::Percent },
     { "card_update_ms", {L"窗口卡片刷新间隔", L"Window card refresh interval"}, {L"间隔越短，画面越流畅，显卡占用越高", L"Shorter intervals look smoother and use more of the GPU"}, 0, 500, 1, Show::Ms },
     { "hdr_card_gain", {L"HDR 窗口卡片亮度", L"Window card brightness in HDR"}, {L"仅在显示器启用 HDR 时生效", L"Applies only when HDR is on for the display"}, .3f, 3, .05f, Show::Rate },
 };
@@ -295,7 +295,7 @@ struct Settings : Window {
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
           { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); } Switch(s, "group_windows"); all.push_back("group_windows");
-          group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
+          group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all);
           group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"阵列布局", L"Grid layout"), { "grid_scale", "grid_dim", "grid_backdrop", "grid_blur", "grid_gap", "grid_min_height" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
         { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
 #ifdef DESKTOPTILT_RECORDING
@@ -306,7 +306,7 @@ struct Settings : Window {
           s->Add(new Label(TR(L"录制内容包含鼠标指针，不包含声音。", L"Recordings include the mouse pointer but no sound."), TextRole::Caption))->secondary = true; Reset(s, { "record_key", "record_fps", "record_mbps", "record_folder" }); }
 #endif
         { auto *s = Page(glyph::kSettings, TR(L"高级", L"Advanced")); Switch(s, "live"); Row *r = Line(s, TR(L"全屏程序运行时", L"When a full-screen app is in front"), TR(L"概览无法显示在独占全屏的程序上方", L"The overview cannot appear over apps in exclusive full screen")); auto *w = r->Set(new DropDown({ TR(L"始终允许打开", L"Always open"), TR(L"独占全屏时不打开", L"Not in exclusive full screen"), TR(L"任何全屏时不打开", L"Not in any full screen") }, 0, [this](int i) { Set("block_fullscreen", std::to_string(i)); })); Bind([w] { w->selected = std::clamp(atoi(g_ini.Get("block_fullscreen").c_str()), 0, 2); });
-          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "hdr_card_gain", "own_pointer", "block_injected" }); }
+          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); s->Add(new Heading(TR(L"显存", L"Graphics memory"))); Number(s, "desk_picture_scale"); Number(s, "capture_scale"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "desk_picture_scale", "capture_scale", "hdr_card_gain", "own_pointer", "block_injected" }); }
         { auto *s = Page(glyph::kInfo, TR(L"关于", L"About"));
           Row *g = Line(s, TR(L"语言", L"Language"), TR(L"Language", L"\u8BED\u8A00")); auto *w = g->Set(new DropDown({ TR(L"跟随系统", L"Use Windows language"), L"\u7B80\u4F53\u4E2D\u6587", L"English" }, 0, [this](int i) { Set("language", kLanguages[i]); })); Bind([w] { const std::string l = g_ini.Get("language"); w->selected = l == "zh" ? 1 : l == "en" ? 2 : 0; });
           Row *r = Line(s, L"DesktopTilt"); auto *b = r->Set(new Button(TR(L"启动", L"Start"), ButtonStyle::Standard, [] { Start(); })); Bind([this, r, b] { r->detail = (running ? TR(L"正在运行", L"Running") : TR(L"未运行", L"Not running")) + std::wstring(L"  ·  " L"" DT_VERSION); b->visible = !running; r->content = running ? nullptr : b; });

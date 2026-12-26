@@ -106,11 +106,121 @@ static void DeskTest(FILE* o, const std::wstring& dir) {
     std::vector<double> iv; { std::lock_guard<std::mutex> l(g_sessM); for (auto& s : g_sessions) for (size_t i = 1; i < s.f.size(); ++i) if (s.f[i].anim && !s.f[i].gap && s.f[i - 1].anim) iv.push_back(s.f[i].start - s.f[i - 1].start); }
     fprintf(o, "frame interval: median %.2f p99 %.2f max %.2f ms (refresh %.2f, %zu frames)\n%d failed\n", Pct(iv, .5), Pct(iv, .99), Pct(iv, 1), g_r.period, iv.size(), bad);
 }
+// --find: what is typed keeps the windows whose name has it, the column closes up around them, and Enter
+// opens the best one. Needs two windows or more on this desktop.
+static void FindTest(FILE* o, const std::wstring& dir) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
+    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
+    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
+    // hits: windows that answer what is typed; shown: windows the column holds now; all: windows the desktop has
+    auto state = [&](int& hits, int& shown, int& all, std::wstring& q) {
+        std::lock_guard<std::mutex> l(g_r.setM); hits = shown = all = 0; q = g_r.query; shown = (int)g_r.NavList().size();
+        for (auto& c : g_r.NavList()) if (c->hit > 0) ++hits;
+        for (auto& c : g_r.sets[g_r.curDesk]) if (c->hwnd && c->desk < 0 || c->hwnd && c->desk == g_r.curDesk) ++all;
+    };
+    auto type = [&](const std::wstring& s) { for (const wchar_t c : s) Post(CMD_FIND, (int)c); };
+    Post(CMD_TOGGLE); check("opens", WaitVis(true, 3000)); Sleep(1800);
+    int hits = 0, shown = 0, all = 0; std::wstring q; for (int i = 0; i < 80; ++i) { state(hits, shown, all, q); if (all >= 2) break; Sleep(150); } fprintf(o, "%d windows to choose from\n", all);
+    if (all < 2) { fprintf(o, "not enough windows on this desktop: %d desks, %d in the column, %d known\n", g_r.deskN, shown, (int)g_r.sets[g_r.curDesk].size()); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
+    if (shown != all) { fprintf(o, "the column is not holding them all: %d of %d\n", shown, all); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
+    std::wstring want, name; { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.NavList()) { std::wstring lo, ini; FindKeys(c->title, lo, ini); if (lo.size() > 3) { want = lo.substr(0, 3); name = c->title; break; } } }
+    if (want.empty()) { fprintf(o, "no window with a name to look for\n"); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
+    fprintf(o, "typing %d letters, a window is named with %d\n", (int)want.size(), (int)name.size());
+    type(want); Sleep(400); state(hits, shown, all, q);
+    check("what was typed is in the field", q == want); check("something is left", hits >= 1); check("the column holds just what answers", shown == hits);
+    { std::lock_guard<std::mutex> l(g_r.setM); check("the count says how many it had to choose from", g_r.barHits == hits && g_r.barAll == all); }
+    { std::lock_guard<std::mutex> l(g_r.setM); check("one of them is the one Enter would open", g_r.navWin != nullptr && g_r.findS.target > .5f); }
+    shot(L"F1-typed");
+    {   // the column closes up: what is left lies end to end, where the ones taken away used to be
+        std::vector<std::pair<float, float>> v; { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.NavList()) v.push_back({c->pos.target, c->h}); }
+        std::sort(v.begin(), v.end()); float sum = 0; for (auto& k : v) sum += k.second;
+        const float gap = g_r.t.colGap * g_r.S * (float)(v.size() - 1), span = v.back().first + v.back().second * .5f - (v.front().first - v.front().second * .5f);
+        check("the ones left are packed together", std::fabs(span - (sum + gap)) < 8 * g_r.S);
+    }
+    Post(CMD_FIND, -2); Sleep(300); state(hits, shown, all, q);   // Esc: the search is taken back, the view stays
+    check("taking the search back keeps the view", q.empty() && g_visible && shown == all && all > 0);
+    type(L"zzqq"); Sleep(400); state(hits, shown, all, q);
+    check("a name that is nowhere leaves nothing", hits == 0 && shown == 0 && all > 0); shot(L"F2-none");
+    for (int i = 0; i < 4; ++i) Post(CMD_FIND, -1); Sleep(400); state(hits, shown, all, q);
+    check("rubbing the letters out brings them all back", q.empty() && shown == all);
+    {   // a Chinese name can be reached with the letters a keyboard has: its pinyin initials
+        std::wstring ini3; { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.NavList()) { std::wstring lo, ini; FindKeys(c->title, lo, ini); if (ini.size() >= 3 && PinyinInitial(c->title[0])) { ini3 = ini.substr(0, 3); break; } } }
+        if (ini3.empty()) fprintf(o, "no Chinese name to look for\n");
+        else { type(ini3); Sleep(400); state(hits, shown, all, q); check("a Chinese name answers to its initials", q == ini3 && hits >= 1);
+               for (size_t i = 0; i < ini3.size(); ++i) Post(CMD_FIND, -1); Sleep(400); state(hits, shown, all, q); check("and the letters come back out", q.empty() && shown == all); }
+    }
+    // the keys really come from the keyboard, through the hook shell.h keeps for the field
+    auto key = [](WORD k) { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = k; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); };
+    for (const WORD k : {(WORD)'Z', (WORD)'Z', (WORD)'Q', (WORD)'Q'}) { key(k); Sleep(90); }
+    until([&] { state(hits, shown, all, q); return q.size() >= 4 || shown == 0; }, 1500); state(hits, shown, all, q);
+    check("the keys themselves land in the field", q == L"zzqq" && shown == 0);
+    for (int i = 0; i < 8 && !q.empty(); ++i) { key(VK_BACK); Sleep(90); state(hits, shown, all, q); }
+    check("the backspace goes back through the same way", q.empty() && shown == all);
+    type(want); Sleep(400); key(VK_RETURN); check("Enter opens the one it kept", WaitVis(false, 5000));
+    fprintf(o, "%d failed\n", bad); fflush(o);
+}
+// --pin: a window put in the pinned column is drawn there as the small card that belongs to it, its
+// own card in the column steps aside, and both are back to what they were when it is let go.
+static void PinTest(FILE* o, const std::wstring& dir) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
+    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
+    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
+    Post(CMD_TOGGLE); check("opens", WaitVis(true, 3000)); Sleep(1800);
+    std::shared_ptr<Card> k; std::vector<std::shared_ptr<Card>> order; { std::lock_guard<std::mutex> l(g_r.setM); order = g_r.NavList(); for (auto& c : order) if (c->hwnd && c->rect.right - c->rect.left > 300 && c->rect.bottom - c->rect.top > 200) k = c; }   // a window, not one of the small hidden ones some programs keep
+    if (!k) { fprintf(o, "nothing in the column to pin\n"); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
+    const HWND h = k->hwnd; const float cw = k->w / g_r.S, ch = k->h / g_r.S;
+    fprintf(o, "pinning \"%ls\", its card is %.0fx%.0f, %d in the column\n", k->title.c_str(), cw, ch, (int)order.size());
+    g_r.TogglePin(*k);
+    check("it says it is pinned", until([&] { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.sets[g_r.curDesk]) if (c->hwnd == h) return c->pin; return false; }, 3000));
+    Sleep(900);
+    float w2 = 0, h2 = 0; bool first = false, top = false, pic = false;
+    {   // the same card, whole, at the top of the column
+        std::lock_guard<std::mutex> l(g_r.setM); auto v = g_r.NavList();
+        for (auto& c : g_r.sets[g_r.curDesk]) if (c->hwnd == h) { w2 = c->w / g_r.S; h2 = c->h / g_r.S; pic = c->cap && c->cap->srv && c->tw > 0; }
+        for (size_t i = 0; i < v.size() && i < 2; ++i) { if (v[i]->hwnd == h) { first = i == 0; break; } }
+        if (v.size() > 1) top = v[0]->hwnd == h;
+    }
+    fprintf(o, "its card is %.0fx%.0f, was %.0fx%.0f\n", w2, h2, cw, ch);
+    check("it keeps the size the column has", std::fabs(w2 - cw) < 2 && std::fabs(h2 - ch) < 2);
+    check("it keeps its picture", pic);
+    check("it is the first card in the column", order.size() < 2 || first || top);
+    shot(L"P1-pinned");
+    { std::shared_ptr<Card> c; { std::lock_guard<std::mutex> l(g_r.setM); for (auto& k : g_r.sets[g_r.curDesk]) if (k->hwnd == h) { c = k; break; } } if (c) g_r.TogglePin(*c); }
+    check("letting it go takes the mark off", until([&] { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.sets[g_r.curDesk]) if (c->hwnd == h) return !c->pin; return false; }, 3000));
+    Sleep(700); shot(L"P2-released");
+    Post(CMD_CLOSE); check("closes", WaitVis(false, 4000));
+    fprintf(o, "%d failed\n", bad); fflush(o);
+}
+// --fit: what each card is made of, and where its window's picture lands in it. A window is to be seen whole:
+// the picture is fitted into the card's ground, and the card is made in the window's shape, so neither is cut.
+static void FitTest(FILE* o, const std::wstring& dir) {
+    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
+    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
+    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200);
+    const float S = g_r.S;
+    std::vector<std::shared_ptr<Card>> v; { std::lock_guard<std::mutex> l(g_r.setM); v = g_r.NavList(); }
+    fprintf(o, "%d cards, S %.3f\n", (int)v.size(), S);
+    for (auto& c : v) {
+        const int ww = c->rect.right - c->rect.left, wh = c->rect.bottom - c->rect.top;
+        const float wa = wh > 0 ? (float)ww / wh : 0, ca = c->cap && c->cap->th ? (float)c->cap->tw / c->cap->th : 0;
+        const float cw = c->w / S, ch = c->h / S, bw = c->tw / S, bh = c->th / S, ar = ca, bx = bh > 0 ? bw / bh : 0;
+        const float pw = ar > 0 && bx > 0 ? (ar < bx ? bh * ar : bw) : 0, ph = ar > 0 && bx > 0 ? (ar < bx ? bh : bw / ar) : 0;
+        fprintf(o, "%-34.34ls win %dx%d (%.2f) card %.0fx%.0f (ga %.2f) box %.0fx%.0f (%.2f) cap %ux%u (%.2f) drawn %.0fx%.0f%s\n",
+                c->title.c_str(), ww, wh, wa, cw, ch, c->ga, bw, bh, bx, c->cap ? c->cap->tw : 0, c->cap ? c->cap->th : 0, ca, pw, ph,
+                (pw > 0 && (pw < bw - 1 || ph < bh - 1)) ? "  bands" : "");
+        fflush(o);
+    }
+    shot(L"FIT");
+    Post(CMD_CLOSE); WaitVis(false, 4000);
+}
 static void TestMain(std::wstring args) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); while (!g_workReady) Sleep(50); Sleep(600); const bool force = args.find(L"--force") != std::wstring::npos; if (!force) for (int i = 0; IdleSec() < 30; ++i) { if (i > 1200) { Log(L"never idle, test skipped"); PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0); return; } Sleep(500); }
     std::wstring f; if (!(f = ArgAfter(args, L"--shots")).empty()) Shots(f); FILE* o = nullptr;
     if (!(f = ArgAfter(args, L"--bench")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Bench(o); fclose(o); } if (!(f = ArgAfter(args, L"--align")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Align(o); fclose(o); } if (!(f = ArgAfter(args, L"--livealign")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { AlignLive(o); fclose(o); }
     if (!(f = ArgAfter(args, L"--pointer")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { PointerTest(o, ArgAfter(args, L"--ptrshots")); fclose(o); }
     if (!(f = ArgAfter(args, L"--desks")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { DeskTest(o, ArgAfter(args, L"--deskshots")); fclose(o); }
+    if (!(f = ArgAfter(args, L"--find")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { FindTest(o, ArgAfter(args, L"--findshots")); fclose(o); }
+    if (!(f = ArgAfter(args, L"--pin")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { PinTest(o, ArgAfter(args, L"--pinshots")); fclose(o); }
+    if (!(f = ArgAfter(args, L"--fit")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { FitTest(o, ArgAfter(args, L"--fitshots")); fclose(o); }
     PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0);
 }
