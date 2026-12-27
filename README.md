@@ -19,6 +19,8 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
 - **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
+- **Adjustable animation frame rate**: in Settings, Animation, follow the current display or set a maximum from 1 to 360 frames per second in single-frame steps. Vertical sync stays on, so the effective rate never exceeds the display's refresh rate.
+- **Styled tray menu**: the tray context menu uses a dark rounded panel with hover highlights and separators, adapts to screen edges and DPI, and supports the arrow keys, Enter and Esc.
 
 ## Keys
 
