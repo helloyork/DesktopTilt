@@ -3,6 +3,8 @@
 // vdprobe make N     make sure there are at least N desktops, print the current one
 // vdprobe keep N     remove the desktops after the first N
 // vdprobe go N       switch to desktop N
+// vdprobe papers     the wallpaper of each desktop as the shell names it, and whether the file is there
+// vdprobe paper <file> [display], colour <rrggbb>, slides <folder>   the wallpaper from now on: a picture (Windows 11: of this desktop only; 1, 2: of one display), a plain colour, a slideshow
 // vdprobe cards      click cards with the real mouse; DesktopTilt must be running (2560x1440, default
 //                    settings, Ctrl+Alt+D) and there must be three desktops
 // vdprobe keys       Win+Tab: does the view come and go, and stay clear of Task View and Start
@@ -483,6 +485,15 @@ int wmain(int argc, wchar_t** argv) {
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { v.Create(); printf("create desktop 0x%08X\n", (unsigned)v.last); Sleep(500); v.List(l); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) v.Create(); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
     if (argc > 2 && !wcscmp(argv[1], L"keep")) { for (int i = (int)l.d.size(); i-- > std::max(1, _wtoi(argv[2]));) v.Remove(l.d[i].id); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
+    if (argc > 1 && (!wcscmp(argv[1], L"papers") || (argc > 2 && (!wcscmp(argv[1], L"paper") || !wcscmp(argv[1], L"colour") || !wcscmp(argv[1], L"slides"))))) {
+        ComPtr<IDesktopWallpaper> dw; HRESULT hr = CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)); if (FAILED(hr)) { printf("no wallpapers 0x%08X\n", (unsigned)hr); return 1; }
+        if (!wcscmp(argv[1], L"paper")) { dw->Enable(TRUE); LPWSTR id = nullptr; if (argc > 3) hr = dw->GetMonitorDevicePathAt(_wtoi(argv[3]) - 1, &id); if (SUCCEEDED(hr)) hr = dw->SetWallpaper(id, argv[2]); CoTaskMemFree(id); }
+        else if (!wcscmp(argv[1], L"colour")) { const DWORD c = wcstoul(argv[2], nullptr, 16); hr = dw->SetBackgroundColor(RGB(c >> 16, c >> 8 & 255, c & 255)); if (SUCCEEDED(hr)) hr = dw->Enable(FALSE); }
+        else if (!wcscmp(argv[1], L"slides")) { ComPtr<IShellItem> f; ComPtr<IShellItemArray> a; dw->Enable(TRUE); hr = SHCreateItemFromParsingName(argv[2], nullptr, IID_PPV_ARGS(&f)); if (SUCCEEDED(hr)) hr = SHCreateShellItemArrayFromShellItem(f.Get(), IID_PPV_ARGS(&a)); if (SUCCEEDED(hr)) hr = dw->SetSlideshow(a.Get()); }
+        if (argc > 2) { Sleep(700); printf("%ls: 0x%08X\n", argv[1], (unsigned)hr); } v.List(l);
+        auto say = [](const wchar_t* n, const std::wstring& p) { printf("  %ls: %ls (%s)\n", n, p.empty() ? L"-" : p.c_str(), p.empty() ? "none" : GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES ? "there" : "gone"); };
+        for (size_t i = 0; i < l.d.size(); ++i) say(((int)i == l.current ? L"desktop " + std::to_wstring(i + 1) + L", on screen" : L"desktop " + std::to_wstring(i + 1)).c_str(), l.d[i].wallpaper); LPWSTR s = nullptr; dw->GetWallpaper(nullptr, &s); say(L"common", s ? s : L""); COLORREF c = 0; dw->GetBackgroundColor(&c); printf("  background colour %d %d %d\n", GetRValue(c), GetGValue(c), GetBValue(c)); return FAILED(hr);
+    }
     if (argc > 2 && !wcscmp(argv[1], L"go")) { const int i = _wtoi(argv[2]) - 1; return i >= 0 && i < (int)l.d.size() && v.Switch(l.d[i].id) ? 0 : 1; }
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();

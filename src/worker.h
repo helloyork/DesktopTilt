@@ -68,38 +68,69 @@ struct CardPainter {
         k.Text(L"音量", 28, 16, 200, 40, 19, 0xffffff, .95f, 0, 600); k.Text(L"占位", W - 70, 14, 50, 24, 12, 0xffffff, .38f, 2); const wchar_t* n[] = {L"主音量", L"浏览器", L"音乐", L"游戏"}; const float v[] = {.62f, .8f, .45f, .3f}; const uint32_t a[] = {0x4f9dff, 0x46c98b, 0xe07ab0, 0xf0a94a};
         for (int i = 0; i < 4; ++i) { const float y = 70 + i * 62.f; k.Text(n[i], 28, y, 200, 24, 15, 0xffffff, .75f); k.Text(std::to_wstring((int)(v[i] * 100)), W - 90, y, 62, 24, 15, 0xffffff, .55f, 2); k.Box(28, y + 32, W - 56, 8, 4, 0xffffff, .13f); k.Box(28, y + 32, (W - 56) * v[i], 8, 4, a[i]); k.Disc(28 + (W - 56) * v[i], y + 36, 9, 0xffffff); } }); }
 };
-// Wallpapers at the size of the monitor the view is on, as Windows would place them there. Kept until the file changes.
+// Wallpapers at the size of the monitor the view is on, as Windows would place them there. Kept until the file changes, and also when
+// the file has gone or cannot be read: programs that change the wallpaper delete the picture before, and the desktops that are not on
+// screen go on naming it. One that no desktop has any more is let go of (Prune).
 struct Wallpapers {
-    Painter& p; RECT mon; int W, H; ComPtr<IDesktopWallpaper> dw; struct Entry { FILETIME t{}; Tex tex; }; std::map<std::wstring, Entry> all;
+    Painter& p; RECT mon; int W, H; ComPtr<IDesktopWallpaper> dw; struct Entry { FILETIME t{}; DWORD size = 0; Tex tex; RECT mon{}; bool used = false; }; std::map<std::wstring, Entry> all; bool asked = false; std::set<std::wstring> told;
     Wallpapers(Painter& p, RECT m) : p(p) { On(m); CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)); }
     void On(RECT m) { mon = m; W = m.right - m.left; H = m.bottom - m.top; }
     // Each monitor can have a picture of its own. Empty: they all have the same one, or this one is not known.
-    std::wstring Own() {
+    std::wstring Own(bool& other) {   // other: there are more monitors, with pictures of theirs
         LPWSTR s = nullptr; UINT n = 0; if (!dw || (SUCCEEDED(dw->GetWallpaper(nullptr, &s)) && s && *s)) { CoTaskMemFree(s); return L""; } CoTaskMemFree(s); if (FAILED(dw->GetMonitorDevicePathCount(&n))) return L"";
-        for (UINT i = 0; i < n; ++i) { LPWSTR id = nullptr; RECT r{}; std::wstring path; s = nullptr; if (SUCCEEDED(dw->GetMonitorDevicePathAt(i, &id)) && id && dw->GetMonitorRECT(id, &r) == S_OK && EqualRect(&r, &mon) && SUCCEEDED(dw->GetWallpaper(id, &s)) && s) path = s; CoTaskMemFree(id); CoTaskMemFree(s); if (!path.empty()) return path; }
-        return L"";
+        std::wstring path; for (UINT i = 0; i < n; ++i) { LPWSTR id = nullptr; RECT r{}; s = nullptr; if (SUCCEEDED(dw->GetMonitorDevicePathAt(i, &id)) && id && dw->GetMonitorRECT(id, &r) == S_OK) { if (!EqualRect(&r, &mon)) other = true; else if (SUCCEEDED(dw->GetWallpaper(id, &s)) && s) path = s; } CoTaskMemFree(id); CoTaskMemFree(s); }
+        return path;
     }
-    Tex Get(std::wstring path) {   // empty: the common one
-        COLORREF bg = GetSysColor(COLOR_DESKTOP); DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
-        if (path.empty()) path = Own();   // Windows has no path for a desktop where each monitor has a picture of its own
-        if (dw) { LPWSTR s = nullptr; if (path.empty() && SUCCEEDED(dw->GetWallpaper(nullptr, &s)) && s) { path = s; CoTaskMemFree(s); } dw->GetBackgroundColor(&bg); dw->GetPosition(&pos); }
-        if (path.empty()) { wchar_t b[MAX_PATH] = {}; SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, b, 0); path = b; }
-        WIN32_FILE_ATTRIBUTE_DATA d{}; if (!path.empty()) GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d);
-        const std::wstring key = path + L'|' + std::to_wstring(bg) + L'|' + std::to_wstring(pos) + L'|' + std::to_wstring(W) + L'x' + std::to_wstring(H) + (pos == DWPOS_SPAN ? L'@' + std::to_wstring(mon.left) + L',' + std::to_wstring(mon.top) : std::wstring()); auto i = all.find(key); if (i != all.end() && !CompareFileTime(&i->second.t, &d.ftLastWriteTime)) return i->second.tex;
-        if (all.size() > 16) all.clear(); Entry e; e.t = d.ftLastWriteTime; e.tex = Load(path, bg, pos); all[key] = e; return e.tex;
+    std::wstring Common(bool& own) {   // empty: a plain colour. own: of this monitor only
+        bool other = false; std::wstring path = Own(other); own = !path.empty() && other; LPWSTR s = nullptr;   // Windows has no common path where each monitor has a picture of its own, nor with a slideshow
+        if (path.empty() && dw && SUCCEEDED(dw->GetWallpaper(nullptr, &s)) && s) { path = s; CoTaskMemFree(s); }
+        if (path.empty()) { wchar_t b[MAX_PATH] = {}; SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, b, 0); path = b; } return path;
     }
-    Tex Load(const std::wstring& path, COLORREF bg, DESKTOP_WALLPAPER_POSITION pos) {
-        Painter::Canvas k; if (!p.Begin(k, (float)W, (float)H, 1)) return {}; k.rt->Clear(D2D1::ColorF(GetRValue(bg) / 255.f, GetGValue(bg) / 255.f, GetBValue(bg) / 255.f));
-        ComPtr<IWICBitmapDecoder> de; ComPtr<IWICBitmapFrameDecode> fr; ComPtr<IWICBitmapScaler> sc; ComPtr<IWICFormatConverter> cv; ComPtr<ID2D1Bitmap> bm; UINT w = 0, h = 0;
+    // What Windows itself shows: it copies the picture when it is chosen, so it does not need the file any more.
+    static std::wstring Copy() { PWSTR r = nullptr; std::wstring s; if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, nullptr, &r)) && r) s = std::wstring(r) + L"\\Microsoft\\Windows\\Themes\\TranscodedWallpaper"; CoTaskMemFree(r); return s; }
+    Tex Get(const std::wstring& path) {   // empty: the common one
+        COLORREF bg = GetSysColor(COLOR_DESKTOP); DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL; if (dw) { dw->GetBackgroundColor(&bg); dw->GetPosition(&pos); } asked = true;
+        Tex t; if (!path.empty() && Find(path, bg, pos, t)) return t;
+        bool own = false; const std::wstring c = Common(own); const wchar_t* got = L"the common one";
+        if (!c.empty()) {
+            bool ok = c != path && Find(c, bg, pos, t); if (ok && path.empty()) return t;
+            if (!ok && !own) { ok = Find(Copy(), bg, pos, t); got = L"the copy Windows has"; }
+            if (told.size() > 64) told.clear(); if (told.insert(path).second) Log(L"a wallpaper is gone or cannot be read: %ls is shown", ok ? got : L"the background colour"); if (ok) return t;
+        }
+        Find(L"", bg, pos, t); return t;
+    }
+    // Path empty: the plain colour. False: there is no picture to be had, neither from the file nor from before.
+    bool Find(const std::wstring& path, COLORREF bg, DESKTOP_WALLPAPER_POSITION pos, Tex& out) {
+        WIN32_FILE_ATTRIBUTE_DATA d{}; const bool there = path.empty() || GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d);
+        const std::wstring key = path + L'|' + std::to_wstring(bg) + L'|' + std::to_wstring(pos) + L'|' + std::to_wstring(W) + L'x' + std::to_wstring(H) + (pos == DWPOS_SPAN ? L'@' + std::to_wstring(mon.left) + L',' + std::to_wstring(mon.top) : std::wstring()); auto i = all.find(key);
+        if (there && (i == all.end() || CompareFileTime(&i->second.t, &d.ftLastWriteTime) || i->second.size != d.nFileSizeLow)) { Entry e; e.t = d.ftLastWriteTime; e.size = d.nFileSizeLow; if ((path.empty() || Whole(path, d)) && Load(path, bg, pos, e.tex)) i = all.insert_or_assign(key, e).first; }
+        if (i == all.end()) return false; i->second.used = true; i->second.mon = mon; out = i->second.tex; return true;
+    }
+    // A picture that is still being written is read without an error, and is of one colour from where it ends. So one that is only
+    // seconds old has to have its end. (JPEG and PNG; the others are refused by their decoders.)
+    static bool Whole(const std::wstring& path, const WIN32_FILE_ATTRIBUTE_DATA& d) {
+        FILETIME n; GetSystemTimeAsFileTime(&n); auto at = [](const FILETIME& f) { return (LONGLONG)(((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime); }; if (std::llabs(at(n) - at(d.ftLastWriteTime)) > 100000000) return true;   // ten seconds
+        const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
+        BYTE a[4] = {}; char b[4096]; DWORD m = 0, k = 0; LARGE_INTEGER z{}; ReadFile(f, a, 4, &m, nullptr); GetFileSizeEx(f, &z); z.QuadPart = std::max(0LL, z.QuadPart - (LONGLONG)sizeof b); SetFilePointerEx(f, z, nullptr, FILE_BEGIN); ReadFile(f, b, sizeof b, &k, nullptr); CloseHandle(f);
+        const std::string end(b, k); return a[0] == 0xFF && a[1] == 0xD8 ? end.find("\xFF\xD9") != end.npos : a[0] == 0x89 && a[1] == 'P' ? end.find("IEND") != end.npos : m > 0;
+    }
+    // When every desktop has asked for its own: those that none has any more go. Of another monitor that is still there they stay, for when the view opens on that one.
+    void Prune() {
+        if (!asked) return; asked = false; auto there = [](const RECT& r) { MONITORINFO m{sizeof m}; const HMONITOR h = MonitorFromRect(&r, MONITOR_DEFAULTTONULL); return h && GetMonitorInfoW(h, &m) && EqualRect(&m.rcMonitor, &r); };
+        for (auto i = all.begin(); i != all.end();) { Entry& e = i->second; if (!e.used && (EqualRect(&e.mon, &mon) || all.size() > 16 || !there(e.mon))) i = all.erase(i); else { e.used = false; ++i; } }
+    }
+    bool Load(const std::wstring& path, COLORREF bg, DESKTOP_WALLPAPER_POSITION pos, Tex& out) {   // false: it cannot be read
+        Painter::Canvas k; if (!p.Begin(k, (float)W, (float)H, 1)) return false; k.rt->Clear(D2D1::ColorF(GetRValue(bg) / 255.f, GetGValue(bg) / 255.f, GetBValue(bg) / 255.f));
+        ComPtr<IWICBitmapDecoder> de; ComPtr<IWICBitmapFrameDecode> fr; ComPtr<IWICBitmapScaler> sc; ComPtr<IWICFormatConverter> cv; ComPtr<ID2D1Bitmap> bm; UINT w = 0, h = 0; bool ok = path.empty();
         if (!path.empty() && SUCCEEDED(p.wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &de)) && SUCCEEDED(de->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&w, &h)) && w && h) {
             // One picture across all monitors: this one shows its part of it.
             const bool span = pos == DWPOS_SPAN; const int aw = span ? GetSystemMetrics(SM_CXVIRTUALSCREEN) : W, ah = span ? GetSystemMetrics(SM_CYVIRTUALSCREEN) : H, ax = span ? GetSystemMetrics(SM_XVIRTUALSCREEN) - mon.left : 0, ay = span ? GetSystemMetrics(SM_YVIRTUALSCREEN) - mon.top : 0;
             const float fx = (float)aw / w, fy = (float)ah / h; float sx = std::max(fx, fy), sy = sx; if (pos == DWPOS_FIT) sx = sy = std::min(fx, fy); else if (pos == DWPOS_STRETCH) { sx = fx; sy = fy; } else if (pos == DWPOS_CENTER) sx = sy = 1;   // tile: like fill
             const UINT dw2 = std::max(1u, (UINT)std::lround(w * sx)), dh = std::max(1u, (UINT)std::lround(h * sy)); p.wic->CreateBitmapScaler(&sc); p.wic->CreateFormatConverter(&cv);
             if (SUCCEEDED(sc->Initialize(fr.Get(), dw2, dh, WICBitmapInterpolationModeFant)) && SUCCEEDED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(k.rt->CreateBitmapFromWicBitmap(cv.Get(), nullptr, &bm))) {
-                const float x = ax + std::floor((aw - (float)dw2) / 2), y = ay + std::floor((ah - (float)dh) / 2); k.rt->DrawBitmap(bm.Get(), D2D1::RectF(x, y, x + dw2, y + dh), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); }
+                const float x = ax + std::floor((aw - (float)dw2) / 2), y = ay + std::floor((ah - (float)dh) / 2); k.rt->DrawBitmap(bm.Get(), D2D1::RectF(x, y, x + dw2, y + dh), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); ok = true; }
         }
-        return p.End(k);
+        if (ok) out = p.End(k); return ok && out.srv;
     }
 };
 static void WorkerMain() {
@@ -192,7 +223,7 @@ static void WorkerMain() {
             const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
             if (k == 0 && ok) ok = sync(kSetPin, pinned());
         }
-        if (!ok) continue;
+        if (!ok) continue; wp.Prune();
         // Live pictures: one capture a window, shared by all its cards.
         std::vector<HWND> need; bool got = false; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
         { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop
