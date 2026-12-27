@@ -2,6 +2,26 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## 0.4.0 - 2026-12-26
+
+### Added
+
+- The grid layout can arrange the windows by place instead of in rows: they spread out over the screen, each about where it is on the desktop, and none covers another. "Arrangement in the grid layout" in Settings, Appearance, changes between the two; rows are the default. Minimized windows have a row of their own at the bottom. With so many windows that they would become too small, they are in rows all the same (#13).
+- Drag a window from the overview onto another desktop in the row below to move it there, in both layouts; you stay on the desktop you are on. Dropped on the plus, it gets a new desktop of its own. In the grid layout a closed stack moves as a whole; click it first to move one of its windows. Letting go anywhere else, Esc or the right mouse button puts the window back (#12).
+
+### Changed
+
+- With several displays the overview opens on the one with the mouse pointer, and lists the windows of that display, as Task View does. Pinned windows are listed on every display. "Show the overview on" in Settings, Advanced keeps it on the main display (#5).
+
+### Fixed
+
+- The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).
+- The taskbar no longer comes back in front of the overview after switching away from a desktop with a full-screen window (#6).
+- The overview is no longer turned and out of place on a display that is set to portrait or upside down.
+- The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
+- Win+Tab, Tab goes to the window used before also when a window has opened behind the others, as that of a program that is slow to start while you go on in another window. Such a window counted as used when it opened, and not when you first went to it.
+- When Windows does not accept the scheduled task, Setup shows the error code it gave, also when that is the unspecific 0x80004005, and tells that apart from a Task Scheduler service that cannot be reached (#11).
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

@@ -11,12 +11,20 @@
 // vdprobe manage     closing and pinning cards, the list while the view is up, keyboard and Win+Tab, Tab;
 //                    default settings (Deploy -Keys), 2560x1440, three desktops, DesktopTilt running
 // vdprobe quick      Win+Tab, Tab again and again, before the view has gone; same settings
+// vdprobe behind     Win+Tab, Tab after a window opened behind the others because the user was busy in another one; same settings, about 20 s
 // vdprobe grid       the grid layout with the keyboard: a lone Win, Win+Shift, the four directions, Q and E; same
 //                    settings, run in C:\r beside the settings file, which must say layout = tilt
 // vdprobe groups [tilt | mouse | pins | grid | back | many]   stacks of windows of one program, the second level of the grid and the keys of pinned windows; 2560x1440,
 //                    default settings with the stacks (Deploy -Keys -Groups), no other window open. The other tests want none
+// vdprobe taskbar [shot]   does the taskbar stay behind the view when the desktop changes: every way to change it, with and without a
+//                    full-screen window on the first desktop, the taskbar always there and hidden by itself; 2560x1440, DesktopTilt
+//                    running, Ctrl+Alt+D. "shot" only goes from the full-screen window to the second desktop and stays there for ten seconds
+// vdprobe drag [tilt | cases | stack | grid | place | refuse | none | hang]   dragging windows onto other desktops with the real mouse; 2560x1440, default settings
+//                    with the stacks (Deploy -Keys -Groups), layout = tilt. "refuse", "none" and "hang" want DesktopTilt started with --test-refuse-moves,
+//                    --test-no-moves and --test-hang-desks, and only run when named; as administrator (admin.ps1) the windows are an administrator's
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
-// vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
+// vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second; "child R own" says it is of
+//                    a program of its own, so it does not lie in one stack with the others; "child R 1200" opens it that many ms later
 #include "../src/cards.h"
 #include "../src/vdesk.h"
 #include <shobjidl_core.h>
@@ -31,9 +39,10 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "windowsapp.lib")
+#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static bool g_red, g_stubborn; static int g_tick;
+static bool g_red, g_stubborn, g_full; static int g_tick;
 static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) { ++g_tick; InvalidateRect(h, nullptr, FALSE); return 0; }
     if (m == WM_PAINT) { PAINTSTRUCT p; HDC d = BeginPaint(h, &p); RECT r; GetClientRect(h, &r); const int lo = (g_tick % 10) * 10; HBRUSH b = CreateSolidBrush(g_red ? RGB(200, 0, lo) : RGB(0, 200, lo)); FillRect(d, &r, b); DeleteObject(b); EndPaint(h, &p); return 0; }
@@ -41,9 +50,11 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h, m, w, l);
 }
+static const wchar_t* g_own;
 static int Child(bool red, bool dialog) {
-    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = g_stubborn ? L"VdStubborn" : red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
-    const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
+    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = g_full ? L"VdFull" : g_stubborn ? L"VdStubborn" : red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
+    const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = g_full ? CreateWindowW(c.lpszClassName, c.lpszClassName, WS_POPUP | WS_VISIBLE, 0, 0, W, H, nullptr, nullptr, c.hInstance, nullptr) : CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
+    if (g_own) { static const PROPERTYKEY id = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5}; ComPtr<IPropertyStore> ps; PROPVARIANT v; const std::wstring s = std::wstring(L"Vd.") + c.lpszClassName; v.vt = VT_LPWSTR; v.pwszVal = (PWSTR)s.c_str(); if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps)))) { ps->SetValue(id, v); ps->Commit(); } }
     SetForegroundWindow(h); SetTimer(h, 1, 100, nullptr); if (dialog) MessageBoxW(h, L"dialog", L"VdBox", MB_OK); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
 }
 static void Spawn(const wchar_t* a) { wchar_t p[MAX_PATH], c[600]; GetModuleFileNameW(nullptr, p, MAX_PATH); swprintf_s(c, L"\"%ls\" child %ls", p, a); STARTUPINFOW s{sizeof s}; PROCESS_INFORMATION i{}; if (CreateProcessW(nullptr, c, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &i)) { CloseHandle(i.hThread); CloseHandle(i.hProcess); } }
@@ -185,6 +196,23 @@ static int Quick(VDesk& v) {
 // For the tests that count on their two windows being the ones used last, whatever else is open: a window made by a program
 // that was not in front stays behind.
 static void Front(HWND w) { const DWORD f = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), me = GetCurrentThreadId(); AttachThreadInput(me, f, TRUE); SetForegroundWindow(w); BringWindowToTop(w); AttachThreadInput(me, f, FALSE); Sleep(500); }
+// A program that is slow to start, and the user goes on in another window: its window opens behind that one. Windows says then that it is in
+// front, and says nothing when it really comes to the front for the first time, by a click or by Alt+Tab.
+static int Behind(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (foreground %ls)\n", ok ? "ok  " : "FAIL", n, Cls(GetForegroundWindow())); bad += !ok; };
+    auto key = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); };
+    auto place = [](HWND w, int n) { SetWindowPos(w, nullptr, 40 + 640 * n, 120, 600, 500, SWP_NOZORDER | SWP_NOACTIVATE); Sleep(200); }; auto click = [](HWND w) { RECT r; GetWindowRect(w, &r); Click(r.left + 200, r.top + 16); Sleep(400); return GetForegroundWindow() == w; };
+    auto before = [&] { key(VK_LWIN, false); for (int i = 0; i < 2; ++i) { key(VK_TAB, false); key(VK_TAB, true); Sleep(300); } key(VK_LWIN, true); const bool d = Until(false, 2500); Sleep(400); return d ? GetForegroundWindow() : nullptr; };
+    auto end = [](HWND w) { DWORD pid = 0; GetWindowThreadProcessId(w, &pid); if (HANDLE p = pid ? OpenProcess(PROCESS_TERMINATE, FALSE, pid) : nullptr) { TerminateProcess(p, 0); CloseHandle(p); } Sleep(300); };
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(700); const HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); HWND S = nullptr; place(R, 0); place(G, 1);
+    auto late = [&] { Spawn(L"S 1200"); Sleep(500); const bool r = click(R); Sleep(1300); S = FindWindowW(L"VdStubborn", nullptr); if (S) place(S, 2); check("a window opens behind the one in use", r && S && IsWindowVisible(S) && GetForegroundWindow() == R); };
+    check("two windows, one used after the other", click(R) && click(G) && click(R)); late();
+    check("it does not count as used: Win+Tab, Tab goes to the one before", before() == G);
+    check("it comes to the front with a click, then another one", click(S) && click(R)); check("Win+Tab, Tab goes to it", before() == S);
+    end(S); check("again", click(G) && click(R)); late(); std::wstring way; for (int n = 1; n < 6 && GetForegroundWindow() != S; ++n) { key(VK_MENU, false); for (int i = 0; i < n; ++i) { key(VK_TAB, false); key(VK_TAB, true); Sleep(150); } key(VK_MENU, true); Sleep(600); way += std::wstring(L" > ") + Cls(GetForegroundWindow()); }
+    check("it comes to the front with Alt+Tab, then another one with a click", GetForegroundWindow() == S && click(R)); printf("      Alt+Tab:%ls\n", way.c_str()); check("Win+Tab, Tab goes to it", before() == S);
+    for (HWND w : {R, G, S}) end(w); printf("%d failed\n", bad); return bad;
+}
 // Without Win: Tab takes the chosen card or goes back. A lone Shift once changed to a layout of widgets,
 // where there are no cards to choose; the first version comes without it, so the cards must stay.
 static int Leave() {
@@ -206,6 +234,7 @@ static int Other() {   // for test\\keys.ps1: the changed keys work, the usual o
 }
 // The grid layout, and the two keys that came with it. The layout is read from the settings file beside this program, where
 // DesktopTilt keeps it.
+static std::string InFile(const char* key) { std::string v = "?"; FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return v; char l[1024]; const size_t n = strlen(key); while (fgets(l, sizeof l, f)) if (!strncmp(l, key, n) && l[n] == ' ') { char b[32] = {}; if (sscanf_s(l + n, " = %31s", b, 32) == 1) v = b; } fclose(f); return v; }
 static std::string LayoutInFile() { std::string v = "?"; FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return v; char l[1024]; while (fgets(l, sizeof l, f)) if (!strncmp(l, "layout", 6)) { char b[32] = {}; if (sscanf_s(l, "layout = %31s", b, 32) == 1) v = b; } fclose(f); return v; }
 static int Grid(VDesk& v) {
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, layout %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), LayoutInFile().c_str()); bad += !ok; };
@@ -227,6 +256,28 @@ static int Grid(VDesk& v) {
     if (n > 1) { tap('D'); tap('D'); Sleep(1200); const int e = desk(); tap('A'); Sleep(1200); const int f = desk(); tap('E'); Sleep(1200); const int g = desk(); tap('Q'); Sleep(1200); check("tilt: A and D leave the desktop alone, E and Q change it", Up() && e == home && f == home && g == (home + 1 < n ? home + 1 : home) && desk() == home); }
     tap(VK_ESCAPE); check("Esc: back", Until(false, 2500));
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
+}
+// The grid arranged by place, which the settings file says: the arrows where there are no rows, and a click on a window where it is to be. Three windows
+// far apart: red at the top left, green at the top right, the stubborn one at the bottom in the middle.
+static bool ToFile(const char* key, const char* to) { std::string s; { FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return false; char b[4096]; for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) s.append(b, n); fclose(f); } size_t i = s.find(std::string("\n") + key + " ="); if (i == std::string::npos) return false; const size_t e = s.find('\n', ++i); s.replace(i, (e == std::string::npos ? s.size() : e) - i, std::string(key) + " = " + to + "\r"); FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "wb") || !f) return false; const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size(); fclose(f); return ok; }
+static int Place(VDesk& v) {
+    if (GetSystemMetrics(SM_CXSCREEN) != 2560 || GetSystemMetrics(SM_CYSCREEN) != 1440) { printf("FAIL: the screen is %d x %d, not 2560 x 1440: the mouse would miss (VMware changes it with its window)\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); return 1; }
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), InFile("grid_arrange").c_str()); bad += !ok; fflush(stdout); };
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
+    std::vector<HWND> others; for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (w.h != R && w.h != G && w.h != S && !Cloak(w.h)) { others.push_back(w.h); ShowWindow(w.h, SW_HIDE); }
+    MoveWindow(R, 60, 60, 1100, 640, TRUE); MoveWindow(G, 1420, 60, 1100, 640, TRUE); MoveWindow(S, 760, 640, 1100, 640, TRUE); Sleep(400);
+    auto order = [&] { Front(S); Front(G); Front(R); SetCursorPos(300, 1300); }; auto tap = [](WORD k) { Keys({k}); Sleep(200); }; auto open = [&] { Keys({VK_LWIN, VK_TAB}); const bool u = Until(true, 2000); Sleep(1300); return u; }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(400); return d && GetForegroundWindow() == w; };
+    auto shot = [&](const char* n) { if (GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) { printf("hold %s\n", n); fflush(stdout); Sleep(4000); } }; const POINT corner{2560 - 90 - 52, 28};
+    order(); open(); if (LayoutInFile() != "grid") { Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); } check("starts in the grid, in rows", Up() && LayoutInFile() == "grid" && InFile("grid_arrange") == "rows"); shot("place-rows"); Click(corner.x, corner.y); check("no button at the top right: a click there goes back", done(R) && InFile("grid_arrange") == "rows");
+    check("by place, in the file", ToFile("grid_arrange", "place")); order(); check("the next opening is by place", open()); shot("place-place");
+    Click(1280, 860); check("a click low in the middle: the window that lies there", done(S));
+    order(); check("opens again", open()); Click(500, 330); check("a click at the top left: the red one", done(R));
+    auto keys = [&](const char* what, const char* k, HWND w) { order(); open(); tap('D'); for (; *k; ++k) tap((WORD)*k); shot(what); tap(VK_SPACE); check(what, done(w)); };   // the first key chooses the first one, red
+    keys("D: red, and Space goes there", "", R); keys("D from red: green", "D", G); keys("D D: no further than green", "DD", G); keys("S from red: the one below", "S", S); keys("D S A: round over the one below", "DSA", R); keys("D A: back to red", "DA", R);
+    order(); open(); Click(1280, 860, true); check("the right button goes back", done(R));
+    order(); open(); PostMessageW(G, WM_CLOSE, 0, 0); Sleep(1500); check("a window closes while the view is up", Up() && !IsWindow(G)); shot("place-closed"); tap(VK_ESCAPE); check("Esc: back", Until(false, 2500));
+    check("in rows, in the file", ToFile("grid_arrange", "rows")); order(); check("opens in rows again", open()); shot("place-rows-again"); tap(VK_ESCAPE); check("Esc: back from the rows", Until(false, 2500));
+    for (HWND k : {R, G, S}) if (IsWindow(k)) { DWORD pid; GetWindowThreadProcessId(k, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } for (HWND o : others) ShowWindow(o, SW_SHOWNA); printf("%d failed\n", bad); return bad;
 }
 // Three windows of one program: this one's. All of them are one stack, in the middle of the column and of the grid.
 static int Groups(VDesk& v, const std::wstring& part) {   // part: tilt, mouse, pins, grid, back or many; empty: all of them, one after the other
@@ -308,14 +359,126 @@ static void Glide(int x, int y, int ms) {
     for (double t = 0; t < 1;) { t = std::min(1.0, (NowMs() - s) / ms); const double e = t * t * t * (t * (6 * t - 15) + 10); INPUT i{INPUT_MOUSE}; i.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE; i.mi.dx = (LONG)((a.x + (x - a.x) * e + .5) * 65536 / W); i.mi.dy = (LONG)((a.y + (y - a.y) * e + .5) * 65536 / H); SendInput(1, &i, sizeof i); Sleep(5); }
 }
 static void Press() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE; in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP; SendInput(1, in, sizeof(INPUT)); Sleep(60); SendInput(1, in + 1, sizeof(INPUT)); }
+// ---- dragging
+// "Show this window on all desktops", as the menu in Task View does it. Private, and only for this test.
+MIDL_INTERFACE("4CE81583-1E4C-4632-A621-07A53543148F") IShellPins : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE IsAppPinned(PCWSTR id, BOOL* is) = 0; virtual HRESULT STDMETHODCALLTYPE PinApp(PCWSTR id) = 0; virtual HRESULT STDMETHODCALLTYPE UnpinApp(PCWSTR id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE IsViewPinned(IUnknown* view, BOOL* is) = 0; virtual HRESULT STDMETHODCALLTYPE PinView(IUnknown* view) = 0; virtual HRESULT STDMETHODCALLTYPE UnpinView(IUnknown* view) = 0;
+};
+static bool Everywhere(HWND h, bool on) {
+    static const GUID shell = {0xC2F03A33, 0x21F5, 0x47FA, {0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}}, svc = {0xB5A399E7, 0x1C87, 0x46B8, {0x88, 0xE9, 0xFC, 0x57, 0x47, 0xB1, 0x71, 0xBD}}; ComPtr<IServiceProvider> sp; ComPtr<IShellPins> p; ComPtr<IUnknown> view; const auto all = VDesk::Views();
+    if (!all || FAILED(all->GetViewForHwnd(h, &view)) || !view || FAILED(CoCreateInstance(shell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp))) || FAILED(sp->QueryService(svc, IID_PPV_ARGS(&p))) || !p) return false;
+    BOOL is = !on; return SUCCEEDED(on ? p->PinView(view.Get()) : p->UnpinView(view.Get())) && SUCCEEDED(p->IsViewPinned(view.Get(), &is)) && (is != 0) == on;
+}
+static void Button(DWORD f) { INPUT i{INPUT_MOUSE}; i.mi.dwFlags = f; SendInput(1, &i, sizeof i); }
+static int Drag(VDesk& v, const std::wstring& part) {
+    if (GetSystemMetrics(SM_CXSCREEN) != 2560 || GetSystemMetrics(SM_CYSCREEN) != 1440) { printf("FAIL: the screen is %d x %d, not 2560 x 1440: the mouse would miss (VMware changes it with its window)\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); return 1; }
+    ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)); DeskList l; v.List(l); if (l.d.size() != 3) { printf("needs three desktops, there are %zu\n", l.d.size()); return 1; } const GUID home = l.d[0].id; v.Switch(home); Sleep(900);
+    auto on = [&](HWND h) { DeskList n; GUID id{}; if (h && v.List(n) && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (size_t i = 0; i < n.d.size(); ++i) if (n.d[i].id == id) return (int)i + 1; return 0; }; auto now = [&] { DeskList n; return v.List(n) ? n.current + 1 : 0; }; auto count = [&] { DeskList n; v.List(n); return (int)n.d.size(); };
+    int bad = 0; std::vector<HWND> shown; auto check = [&](const char* n, bool ok) { std::string w; for (HWND h : shown) if (IsWindow(h)) { char b[64]; sprintf_s(b, " %ls:%d", Cls(h), on(h)); w += b; } printf("%s: %s (view %s, on desktop %d of %d, foreground %ls;%s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", now(), count(), Cls(GetForegroundWindow()), w.c_str()); bad += !ok; fflush(stdout); };
+    auto want = [&](const wchar_t* p) { return part.empty() ? wcscmp(p, L"refuse") && wcscmp(p, L"none") && wcscmp(p, L"hang") : part == p; }; auto tap = [](WORD k) { Keys({k}); Sleep(200); };
+    std::vector<HWND> others; auto alone = [&] { for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!Cloak(w.h) && std::find(shown.begin(), shown.end(), w.h) == shown.end()) { others.push_back(w.h); ShowWindow(w.h, SW_HIDE); Sleep(100); } }; alone();   // the terminal this runs in can come late, and on another desktop
+    auto spawn = [&](const wchar_t* a, const wchar_t* cls) { Spawn(a); HWND h = nullptr; for (int i = 0; i < 60 && !(h = FindWindowW(cls, nullptr)); ++i) Sleep(50); Sleep(700); shown.push_back(h); return h; };
+    auto kill = [&](HWND h) { if (!IsWindow(h)) return; DWORD pid; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); Sleep(300); };
+    auto open = [&] { alone(); SetCursorPos(300, 60); Keys({VK_LWIN, VK_SHIFT, 'Q'}); const bool u = Until(true, 2000); Sleep(1200); return u; }; auto close = [&] { if (Up()) { tap(VK_ESCAPE); Until(false, 2500); } Sleep(400); }; bool grid = false;
+    auto tile = [&](int i, int n) { const float x = (i - 1 - (n - 1) * .5f) * 252; if (grid) return POINT{(LONG)(1280 + x), 1274}; const float W = 2560, H = 1440, D = 1.15f * W; const Plane p = MakePlane(MakePose(.39f, .885f, 1, 0, 14, W, H, D), W, H, D); float c[4]; for (int k = 0; k < 4; ++k) c[k] = p.a[k] + p.b[k] * x; return POINT{(LONG)((c[0] / c[3] + 1) / 2 * W), (LONG)((1 - c[1] / c[3]) / 2 * H)}; };
+    auto plus = [&](int n) { POINT p = tile(n, n); p.x += 112 + 28 + 28; return p; }; auto card = [](int i, int n) { return OnScreen(false, 20, Slot(i, n, 262, 22) + 30); };
+    auto hold = [](const char* n) { if (!GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) return; const std::string f = std::string("hold.") + n; FILE* o = nullptr; if (!fopen_s(&o, f.c_str(), "w") && o) fclose(o); for (int i = 0; i < 150 && GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(100); DeleteFileA(f.c_str()); };   // the host takes a picture and deletes the file
+    auto take = [&](POINT a, POINT b, int ms = 500) { Glide(a.x, a.y, 150); Sleep(250); Button(MOUSEEVENTF_LEFTDOWN); Sleep(60); Glide(b.x, b.y, ms); }; auto drop = [](int ms = 900) { Sleep(80); Button(MOUSEEVENTF_LEFTUP); Sleep(ms); }; const POINT desk{900, 600};
+    HWND R = nullptr, G = nullptr, S = nullptr;
+
+    if (want(L"tilt")) {
+    G = spawn(L"G own", L"VdGreen"); R = spawn(L"R own", L"VdRed"); Front(G); Front(R); check("opens", open()); hold("before");
+    take(card(0, 2), desk); Sleep(400); hold("carried"); drop(); check("let go of over the desktop: it goes back", Up() && on(R) == 1);
+    take(card(0, 2), tile(1, 3)); drop(); check("onto the desktop it is on: it goes back", Up() && on(R) == 1);
+    take(card(0, 2), tile(2, 3)); Sleep(400); hold("over"); drop(); hold("landed"); check("onto the second desktop: it is there, and nothing else has changed", Up() && on(R) == 2 && on(G) == 1 && now() == 1 && count() == 3); check("the keyboard is with the window that is left", GetForegroundWindow() == G);
+    { const POINT c = card(0, 1); take(c, {c.x + 3, c.y + 2}, 60); drop(0); check("moved by less than a drag, it is a click: the window that is left, alone in the column now", Until(false, 3000)); Sleep(500); check("and that one is in front", GetForegroundWindow() == G); }
+    v.Switch(l.d[1].id); Sleep(900); Front(R); open(); take(card(0, 1), tile(1, 3)); drop(); check("from the second desktop to the first", Up() && on(R) == 1 && now() == 2);
+    { const POINT p = tile(1, 3); Click(p.x, p.y); Sleep(1300); check("a click on a desktop still goes there", Up() && now() == 1); }
+    take(card(0, 2), desk); tap(VK_ESCAPE); Sleep(500); check("Esc: it goes back, the view stays", Up() && on(R) == 1 && on(G) == 1); drop(600); check("and the button is no click then", Up()); Sleep(3000); check("and the program is still there", Up());
+    take(card(0, 2), tile(2, 3)); Button(MOUSEEVENTF_RIGHTDOWN); Sleep(40); Button(MOUSEEVENTF_RIGHTUP); Sleep(500); check("the right button: it goes back, the view stays", Up() && on(R) == 1); drop(600); check("and letting go over a desktop does nothing", Up() && on(R) == 1 && on(G) == 1 && now() == 1);
+    take(card(0, 2), tile(3, 3), 40); drop(30); take(card(0, 1), tile(3, 3), 120); drop(1200); check("two, one right after the other", Up() && on(R) == 3 && on(G) == 3); close(); check("Esc closes; the keyboard is with none of them", !Up() && GetForegroundWindow() != R && GetForegroundWindow() != G);
+    v.Switch(l.d[2].id); Sleep(900); Front(G); Front(R); open(); take(card(0, 2), plus(3)); Sleep(300); hold("plus"); drop(1500); hold("new"); check("onto the plus: a new desktop with it", Up() && count() == 4 && on(R) == 4 && on(G) == 3 && now() == 3); close();
+    v.List(l); v.Remove(l.d[3].id); Sleep(500); v.List(l); for (HWND h : {R, G}) kill(h); v.Switch(home); Sleep(900); shown.clear();
+    }
+    if (want(L"cases")) {
+    G = spawn(L"G own", L"VdGreen"); R = spawn(L"R own", L"VdRed"); Front(G); Front(R); ShowWindow(R, SW_MINIMIZE); Sleep(600); Front(G); open();
+    { int y = 0; HWND h; const bool found = FindCard(v, L"VdRed", y, h); take({2230, y}, tile(2, 3)); drop(); check("a minimized window: moved, and still minimized", found && on(R) == 2 && IsIconic(R) && Up()); } close();
+    ShowWindow(G, SW_MAXIMIZE); Sleep(700); open(); take(card(0, 1), tile(2, 3)); drop(); check("a maximized window: moved, and still maximized", on(G) == 2 && IsZoomed(G) && Up() && now() == 1); close(); for (HWND h : {R, G}) kill(h); shown.clear();
+    HWND D = spawn(L"D own", L"VdDialog"); Sleep(500); open(); take(card(0, 1), tile(3, 3)); drop(); { const HWND box = GetLastActivePopup(D); check("a window with a dialog: both", on(D) == 3 && box != D && Cloak(box) && Up() && now() == 1); } close(); Sleep(600); check("and nobody is taken to where it went", now() == 1); kill(D); shown.clear();
+    G = spawn(L"G own", L"VdGreen"); R = spawn(L"R own", L"VdRed"); Front(G); Front(R); open(); take(card(0, 2), desk); kill(R); Sleep(700); check("the window closes during the drag", Up() && on(G) == 1); { const POINT p = tile(2, 3); Glide(p.x, p.y, 200); } drop(); check("and letting go then does nothing", Up() && on(G) == 1 && now() == 1);
+    take(card(0, 1), tile(3, 3)); v.Remove(l.d[2].id); Sleep(900); check("the desktop under it is removed during the drag", Up() && count() == 2); drop(); check("and it goes back", Up() && on(G) == 1 && now() == 1); v.Create(); Sleep(900); v.List(l);
+    take(card(0, 1), desk); v.Switch(l.d[1].id); Sleep(1000); drop(); check("another desktop is switched to during the drag: it stays where it was", Up() && on(G) == 1 && now() == 2); v.Switch(home); Sleep(1000);
+    { const POINT c = card(0, 1); Glide(c.x, c.y, 100); Sleep(400); const POINT q = OnScreen(false, 220 - 61, -131 + 22); Click(q.x, q.y); Sleep(1000); const POINT p = OnScreen(true, 0, 10); take(p, tile(2, 3)); drop(1500); hold("pinned"); check("a pinned one, from its column", Up() && on(G) == 2 && now() == 1); take(p, tile(1, 3)); drop(1500); check("and back to this desktop from there, by the same card", Up() && on(G) == 1 && now() == 1);
+      const float ps = 34 + std::round((180.f - 14) * 9 / 16) + 7; const POINT u = OnScreen(true, 90 - 17 - 26, -ps / 2 + 17); Glide(p.x, p.y, 100); Sleep(400); Click(u.x, u.y); Sleep(900); } close();
+    Front(G); { const bool set = Everywhere(G, true); Sleep(500); open(); take(card(0, 1), tile(2, 3)); Sleep(300); hold("everywhere"); drop(); check("a window that is on all desktops: it goes back, and is on all of them still", set && Up() && now() == 1); { const POINT p = tile(2, 3); Click(p.x, p.y); Sleep(1200); } check("and is there on the second, too", now() == 2 && !Cloak(G)); v.Switch(home); Sleep(900); close(); Everywhere(G, false); } kill(G); shown.clear();
+    }
+    if (want(L"place")) {   // the grid by place: while one is with the mouse, nothing is worked out anew (that is a line in the log), so the others stay
+    auto worked = [] { int n = 0; FILE* f = nullptr; if (!fopen_s(&f, "DesktopTilt.log", "r") && f) { char b[1024]; while (fgets(b, sizeof b, f)) n += strstr(b, "grid by place") != nullptr; fclose(f); } return n; };
+    S = spawn(L"S", L"VdStubborn"); G = spawn(L"G", L"VdGreen"); R = spawn(L"R own", L"VdRed"); MoveWindow(R, 60, 60, 1100, 640, TRUE); MoveWindow(G, 1420, 60, 1100, 640, TRUE); MoveWindow(S, 760, 640, 1100, 640, TRUE); Sleep(400); Front(S); Front(G); Front(R);
+    check("by place, in the file", ToFile("grid_arrange", "place")); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); close(); grid = true; const POINT red{560, 360}, stack{2000, 360}, one{674, 631}; const int n0 = worked(); check("place: opens", open() && worked() > n0); hold("place");
+    int n = worked(); take(red, {1280, 1000}); Sleep(400); hold("place-carried"); drop(); check("place: put back, and nothing was rearranged", Up() && on(R) == 1 && worked() == n);
+    Click(stack.x, stack.y); Sleep(1000); n = worked(); take(one, {1280, 1000}); Sleep(700); hold("place-level"); check("place: one from an open stack, and the others stay", Up() && worked() == n); drop(1000); check("place: put back, and nothing was rearranged then either", Up() && on(G) == 1 && on(S) == 1 && worked() == n); tap(VK_ESCAPE); Sleep(800); check("place: Esc closes the stack only", Up());
+    Click(stack.x, stack.y); Sleep(1000); take(one, tile(2, 3), 900); n = worked(); Sleep(300); check("place: over a desktop, and the others stay", worked() == n); drop(1400); hold("place-moved"); check("place: one from an open stack goes alone", Up() && (on(G) == 2) + (on(S) == 2) == 1 && on(R) == 1 && now() == 1);
+    take(red, tile(3, 3)); drop(1200); check("place: the other one is where it was, and goes to the third", Up() && on(R) == 3 && now() == 1); Keys({VK_LWIN, VK_SHIFT}); Sleep(1300); close(); check("in rows again, and the tilt layout", ToFile("grid_arrange", "rows") && LayoutInFile() == "tilt"); for (HWND h : {R, G, S}) kill(h); shown.clear(); grid = false;
+    }
+    if (want(L"stack")) {   // three windows of one program: in the tilt layout one of them
+    S = spawn(L"S", L"VdStubborn"); G = spawn(L"G", L"VdGreen"); R = spawn(L"R", L"VdRed"); Front(S); Front(G); Front(R); open(); const float step = .62f * 440; const POINT mid = OnScreen(false, 0, 0), two = OnScreen(false, -step - 220 + step * .35f, 30);
+    Glide(mid.x, mid.y, 150); Sleep(700); take(two, desk); Sleep(300); hold("from-stack"); drop(); check("tilt: the second of a stack, put back", Up() && on(G) == 1 && on(R) == 1 && on(S) == 1); Glide(300, 60, 100); Sleep(600); hold("stack-again");
+    Glide(mid.x, mid.y, 150); Sleep(700); take(two, tile(2, 3)); drop(); check("tilt: the second of a stack goes alone", Up() && on(G) == 2 && on(R) == 1 && on(S) == 1); close();
+    Front(R); open(); { POINT p = OnScreen(false, 20, 30); SetCursorPos(p.x, p.y); Button(MOUSEEVENTF_LEFTDOWN); p = tile(3, 3); Glide(p.x, p.y, 300); } drop(); check("tilt: taken before the stack has spread out, still the one in front only", Up() && on(R) == 3 && on(S) == 1); close(); for (HWND h : {R, G, S}) kill(h); shown.clear();
+    }
+    if (want(L"grid")) {
+    G = spawn(L"G own", L"VdGreen"); R = spawn(L"R own", L"VdRed"); Front(G); Front(R); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); grid = true; const POINT a{674, 631}, b{1886, 631}, c{1280, 560}, none{1280, 1390};
+    take(a, {1280, 700}); Sleep(400); hold("grid-carried"); { Glide(none.x, none.y, 200); } drop(); check("grid: let go of beside the row, it goes back", Up() && on(R) == 1);
+    take(a, tile(2, 3)); Sleep(400); hold("grid-over"); drop(); hold("grid-landed"); check("grid: onto the second desktop", Up() && on(R) == 2 && on(G) == 1 && now() == 1); take(c, tile(3, 3)); drop(); check("grid: and the one that is left, onto the third", Up() && on(G) == 3 && now() == 1); (void)b; close(); check("closes", !Up()); for (HWND h : {R, G}) kill(h); shown.clear();
+    S = spawn(L"S", L"VdStubborn"); G = spawn(L"G", L"VdGreen"); R = spawn(L"R", L"VdRed"); Front(S); Front(G); Front(R); open();
+    take(c, {1280, 900}); Sleep(400); hold("grid-stack"); tap(VK_ESCAPE); Sleep(400); drop(500); check("grid: a closed stack, put back with Esc", Up() && on(R) == 1 && on(G) == 1 && on(S) == 1);
+    Click(c.x, c.y); Sleep(1000); take({1280, 330}, {1280, 1000}); Sleep(500); hold("grid-level"); drop(1000); hold("grid-level-back"); check("grid: one from an open stack, put back", Up() && on(R) == 1 && on(G) == 1 && on(S) == 1); { Click(40, 700); Sleep(800); check("grid: and the stack is open again: a click beside it closes only that", Up()); }
+    Click(c.x, c.y); Sleep(1000); take({1280, 330}, tile(2, 3)); drop(); check("grid: one from an open stack goes alone", Up() && (on(R) == 2) + (on(G) == 2) + (on(S) == 2) == 1 && now() == 1); close();
+    open(); take(c, tile(3, 3)); drop(1200); check("grid: a closed stack goes as a whole", Up() && (on(R) == 3) + (on(G) == 3) + (on(S) == 3) == 2 && now() == 1); Keys({VK_LWIN, VK_SHIFT}); Sleep(1300); check("the tilt layout again", LayoutInFile() == "tilt"); close(); for (HWND h : {R, G, S}) kill(h); shown.clear(); grid = false;
+    }
+    if (want(L"refuse")) { G = spawn(L"G own", L"VdGreen"); open(); take(card(0, 1), tile(2, 3)); drop(1200); check("refused by the shell: it goes back", Up() && on(G) == 1); take(card(0, 1), plus(3)); drop(1200); check("onto the plus, refused", Up() && on(G) == 1 && count() == 3); const POINT p = card(0, 1); Click(p.x, p.y); check("and works as before", Until(false, 3000)); kill(G); shown.clear(); }
+    if (want(L"hang")) { G = spawn(L"G own", L"VdGreen"); open(); take(card(0, 1), tile(2, 3)); drop(1500); hold("hang-waits"); Sleep(2500); hold("hang-back"); check("the shell does not answer: the view goes on", Up() && on(G) == 1); take(card(0, 1), desk); drop(); check("and the card can be taken again", Up() && on(G) == 1); close(); check("and it closes", !Up()); kill(G); shown.clear(); }
+    if (want(L"none")) { G = spawn(L"G own", L"VdGreen"); open(); take(card(0, 1), tile(2, 3)); Sleep(300); hold("none"); check("the interface is missing: nothing is dragged", Up() && on(G) == 1); drop(1300); check("it is a click where the button was let go of, as it was", Up() && on(G) == 1 && now() == 2); v.Switch(home); Sleep(900); close(); kill(G); shown.clear(); }
+    close(); for (HWND o : others) ShowWindow(o, SW_SHOWNA); printf("%d failed\n", bad); return bad;
+}
 static int Demo(VDesk& v) {
     auto view = [] { Keys({VK_LWIN, VK_TAB}); }; auto card = [&](const wchar_t* c) { int y = 720; HWND h; if (!FindCard(v, c, y, h)) printf("no card of %ls\n", c); Glide(2230, y, 800); Sleep(350); Press(); Until(false, 3000); };
     Glide(1500, 800, 10); Sleep(1200); view(); Sleep(1700); Glide(998, 1270, 900); Sleep(300); Press(); Sleep(1500); Glide(1250, 1270, 500); Sleep(200); Press(); Sleep(1500); Glide(746, 1270, 700); Sleep(200); Press(); Sleep(1300);
     card(L"Notepad"); Sleep(1300); view(); Sleep(1300); card(L"CabinetWClass"); Sleep(1200); view(); Sleep(1300); Glide(900, 600, 700); Sleep(300); Press(); Until(false, 3000); Sleep(1000); return 0;
 }
+// ---- the taskbar and the view: which of the two is in front, and for how long
+static bool TrayInFront() { HWND o = FindWindowW(L"DesktopTilt.overlay", nullptr), t = FindWindowW(L"Shell_TrayWnd", nullptr); for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) { if (h == o) return false; if (h == t) return true; } return false; }
+static void AutoHide(bool on) { APPBARDATA d{sizeof d}; d.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr); d.lParam = on ? ABS_AUTOHIDE : ABS_ALWAYSONTOP; SHAppBarMessage(ABM_SETSTATE, &d); Sleep(900); }
+static int Taskbar(VDesk& v, bool shot) {
+    int bad = 0; const auto quit = [](const wchar_t* c) { if (HWND h = FindWindowW(c, nullptr)) { PostMessageW(h, WM_CLOSE, 0, 0); Sleep(300); } };
+    DeskList l; v.List(l); for (int i = (int)l.d.size(); i-- > 2;) v.Remove(l.d[i].id); Sleep(400); v.List(l);
+    auto watch = [&](const char* n, int ms, int desk) {   // from the moment the key or the button went down; desk: where that leads
+        double first = -1, sum = 0, was = NowMs(); const double s = was; bool now = false; while (NowMs() - s < ms) { Sleep(1); now = TrayInFront(); const double t = NowMs(); if (now) { if (first < 0) first = t - s; sum += t - was; } was = t; }
+        DeskList d; v.List(d); const bool up = Up(), ok = up && d.current + 1 == desk && !now && sum < 17;   // less than a picture of the screen, at 60 Hz
+        bad += !ok; printf("%s: %s, on desktop %d of %zu, view %s", ok ? "ok  " : "FAIL", n, d.current + 1, d.d.size(), up ? "up" : "down"); if (first >= 0) printf("; the taskbar came in front after %.0f ms, for %.1f ms%s", first, sum, now ? " AND STILL IS" : ""); printf(", foreground %ls\n", Cls(GetForegroundWindow())); };
+    // For a while after a switch a window of explorer lies over the middle of the row, not to be seen, and takes the clicks.
+    auto click = [&](float x, float y) { SetCursorPos((int)x, (int)y); const double s = NowMs(); while (NowMs() - s < 5000 && wcscmp(Cls(WindowFromPoint({(LONG)x, (LONG)y})), L"DesktopTilt.overlay")) Sleep(20); if (NowMs() - s > 100) printf("      (the view got the mouse after %.0f ms)\n", NowMs() - s); Click((int)x, (int)y); };
+    timeBeginPeriod(1); const APPBARDATA q{sizeof q}; const bool hid = (SHAppBarMessage(ABM_GETSTATE, (APPBARDATA*)&q) & ABS_AUTOHIDE) != 0;
+    for (int hide = 0; hide < (shot ? 1 : 2); ++hide) for (int full = shot; full < 2; ++full) {
+        printf("== taskbar %s, %s\n", hide ? "hidden by itself" : "always there", full ? "a full-screen window on desktop 1" : "ordinary windows"); AutoHide(hide != 0);
+        v.Switch(l.d[1].id); Sleep(700); Spawn(L"G"); Sleep(800); v.Switch(l.d[0].id); Sleep(700); Spawn(full ? L"F" : L"R"); Sleep(900); if (HWND w = FindWindowW(full ? L"VdFull" : L"VdRed", nullptr)) Front(w); Sleep(400); SetCursorPos(900, 500);
+        Hot(); if (!Until(true, 2000)) { printf("FAIL: did not open\n"); ++bad; continue; } watch("opens", 900, 1);
+        auto tile = [&](float i, float n) { click(998 + (i - 1 - (n - 1) / 2) * 252, 1290); };
+        Keys({'E'}); watch("E", shot ? 10000 : 900, 2);
+        if (!shot) {
+            Keys({'Q'}); watch("Q", 900, 1); tile(2, 2); watch("a click on the second", 900, 2); tile(1, 2); watch("a click on the first", 900, 1);
+            Keys({VK_CONTROL, VK_LWIN, VK_RIGHT}); watch("Ctrl+Win+Right", 1100, 2); Keys({VK_CONTROL, VK_LWIN, VK_LEFT}); watch("Ctrl+Win+Left", 1100, 1);
+            click(998 + 126 + 112 + 28 + 28, 1274); watch("the plus", 1100, 1); Keys({'E'}); Sleep(700); Keys({'E'}); watch("E twice", 900, 3); click(998 + 252 + 112 - 17, 1274 - 63 + 17); watch("the cross of the one on show", 1300, 2);
+        }
+        Keys({VK_ESCAPE}); Until(false, 2500); Sleep(300); { DeskList d; v.List(d); for (int i = (int)d.d.size(); i-- > 2;) v.Remove(d.d[i].id); } for (const wchar_t* c : {L"VdFull", L"VdRed", L"VdGreen"}) quit(c);
+    }
+    AutoHide(hid); printf("%d failed\n", bad); return bad;
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--capture")) return CaptureMain(wcsstr(GetCommandLineW(), L"--capture"));
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) g_stubborn = argv[2][0] == L'S'; if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); const int late = argc > 3 ? _wtoi(argv[3]) : 0; if (argc > 3 && !late) g_own = argv[3]; if (argc > 2) { g_stubborn = argv[2][0] == L'S'; g_full = argv[2][0] == L'F'; } if (argc > 2 && !wcscmp(argv[1], L"child")) { if (late) Sleep(late); return Child(argv[2][0] == L'R', argv[2][0] == L'D'); }
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { v.Create(); printf("create desktop 0x%08X\n", (unsigned)v.last); Sleep(500); v.List(l); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) v.Create(); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
@@ -324,13 +487,17 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
     if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
+    if (argc > 1 && !wcscmp(argv[1], L"behind")) return Behind(v);
     if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
     if (argc > 1 && !wcscmp(argv[1], L"grid")) return Grid(v);
+    if (argc > 1 && !wcscmp(argv[1], L"place")) return Place(v);
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"groups")) return Groups(v, argc > 2 ? argv[2] : L"");
+    if (argc > 1 && !wcscmp(argv[1], L"drag")) return Drag(v, argc > 2 ? argv[2] : L"");
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
     if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();
+    if (argc > 1 && !wcscmp(argv[1], L"taskbar")) return Taskbar(v, argc > 2);
     if (argc > 1 && !wcscmp(argv[1], L"demo")) return Demo(v);
     const double t2 = NowMs(); if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } printf("%zu desktops, current %d, listed in %.1f ms\n", l.d.size(), l.current, NowMs() - t2); for (auto& d : l.d) printf("  %08lX name '%ls' wallpaper '%ls'\n", d.id.Data1, d.name.c_str(), d.wallpaper.c_str()); if (l.d.size() < 2) return 1;
     Gpu g; if (!g.Init()) { printf("no gpu\n"); return 1; } const GUID a = l.d[0].id, b = l.d[1].id;

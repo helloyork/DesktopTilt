@@ -100,6 +100,10 @@ R"(float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
 float4 psCopy(V i) : SV_Target {   // part of a picture, at mip prm.x: uvx as in vs, col = gain and opacity
     return float4(tex.SampleLevel(smp, i.uv * uvx.xy + uvx.zw, prm.x).rgb * col.rgb, 1) * col.a;
 }
+float4 psTurn(V i) : SV_Target {   // the picture of a monitor that stands on its side, or on its head, comes as the panel has it. prm.x: DXGI_MODE_ROTATION
+    int2 p = i.pos.xy, s; tex.GetDimensions(s.x, s.y); int r = (int)prm.x;
+    return tex.Load(int3(r == 2 ? int2(p.y, s.y - 1 - p.x) : r == 3 ? s - 1 - p : int2(s.x - 1 - p.y, p.x), 0));
+}
 float4 psBack(V i) : SV_Target {   // cubic B-spline upsample of the blurred desktop, dimmed
     float2 sz; tex.GetDimensions(sz.x, sz.y);
     float2 p = i.uv * sz - .5, f = frac(p); p = floor(p);

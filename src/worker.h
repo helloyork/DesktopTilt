@@ -12,14 +12,16 @@ static const int kMaxWins = 40;   // of one desktop
 // Which cards lie on one another, and the keys of the pinned ones, in the order they were pinned in.
 static void Stack(CardSet& v, bool on) {
     std::map<std::wstring, std::vector<Card*>> m; int num = 0;
-    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (on && !c->pinned && !c->app.empty()) m[c->app].push_back(c.get()); }
+    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (on && !c->pinned && !c->loose && !c->app.empty()) m[c->app].push_back(c.get()); }
     for (auto& g : m) for (size_t i = 0; i < g.second.size(); ++i) { g.second[i]->si = (int)i; g.second[i]->gn = (int)g.second.size(); }
 }
 // Puts the cards one below the other, centred; a stack has one place. The ones already on show glide to their new place.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
-    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
-    for (auto& c : v) { if (c->pinned) continue; if (c->si) c->y = at[c->app]; else { const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; if (c->gn > 1) at[c->app] = c->y; } if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
+    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si && !c->loose) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
+    for (auto& c : v) if (!c->pinned && !c->si && !c->loose) { const float h = c->h / S; at[c->app] = c->y = (y + h / 2) * S; y += h + gap; }
+    for (auto& c : v) { if (c->pinned) continue; if (c->si || c->loose) c->y = at[c->app]; if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
 }
+static RECT MonitorOf(HWND h) { MONITORINFO m{sizeof m}; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m); return m.rcMonitor; }   // of a minimized window: where it will be again
 struct CardPainter {
     Painter& p; float S, W; float ss() const { return S * 1.5f; }
     using C = Painter::Canvas;
@@ -38,7 +40,7 @@ struct CardPainter {
     // For the grid layout, where the window itself is the card: its title, and a ground with its icon for as long as there is no
     // picture of it, in the shape of the window. A minimized window has the shape it will have when it is back.
     static void Shape(Card& c, const WinInfo& w) {
-        RECT r = w.r; if (w.minimized) { WINDOWPLACEMENT wp{sizeof wp}; r = RECT{}; if (GetWindowPlacement(w.h, &wp)) r = (wp.flags & WPF_RESTORETOMAXIMIZED) ? RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)} : wp.rcNormalPosition; }
+        RECT r = w.r; if (w.minimized) { WINDOWPLACEMENT wp{sizeof wp}; r = RECT{}; if (GetWindowPlacement(w.h, &wp)) r = (wp.flags & WPF_RESTORETOMAXIMIZED) ? MonitorOf(w.h) : wp.rcNormalPosition; }
         if (r.right - r.left > 40 && r.bottom - r.top > 40) c.ga = std::clamp(float(r.right - r.left) / float(r.bottom - r.top), .45f, 2.8f);
     }
     void Grid(Card& c, const WinInfo& w, IWICBitmap* ic) {
@@ -66,38 +68,48 @@ struct CardPainter {
         k.Text(L"音量", 28, 16, 200, 40, 19, 0xffffff, .95f, 0, 600); k.Text(L"占位", W - 70, 14, 50, 24, 12, 0xffffff, .38f, 2); const wchar_t* n[] = {L"主音量", L"浏览器", L"音乐", L"游戏"}; const float v[] = {.62f, .8f, .45f, .3f}; const uint32_t a[] = {0x4f9dff, 0x46c98b, 0xe07ab0, 0xf0a94a};
         for (int i = 0; i < 4; ++i) { const float y = 70 + i * 62.f; k.Text(n[i], 28, y, 200, 24, 15, 0xffffff, .75f); k.Text(std::to_wstring((int)(v[i] * 100)), W - 90, y, 62, 24, 15, 0xffffff, .55f, 2); k.Box(28, y + 32, W - 56, 8, 4, 0xffffff, .13f); k.Box(28, y + 32, (W - 56) * v[i], 8, 4, a[i]); k.Disc(28 + (W - 56) * v[i], y + 36, 9, 0xffffff); } }); }
 };
-// Wallpapers at screen size, as Windows would place them. Kept until the file changes.
+// Wallpapers at the size of the monitor the view is on, as Windows would place them there. Kept until the file changes.
 struct Wallpapers {
-    Painter& p; int W, H; ComPtr<IDesktopWallpaper> dw; struct Entry { FILETIME t{}; Tex tex; }; std::map<std::wstring, Entry> all;
-    Wallpapers(Painter& p, int W, int H) : p(p), W(W), H(H) { CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)); }
+    Painter& p; RECT mon; int W, H; ComPtr<IDesktopWallpaper> dw; struct Entry { FILETIME t{}; Tex tex; }; std::map<std::wstring, Entry> all;
+    Wallpapers(Painter& p, RECT m) : p(p) { On(m); CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw)); }
+    void On(RECT m) { mon = m; W = m.right - m.left; H = m.bottom - m.top; }
+    // Each monitor can have a picture of its own. Empty: they all have the same one, or this one is not known.
+    std::wstring Own() {
+        LPWSTR s = nullptr; UINT n = 0; if (!dw || (SUCCEEDED(dw->GetWallpaper(nullptr, &s)) && s && *s)) { CoTaskMemFree(s); return L""; } CoTaskMemFree(s); if (FAILED(dw->GetMonitorDevicePathCount(&n))) return L"";
+        for (UINT i = 0; i < n; ++i) { LPWSTR id = nullptr; RECT r{}; std::wstring path; s = nullptr; if (SUCCEEDED(dw->GetMonitorDevicePathAt(i, &id)) && id && dw->GetMonitorRECT(id, &r) == S_OK && EqualRect(&r, &mon) && SUCCEEDED(dw->GetWallpaper(id, &s)) && s) path = s; CoTaskMemFree(id); CoTaskMemFree(s); if (!path.empty()) return path; }
+        return L"";
+    }
     Tex Get(std::wstring path) {   // empty: the common one
         COLORREF bg = GetSysColor(COLOR_DESKTOP); DESKTOP_WALLPAPER_POSITION pos = DWPOS_FILL;
+        if (path.empty()) path = Own();   // Windows has no path for a desktop where each monitor has a picture of its own
         if (dw) { LPWSTR s = nullptr; if (path.empty() && SUCCEEDED(dw->GetWallpaper(nullptr, &s)) && s) { path = s; CoTaskMemFree(s); } dw->GetBackgroundColor(&bg); dw->GetPosition(&pos); }
         if (path.empty()) { wchar_t b[MAX_PATH] = {}; SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, b, 0); path = b; }
         WIN32_FILE_ATTRIBUTE_DATA d{}; if (!path.empty()) GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d);
-        const std::wstring key = path + L'|' + std::to_wstring(bg) + L'|' + std::to_wstring(pos); auto i = all.find(key); if (i != all.end() && !CompareFileTime(&i->second.t, &d.ftLastWriteTime)) return i->second.tex;
+        const std::wstring key = path + L'|' + std::to_wstring(bg) + L'|' + std::to_wstring(pos) + L'|' + std::to_wstring(W) + L'x' + std::to_wstring(H) + (pos == DWPOS_SPAN ? L'@' + std::to_wstring(mon.left) + L',' + std::to_wstring(mon.top) : std::wstring()); auto i = all.find(key); if (i != all.end() && !CompareFileTime(&i->second.t, &d.ftLastWriteTime)) return i->second.tex;
         if (all.size() > 16) all.clear(); Entry e; e.t = d.ftLastWriteTime; e.tex = Load(path, bg, pos); all[key] = e; return e.tex;
     }
     Tex Load(const std::wstring& path, COLORREF bg, DESKTOP_WALLPAPER_POSITION pos) {
         Painter::Canvas k; if (!p.Begin(k, (float)W, (float)H, 1)) return {}; k.rt->Clear(D2D1::ColorF(GetRValue(bg) / 255.f, GetGValue(bg) / 255.f, GetBValue(bg) / 255.f));
         ComPtr<IWICBitmapDecoder> de; ComPtr<IWICBitmapFrameDecode> fr; ComPtr<IWICBitmapScaler> sc; ComPtr<IWICFormatConverter> cv; ComPtr<ID2D1Bitmap> bm; UINT w = 0, h = 0;
         if (!path.empty() && SUCCEEDED(p.wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &de)) && SUCCEEDED(de->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&w, &h)) && w && h) {
-            const float fx = (float)W / w, fy = (float)H / h; float sx = std::max(fx, fy), sy = sx; if (pos == DWPOS_FIT) sx = sy = std::min(fx, fy); else if (pos == DWPOS_STRETCH) { sx = fx; sy = fy; } else if (pos == DWPOS_CENTER) sx = sy = 1;   // tile and span: like fill
+            // One picture across all monitors: this one shows its part of it.
+            const bool span = pos == DWPOS_SPAN; const int aw = span ? GetSystemMetrics(SM_CXVIRTUALSCREEN) : W, ah = span ? GetSystemMetrics(SM_CYVIRTUALSCREEN) : H, ax = span ? GetSystemMetrics(SM_XVIRTUALSCREEN) - mon.left : 0, ay = span ? GetSystemMetrics(SM_YVIRTUALSCREEN) - mon.top : 0;
+            const float fx = (float)aw / w, fy = (float)ah / h; float sx = std::max(fx, fy), sy = sx; if (pos == DWPOS_FIT) sx = sy = std::min(fx, fy); else if (pos == DWPOS_STRETCH) { sx = fx; sy = fy; } else if (pos == DWPOS_CENTER) sx = sy = 1;   // tile: like fill
             const UINT dw2 = std::max(1u, (UINT)std::lround(w * sx)), dh = std::max(1u, (UINT)std::lround(h * sy)); p.wic->CreateBitmapScaler(&sc); p.wic->CreateFormatConverter(&cv);
             if (SUCCEEDED(sc->Initialize(fr.Get(), dw2, dh, WICBitmapInterpolationModeFant)) && SUCCEEDED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(k.rt->CreateBitmapFromWicBitmap(cv.Get(), nullptr, &bm))) {
-                const float x = std::floor((W - (float)dw2) / 2), y = std::floor((H - (float)dh) / 2); k.rt->DrawBitmap(bm.Get(), D2D1::RectF(x, y, x + dw2, y + dh), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); }
+                const float x = ax + std::floor((aw - (float)dw2) / 2), y = ay + std::floor((ah - (float)dh) / 2); k.rt->DrawBitmap(bm.Get(), D2D1::RectF(x, y, x + dw2, y + dh), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR); }
         }
         return p.End(k);
     }
 };
 static void WorkerMain() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    Painter p; if (!p.Init(nullptr)) { Log(L"painter init failed"); return; } const int H = GetSystemMetrics(SM_CYSCREEN); const float S = H / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
-    Wallpapers wp(p, GetSystemMetrics(SM_CXSCREEN), H); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
+    Painter p; if (!p.Init(nullptr)) { Log(L"painter init failed"); return; } RECT mon; { std::lock_guard<std::mutex> k(g_r.setM); mon = g_r.mon; } float S = (mon.bottom - mon.top) / 1440.f; CardPainter cp{p, S, g_r.t.colW}; float gap = g_r.t.colGap, colH = g_r.t.colH;
+    Wallpapers wp(p, mon); ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm));
     auto layoutB = [&] { if (!kWidgets) return; CardSet b = {cp.Clock(), cp.Playing(), cp.Volume()}; LayoutSet(b, S, colH, gap); std::lock_guard<std::mutex> k(g_r.setM); if (g_r.dev.Get() != p.dev) return; g_r.sets[kSetB] = b; g_r.setReady[kSetB] = true; };
     CardPainter sp{p, S, g_r.t.pinW};
     // The renderer's device, held here for as long as this thread draws with it. The renderer makes a new one when the
-    // primary monitor is on another graphics adapter (NewDevice); what was drawn for the old one is then of no use and is
+    // monitor it opens on is on another graphics adapter (NewDevice); what was drawn for the old one is then of no use and is
     // drawn again. False: there is none, or it changed again meanwhile.
     ComPtr<ID3D11Device> dev;
     // The helper that takes the pictures of the windows (capture.h), on the same graphics adapter as the device. A new one
@@ -131,11 +143,14 @@ static void WorkerMain() {
         if (!g_visible && !g_r.open) { if (host && (host->used || host->Gone())) helper(); continue; }   // the view has closed: its captures end with their process, and the next one waits
         if (!host || host->Gone()) helper();
         sp.W = g_r.t.pinW; if (cp.W != g_r.t.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = g_r.t.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); }   // settings changed since the last opening
+        { RECT m; { std::lock_guard<std::mutex> l(g_r.setM); m = g_r.mon; } if (!EqualRect(&m, &mon)) { mon = m; wp.On(m); if (const float s = (m.bottom - m.top) / 1440.f; s != S) { S = cp.S = sp.S = s; layoutB(); } } }   // on another monitor than the last time, or it has changed
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
-        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get()) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
+        auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get() || !EqualRect(&g_r.mon, &mon)) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device, the same monitor and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
         auto ws = ListWindows(dl.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; }); const bool stacks = g_r.t.group;
+        // As in Task View, the windows of this monitor; the pinned ones wherever they are. Places are counted from its corner.
+        { const HMONITOR here = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST); for (auto& w : ws) { w.here = MonitorFromWindow(w.h, MONITOR_DEFAULTTONEAREST) == here; OffsetRect(&w.r, -mon.left, -mon.top); } }
         if (stacks) { bool hurry; { std::lock_guard<std::mutex> l(g_r.setM); hurry = !g_r.setReady[std::clamp(dl.current, 0, n - 1)]; } name(ws, hurry); }
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
@@ -161,7 +176,7 @@ static void WorkerMain() {
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
         };
         bool ok = true; const int cur = std::clamp(dl.current, 0, n - 1);
-        auto of = [&](int q) { std::vector<const WinInfo*> mine; for (auto& w : ws) if ((w.desk == q || w.desk < 0) && mine.size() < kMaxWins) mine.push_back(&w); return mine; };
+        auto of = [&](int q) { std::vector<const WinInfo*> mine; for (auto& w : ws) if (w.here && (w.desk == q || w.desk < 0) && mine.size() < kMaxWins) mine.push_back(&w); return mine; };
         auto pinned = [&] { std::vector<const WinInfo*> ps; for (auto& a : pins) for (auto& w : ws) if (w.h == a.h) ps.push_back(&w); return ps; };
         // The grid layout shows the windows themselves: they leave the desktop the moment it is known where they are. So that
         // comes first, with nothing drawn; then their pictures are asked for, those in front first; and their names come last.
@@ -169,9 +184,9 @@ static void WorkerMain() {
         if (g_r.grid) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !g_r.iconTried; g_r.iconTried = true; }
             if (first && !(sync(cur, of(cur), true) && sync(kSetPin, pinned(), true))) continue;
             // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
-            if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}, me{}; auto cap = std::make_shared<WinCap>();
-                if (GetWindowRect(pm, &pr) && GetWindowRect(g_hwnd, &me) && cap->Start(host, pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -me.left, -me.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
-            if (first) for (auto& w : ws) if ((w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs)) continue;
+            if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}; auto cap = std::make_shared<WinCap>();
+                if (GetWindowRect(pm, &pr) && cap->Start(host, pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -mon.left, -mon.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
+            if (first) for (auto& w : ws) if ((w.here || isPin(w.h)) && (w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs)) continue;
                 early[w.h] = cap; std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; for (int q : {cur, (int)kSetPin}) for (auto& c : g_r.sets[q]) if (c->hwnd == w.h && !c->minimized && !c->cap) c->cap = cap; } }   // each is seen as soon as it is there
         for (int k = 0; k < n && ok; ++k) {   // the current desktop first, its cards are on show
             const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
@@ -179,9 +194,10 @@ static void WorkerMain() {
         }
         if (!ok) continue;
         // Live pictures: one capture a window, shared by all its cards.
-        std::vector<HWND> need; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
-        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
-          each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) c.cap = i->second; else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); }
+        std::vector<HWND> need; bool got = false; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
+        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop
+          each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
+          each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) { c.cap = i->second; got |= c.cap->srv != nullptr; } else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); if (got) for (int q = 0; q < n; ++q) g_r.pic[q].stale = true; }   // no new picture may come of a window that stands still
         for (HWND h : need) {
             { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && !c.minimized && !c.cap) { c.capTried = true; if (good) c.cap = cap; } });

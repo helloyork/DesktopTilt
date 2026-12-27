@@ -116,7 +116,7 @@ struct Setup : Window {
 static bool Stage(Setup &s, const std::wstring &n) {   // --preview
     s.preview = true; s.was = L""; const std::wstring now = L"" DT_VERSION; if (n == L"fresh") return true; if (n == L"update") { s.was = L"0.9.0"; return true; } if (n == L"update-old") { s.was = L"?"; return true; } if (n == L"same") { s.was = now; return true; }
     if (n == L"asking") { s.phase = Phase::Working; return true; } if (n == L"working") { s.phase = Phase::Working; s.step = Step::Files; s.steps = 3; return true; } if (n == L"done") { s.phase = Phase::Done; return true; } if (n == L"updated") { s.was = L"0.9.0"; s.phase = Phase::Done; s.out.restarted = true; return true; } if (n == L"declined") { s.phase = Phase::Declined; return true; }
-    if (n == L"failed") { s.phase = Phase::Failed; s.out = { Step::Files, HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) }; return true; } if (n == L"failed-start") { s.phase = Phase::Failed; s.out = { Step::Start, HRESULT_FROM_WIN32(ERROR_TIMEOUT) }; return true; }
+    if (n == L"failed") { s.phase = Phase::Failed; s.out = { Step::Files, HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) }; return true; } if (n == L"failed-task") { s.phase = Phase::Failed; s.out = { Step::Task, E_FAIL }; return true; } if (n == L"failed-start") { s.phase = Phase::Failed; s.out = { Step::Start, HRESULT_FROM_WIN32(ERROR_TIMEOUT) }; return true; }
     s.uninstall = true; s.was = now; if (n == L"uninstall") return true; if (n == L"uninstalling") { s.phase = Phase::Working; s.step = Step::Remove; s.steps = 4; return true; } if (n == L"uninstalled") { s.phase = Phase::Done; return true; } return false;
 }
 
