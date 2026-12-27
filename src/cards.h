@@ -143,7 +143,7 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 }
 
 // ---- window list, in Alt+Tab terms
-struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; };   // desk: -1 = on all of them. app: filled in by who needs it (AppOf)
+struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; bool here = true; };   // here: on the monitor the view is on (worker.h). desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
