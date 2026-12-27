@@ -44,7 +44,7 @@ if($parts -contains 'where'){ At $all[0]; $p=Run; Start-Sleep 2
  Set-Content DesktopTilt.ini $keep -Encoding UTF8 -NoNewline; Quit $p; gc $log | sls 'on \\\\|lost|cycle' | %{ '      '+($_.Line -replace ' \(dup.*?\), \d+ animated frames','' -replace '; windows.*','') } }
 if($parts -contains 'windows'){   # Win+Tab, Tab goes to the window used before on this monitor, though one on the other was used in between
  $a=Window $all[0] 0; $b=Window $all[0] 1; $c=Window $all[1] 0; $made+=$a,$b,$c; Set-Ini 'take_win_tab = 1'; At $all[0]; $p=Run; Start-Sleep 2
- foreach($w in $b,$a,$c,$b,$a,$c){   # twice: the first time a new window comes to the front this way, Windows does not tell the program
+ foreach($w in $b,$a,$c){
  [M]::ClickTitle($w.MainWindowHandle); Start-Sleep -Milliseconds 300; if([M]::GetForegroundWindow() -ne $w.MainWindowHandle){ 'a test window did not come to the front' } }; At $all[0]
  function Tabs($n){ [M]::Down(91); foreach($i in 1..$n){ [M]::Keys(9); Start-Sleep -Milliseconds 500 }; [M]::Release(91); $null=Until $false; Start-Sleep -Milliseconds 300; $f=[M]::GetForegroundWindow(); if($f -eq $a.MainWindowHandle){'a'}elseif($f -eq $b.MainWindowHandle){'b'}elseif($f -eq $c.MainWindowHandle){'c'}else{"another one"} }
  $r=Tabs 2; Check "the last window of this monitor: $r" ($r -eq 'a'); $r=Tabs 2; Check "the one before it: $r" ($r -eq 'b'); At $all[1]; $r=Tabs 2; Check "on the other monitor: $r" ($r -eq 'c')

@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The taskbar no longer comes back in front of the overview after switching away from a desktop with a full-screen window (#6).
 - The overview is no longer turned and out of place on a display that is set to portrait or upside down.
 - The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
+- Win+Tab, Tab goes to the window used before also when a window has opened behind the others, as that of a program that is slow to start while you go on in another window. Such a window counted as used when it opened, and not when you first went to it.
 
 ## 0.3.0 - 2026-12-25
 

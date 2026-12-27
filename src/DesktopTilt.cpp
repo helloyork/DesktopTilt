@@ -64,6 +64,7 @@ static void Post(int id, int a = 0, int b = 0) { { std::lock_guard<std::mutex> l
 struct Recent {
     std::mutex m; std::deque<HWND> w; static HWND Root(HWND h) { return h ? GetAncestor(h, GA_ROOTOWNER) : nullptr; }
     void Used(HWND h) { if (!(h = Root(h))) return; std::lock_guard<std::mutex> l(m); w.erase(std::remove(w.begin(), w.end(), h), w.end()); w.push_front(h); if (w.size() > 64) w.pop_back(); }
+    void Look() { Used(GetForegroundWindow()); }
     std::deque<HWND> Get() { std::lock_guard<std::mutex> l(m); return w; }
 };
 static Recent g_recent;

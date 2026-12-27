@@ -11,6 +11,7 @@
 // vdprobe manage     closing and pinning cards, the list while the view is up, keyboard and Win+Tab, Tab;
 //                    default settings (Deploy -Keys), 2560x1440, three desktops, DesktopTilt running
 // vdprobe quick      Win+Tab, Tab again and again, before the view has gone; same settings
+// vdprobe behind     Win+Tab, Tab after a window opened behind the others because the user was busy in another one; same settings, about 20 s
 // vdprobe grid       the grid layout with the keyboard: a lone Win, Win+Shift, the four directions, Q and E; same
 //                    settings, run in C:\r beside the settings file, which must say layout = tilt
 // vdprobe groups [tilt | mouse | pins | grid | back | many]   stacks of windows of one program, the second level of the grid and the keys of pinned windows; 2560x1440,
@@ -189,6 +190,23 @@ static int Quick(VDesk& v) {
 // For the tests that count on their two windows being the ones used last, whatever else is open: a window made by a program
 // that was not in front stays behind.
 static void Front(HWND w) { const DWORD f = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), me = GetCurrentThreadId(); AttachThreadInput(me, f, TRUE); SetForegroundWindow(w); BringWindowToTop(w); AttachThreadInput(me, f, FALSE); Sleep(500); }
+// A program that is slow to start, and the user goes on in another window: its window opens behind that one. Windows says then that it is in
+// front, and says nothing when it really comes to the front for the first time, by a click or by Alt+Tab.
+static int Behind(VDesk& v) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (foreground %ls)\n", ok ? "ok  " : "FAIL", n, Cls(GetForegroundWindow())); bad += !ok; };
+    auto key = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); };
+    auto place = [](HWND w, int n) { SetWindowPos(w, nullptr, 40 + 640 * n, 120, 600, 500, SWP_NOZORDER | SWP_NOACTIVATE); Sleep(200); }; auto click = [](HWND w) { RECT r; GetWindowRect(w, &r); Click(r.left + 200, r.top + 16); Sleep(400); return GetForegroundWindow() == w; };
+    auto before = [&] { key(VK_LWIN, false); for (int i = 0; i < 2; ++i) { key(VK_TAB, false); key(VK_TAB, true); Sleep(300); } key(VK_LWIN, true); const bool d = Until(false, 2500); Sleep(400); return d ? GetForegroundWindow() : nullptr; };
+    auto end = [](HWND w) { DWORD pid = 0; GetWindowThreadProcessId(w, &pid); if (HANDLE p = pid ? OpenProcess(PROCESS_TERMINATE, FALSE, pid) : nullptr) { TerminateProcess(p, 0); CloseHandle(p); } Sleep(300); };
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(700); const HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr); HWND S = nullptr; place(R, 0); place(G, 1);
+    auto late = [&] { Spawn(L"S 1200"); Sleep(500); const bool r = click(R); Sleep(1300); S = FindWindowW(L"VdStubborn", nullptr); if (S) place(S, 2); check("a window opens behind the one in use", r && S && IsWindowVisible(S) && GetForegroundWindow() == R); };
+    check("two windows, one used after the other", click(R) && click(G) && click(R)); late();
+    check("it does not count as used: Win+Tab, Tab goes to the one before", before() == G);
+    check("it comes to the front with a click, then another one", click(S) && click(R)); check("Win+Tab, Tab goes to it", before() == S);
+    end(S); check("again", click(G) && click(R)); late(); std::wstring way; for (int n = 1; n < 6 && GetForegroundWindow() != S; ++n) { key(VK_MENU, false); for (int i = 0; i < n; ++i) { key(VK_TAB, false); key(VK_TAB, true); Sleep(150); } key(VK_MENU, true); Sleep(600); way += std::wstring(L" > ") + Cls(GetForegroundWindow()); }
+    check("it comes to the front with Alt+Tab, then another one with a click", GetForegroundWindow() == S && click(R)); printf("      Alt+Tab:%ls\n", way.c_str()); check("Win+Tab, Tab goes to it", before() == S);
+    for (HWND w : {R, G, S}) end(w); printf("%d failed\n", bad); return bad;
+}
 // Without Win: Tab takes the chosen card or goes back. A lone Shift once changed to a layout of widgets,
 // where there are no cards to choose; the first version comes without it, so the cards must stay.
 static int Leave() {
@@ -370,7 +388,7 @@ static int Taskbar(VDesk& v, bool shot) {
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--capture")) return CaptureMain(wcsstr(GetCommandLineW(), L"--capture"));
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) { g_stubborn = argv[2][0] == L'S'; g_full = argv[2][0] == L'F'; } if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) { g_stubborn = argv[2][0] == L'S'; g_full = argv[2][0] == L'F'; } if (argc > 2 && !wcscmp(argv[1], L"child")) { if (argc > 3) Sleep(_wtoi(argv[3])); return Child(argv[2][0] == L'R', argv[2][0] == L'D'); }
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { v.Create(); printf("create desktop 0x%08X\n", (unsigned)v.last); Sleep(500); v.List(l); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) v.Create(); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
@@ -379,6 +397,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"cards")) return Cards(v);
     if (argc > 1 && !wcscmp(argv[1], L"keys")) return KeyTest();
     if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
+    if (argc > 1 && !wcscmp(argv[1], L"behind")) return Behind(v);
     if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
     if (argc > 1 && !wcscmp(argv[1], L"grid")) return Grid(v);
     if (argc > 1 && !wcscmp(argv[1], L"place")) return Place(v);
