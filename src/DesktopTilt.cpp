@@ -35,7 +35,7 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD IF_RECORDING(, WM_APP_REC) };
+enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD IF_RECORDING(, WM_APP_REC), WM_APP_FG };
 // The layout chosen in the view, to be kept in the settings file by the UI thread: 0 tilt, 1 grid, -1 nothing to keep. Not a
 // window message, which any program could send.
 static std::atomic<int> g_layoutSave{-1};
@@ -181,6 +181,7 @@ struct Renderer {
     // switch is under way and it could be either.
     std::vector<DeskInfo> desks; int deskN = 1, curDesk = 0, live = 0, backDesk = 0, swSeq = 0; double swT = 0; HWND selected = nullptr; std::shared_ptr<Card> selCard;
     double last = 0, carry = 0, lastRender = 0; Session sess; bool dirty = false; std::wstring dumpNext;
+    HWND fgSaved = nullptr; bool fgHeld = false;
 
     // ---- setup
     // What Windows composes the desktop of this monitor in. linear: advanced color is on, that is FP16 scRGB; with HDR, and also
@@ -939,6 +940,7 @@ struct Renderer {
     std::function<void()> askWindows, dropWindows;
     void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
     bool Open(const Cmd& c) {
+        ReleaseForeground();
         sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; place = t.placeDef; Log(L"settings reloaded"); }
         if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
@@ -959,6 +961,7 @@ struct Renderer {
         sess.shown = NowMs(); last = NowMs(); carry = 0; return true;
     }
     void Hide() {
+        ReleaseForeground();
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
@@ -983,7 +986,30 @@ struct Renderer {
         ComPtr<IWICImagingFactory> fac; CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)); ComPtr<IWICStream> st; ComPtr<IWICBitmapEncoder> en; ComPtr<IWICBitmapFrameEncode> fr; if (!fac) return; fac->CreateStream(&st); if (FAILED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) return;
         fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &en); en->Initialize(st.Get(), WICBitmapEncoderNoCache); en->CreateNewFrame(&fr, nullptr); fr->Initialize(nullptr); fr->SetSize(w, h); WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; fr->SetPixelFormat(&pf); fr->WritePixels(h, w * 3, (UINT)o.size(), o.data()); fr->Commit(); en->Commit();
     }
+    bool ClaimForeground() {
+        if (fgHeld) return true;
+        const HWND fg = GetForegroundWindow();
+        if (!fg || fg == g_hwnd) return false;
+        DWORD_PTR r = 0;
+        if (SendMessageTimeoutW(g_hwnd, WM_APP_FG, 0, 0, SMTO_ABORTIFHUNG, 200, &r) && r) {
+            fgSaved = fg; fgHeld = true;
+            Log(L"foreground window holds frames back: took the foreground for the animation");
+            return true;
+        }
+        return false;
+    }
+    void ReleaseForeground() {
+        if (!fgHeld) return;
+        fgHeld = false;
+        if (fgSaved && IsWindow(fgSaved)) {
+            DWORD_PTR r = 0;
+            SendMessageTimeoutW(g_hwnd, WM_APP_FG, 1, (LPARAM)fgSaved, SMTO_ABORTIFHUNG, 200, &r);
+        }
+        fgSaved = nullptr;
+    }
     void Frame(bool anim) {
+        if (anim && !fgHeld && last > 0 && NowMs() - last > std::max(20.0, period * 1.8))
+            ClaimForeground();
         if (mustWait && frameWait) { WaitForSingleObjectEx(frameWait, 200, TRUE); mustWait = false; }
         const double a = NowMs(); if (g_testHangRender) Sleep(INFINITE);
         const int q = qn++ & 7; bool tq = false; if (qbusy[q]) { D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; UINT64 x0, x1; if (ctx->GetData(qd[q].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(q0[q].Get(), &x0, 8, 1) == S_OK && ctx->GetData(q1[q].Get(), &x1, 8, 1) == S_OK) { qbusy[q] = false; if (!dj.Disjoint && dj.Frequency) sess.gpu.push_back(float((x1 - x0) * 1000.0 / dj.Frequency)); } }

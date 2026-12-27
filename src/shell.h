@@ -6,6 +6,7 @@ static std::wstring g_hkName IF_RECORDING(, g_recName); static bool g_escOk = fa
 #include "environment.h"
 #include "launch.h"
 #include "inifile.h"
+#include "tray_menu.h"
 static Key g_layKey;
 static std::wstring Exe(HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return L"?"; wchar_t b[MAX_PATH] = {}; DWORD n = MAX_PATH; QueryFullProcessImageNameW(p, 0, b, &n); CloseHandle(p); std::wstring s = b; return s.substr(s.find_last_of(L'\\') + 1); }
 // block_fullscreen: 1 = only a game that owns the screen, nothing can be shown over it; 2 = any full-screen window. The first is one state for
@@ -120,6 +121,7 @@ static void ViewKeys(bool on) {
     NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0); WatchOrder(on);
 }
 static void Toggle() {
+    traymenu::Close(true);
     if (!g_visible) { std::wstring w; if (g_r.t.blockFs && FullscreenForeground(w)) { Log(L"ignored: full screen (%ls)", w.c_str()); return; } g_uiBeat = NowMs(); ViewKeys(true); } Post(CMD_TOGGLE);
 }
 static std::wstring WithKey(std::wstring text, const std::wstring& key) { return key.empty() ? text : text + TR(L"（", L" (") + key + TR(L"）", L")"); }
@@ -133,9 +135,21 @@ static bool Inside(HWND h, LPARAM l) { RECT r; const POINT p{GET_X_LPARAM(l), GE
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     if (m == g_shellMsg && m) { if ((w & 0x7FFF) == HSHELL_WINDOWACTIVATED) g_recent.Look(); return 0; }
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && traymenu::KeyMessage(m, w)) return 0;
     switch (m) {
     case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
+    case WM_APP_FG: {
+        const HWND target = w ? (HWND)l : h;
+        if (!target || !IsWindow(target)) return 0;
+        if (GetForegroundWindow() == target) return 1;
+        const HWND fg = GetForegroundWindow();
+        const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+        const BOOL attached = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+        BringWindowToTop(target); SetForegroundWindow(target);
+        if (attached) AttachThreadInput(me, fgThread, FALSE);
+        return GetForegroundWindow() == target ? 1 : 0;
+    }
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_BACK, w ? 2 : 1); return 0;   // w: Win by itself, not Esc
     case WM_APP_HOLD: if (w == 3) Post(CMD_PIN, (int)l); else if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
@@ -145,7 +159,25 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 #endif
     case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT IF_RECORDING(&& w != CMD_REC)) return 0;   // any program with the rights of this one may send this; with fewer, Windows keeps it from arriving
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); IF_RECORDING(AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str());) AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && !Launch(ExeDir() + L"DesktopTiltSettings.exe", L"", ExeDir())) Launch(SystemFolder() + L"notepad.exe", L"\"" + g_r.cfg.path + L"\""); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); IF_RECORDING(if (r == 3) Post(CMD_REC);) } return 0;
+    case traymenu::kPickMessage: {
+        const int r = static_cast<int>(w);
+        if (r == 1 && !Launch(ExeDir() + L"DesktopTiltSettings.exe", L"", ExeDir())) Launch(SystemFolder() + L"notepad.exe", L"\"" + g_r.cfg.path + L"\"");
+        if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0);
+        IF_RECORDING(if (r == 3) Post(CMD_REC);)
+        return 0;
+    }
+    case WM_APP_TRAY:
+        if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) {
+            POINT p; GetCursorPos(&p);
+            if (traymenu::IsOpen()) { traymenu::Close(true); return 0; }
+            std::vector<traymenu::Item> items;
+            IF_RECORDING(items.push_back({3, g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName, false}); items.push_back({0, L"", L"", true});)
+            items.push_back({1, TR(L"设置", L"Settings"), L"", false});
+            items.push_back({0, L"", L"", true});
+            items.push_back({2, TR(L"退出", L"Exit"), L"", false});
+            traymenu::Open(h, items, p);
+        }
+        return 0;
     case WM_TIMER: g_uiBeat = NowMs(); CheckSettings();
         if (const int lay = g_layoutSave.exchange(-1); lay >= 0) { IniFile f; f.path = g_r.cfg.path; const char* v = lay ? "grid" : "tilt"; if (f.Load() && f.Get("layout") != v) { f.Set("layout", v); if (!f.Save()) Log(L"the layout could not be kept in the settings file"); } }   // the layout chosen in the view: the next time opens in it
         if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
@@ -158,7 +190,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED: Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
     case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
-    case WM_DISPLAYCHANGE: if (g_visible) Post(CMD_ABORT); return 0;
+    case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); return 0;
     case WM_ERASEBKGND: return 1; case WM_PAINT: ValidateRect(h, nullptr); return 0; case WM_CLOSE: Post(CMD_CLOSE); return 0;
     }
     return DefWindowProcW(h, m, w, l);
