@@ -29,6 +29,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | W / S | Chooses the window above or below; a stack counts as one |
 | A / D | Chooses the window on the left or right; in the tilt layout, also within a stack that is spread out |
 | Q / E | Switches to the desktop on the left or right, in both layouts |
+| Any letter, with the move keys as set | Finds a window as you type: its name by its letters in order, a Chinese name also by its pinyin initials; Enter switches to it, Backspace takes a letter back, Esc first clears what is typed. With W / S / A / D (the default) the letters that work the windows still work them until something is typed; with the arrow keys set, all letters go to the field |
 | 1 to 9, 0 | Switches to the pinned window with that number, with or without Win kept down |
 | Space | Switches to the chosen window; in the grid layout, opens a stack |
 | Tab | Switches to the chosen window, or goes back if none is chosen |

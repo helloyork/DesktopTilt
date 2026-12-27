@@ -289,7 +289,12 @@ struct Settings : Window {
     void Build() {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
         { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
-          s->Add(new Heading(TR(L"概览中的操作", L"In the overview"))); for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k); Switch(s, "pin_digits");
+          s->Add(new Heading(TR(L"概览中的操作", L"In the overview")));
+          {   // the letters or the arrow keys: one of the two, and only what is picked here is written
+              Row *r = Line(s, TR(L"移动键", L"Move keys"), TR(L"用 W A S D 时字母用来操作窗口，用方向键时可以直接打字搜索窗口；切换时只改方向键，Q、E 等仍照下面的设置", L"With W A S D the letters work the windows and the arrow keys type; with the arrow keys it is the other way round. Q, E and the rest keep the shortcuts below"));
+              auto *w = r->Set(new DropDown({ TR(L"W A S D（默认）", L"W A S D (default)"), TR(L"方向键", L"Arrow keys") }, g_ini.Get("key_up") == "Up" ? 1 : 0, [this](int i) { auto put = [this](const char *k, const char *v) { if (g_ini.Get(k) != v) Set(k, v); }; put("key_up", i ? "Up" : "W"); put("key_down", i ? "Down" : "S"); put("key_left", i ? "Left" : "A"); put("key_right", i ? "Right" : "D"); }));
+              Bind([w] { w->selected = g_ini.Get("key_up") == "Up" ? 1 : 0; }); }
+          for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k); Switch(s, "pin_digits");
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
           Reset(s, { "take_win_tab", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };

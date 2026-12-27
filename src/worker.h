@@ -16,9 +16,11 @@ static void Stack(CardSet& v, bool on) {
     for (auto& g : m) for (size_t i = 0; i < g.second.size(); ++i) { g.second[i]->si = (int)i; g.second[i]->gn = (int)g.second.size(); }
 }
 // Puts the cards one below the other, centred; a stack has one place. The ones already on show glide to their new place.
+// A card the find field has left out (hit 0) takes no room, so the others close up around it; it keeps its place
+// until it is asked for again.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
-    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
-    for (auto& c : v) { if (c->pinned) continue; if (c->si) c->y = at[c->app]; else { const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; if (c->gn > 1) at[c->app] = c->y; } if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
+    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si && c->hit != 0) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
+    for (auto& c : v) { if (c->pinned || c->hit == 0) continue; if (c->si) c->y = at[c->app]; else { const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; if (c->gn > 1) at[c->app] = c->y; } if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
 }
 struct CardPainter {
     Painter& p; float S, W; float ss() const { return S * 1.5f; }

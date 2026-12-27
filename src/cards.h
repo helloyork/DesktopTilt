@@ -58,6 +58,9 @@ struct Card {
     int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
     // What a card made anew, for another title or picture, takes over from the one it replaces.
     void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; }
+    // The find field: hit is 0 when a search has left this window out, above 0 how well its name answers
+    // it, and -1 while nothing is being looked for. keyLow, keyIni: its name made ready for that, once.
+    int hit = -1; std::wstring keyLow, keyIni;
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -88,7 +91,12 @@ struct Painter {
             DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());
             Col(rgb, a); rt->DrawText(s.c_str(), (UINT)s.size(), f.Get(), D2D1::RectF(x, y, x + bw, y + bh), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        void Icon(IWICBitmap* b, float x, float y, float s) {
+        float Measure(const std::wstring& s, float size, int weight = 400, const wchar_t* font = L"Microsoft YaHei UI") {   // how wide it comes out, same settings as Text
+            ComPtr<IDWriteTextFormat> f; if (FAILED(p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f))) return 0;
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); ComPtr<IDWriteTextLayout> l;
+            if (FAILED(p->dw->CreateTextLayout(s.c_str(), (UINT)s.size(), f.Get(), 1e5f, size * 2, &l))) return 0;
+            DWRITE_TEXT_METRICS m{}; return l && SUCCEEDED(l->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0;
+        }        void Icon(IWICBitmap* b, float x, float y, float s) {
             if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
             if (FAILED(c->Initialize(b, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
             ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
