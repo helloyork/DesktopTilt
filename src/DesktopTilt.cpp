@@ -86,7 +86,7 @@ struct Tune {
     float eye, aS, aX, aY, aYaw, bS, bX, bY, bYaw;
     float pinX, pinW, colX, colW, colH, colGap, colYaw, rowY, rowW, rowGap, rowPitch, fakeN;
     float radius, shadow, back, cardAlpha, hdrGain; bool live, exclude; int idleFps, cardMs, blockFs; bool ownPtr;
-    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
+    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef, altIn, altBack;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
     void Load(const Config& c) {
         enter = c.F("enter_ms", 520, 60, 5000); exit = c.F("exit_ms", 420, 60, 5000); damping = c.F("damping", 1, .4f, 1);
         stagger = c.F("stagger_ms", 38, 0, 500); card = c.F("card_ms", 460, 60, 5000); slide = c.F("card_slide", 200, -2000, 2000);
@@ -99,7 +99,7 @@ struct Tune {
         rowY = c.F("row_y", .885f, 0, 1.2f); rowW = c.F("row_tile_width", 224, 60, 600); rowGap = c.F("row_gap", 28, 0, 200); rowPitch = c.F("row_tilt", 14, -60, 60);
         radius = c.F("corner_radius", 18, 0, 200); shadow = c.F("shadow", .5f, 0, 1); back = c.F("backdrop", .30f, 0, 1); cardAlpha = c.F("card_opacity", .96f, .1f, 1);
         hdrGain = c.F("hdr_card_gain", 1, .1f, 10); live = c.F("live", 1) != 0; exclude = c.F("exclude_from_capture", 1) != 0;
-        gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place";
+        gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place"; altIn = c.F("alt_tab_entrance", 1) != 0; altBack = c.F("alt_tab_backdrop", 1) != 0;
         g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
     }
@@ -146,7 +146,7 @@ struct Renderer {
     // joinS: the windows are known, so they can leave the desktop and it can go out of focus behind them: until then it stays
     // as it is, or they would blur with it first. gscroll: more rows than there is room for, and how far down the view is in
     // them (0..gMax); gTop, gBot: the room, screen px from the centre.
-    Spring joinS, gscroll; bool joined = false; float gMax = 0, gTop = 0, gBot = 0;
+    Spring joinS, gscroll; bool joined = false, altShow = false; float gMax = 0, gTop = 0, gBot = 0;
     // The grid is arranged in one of two ways, chosen in the settings: in rows, or by place, each window about where it is on the
     // desktop (spread.h). That is worked out only when something about the windows has changed: spotKey is what it was
     // worked out for, spots what came of it, empty if they had to go in rows after all; spotted: the windows are arranged by it now.
@@ -505,6 +505,7 @@ struct Renderer {
             float name = 1, fly = 0; if (c.carry) { const Held p = Hold(c, home ? Lerp(desk, Pose{}, L) : Pose{}, x, y, 2 * hw, 0); pl = p.pl; x = p.x; y = p.y; hw *= p.g; hh *= p.g; rr *= p.g; a *= p.a; name = p.lab; fly = p.fly; if (c.gs) y += 7 * S * std::min(c.gs, 2) * (1 - p.g) * (1 - fly); }   // the edges of the others stay to be seen however small the stack is
             const float up = home ? Smooth(0, .5f, L) : 1, f = c.cap && c.cap->srv ? c.fade.x : 0;
             Shadow(pl, x, y, hw, hh, rr, 46 * S, 14 * S * up, .42f * a * up * (1 - .5f * under) * (1 - fly));
+            if (g_altView && !t.altBack) { const float m = 9 * S; CB k = Base(pl, x, y - lh * .5f, hw + m, hh + lh * .5f + m, rr + m, 2, 5); k.col[0] = .0137f; k.col[1] = .0152f; k.col[2] = .0194f; k.col[3] = .94f * a; Quad(k, nullptr); }   // the desktop stays as bright as it is: the name and the ring, both white, need something dark behind them
             // Where it lies on the desktop, it is what the screen shows there (with the shadows of the windows above it and all else),
             // so it leaves and lands without a seam; away from there it is its own picture, once there is one (fe). Until then, where
             // another window lies over it (o), the screen shows that one: there it is out of focus instead, and dark where it
@@ -689,8 +690,9 @@ struct Renderer {
 
         // the desktop
         const float p = main.x, pc = std::clamp(p, 0.f, 1.f); const Pose ps = Lerp(Pose{}, DeskPose(), p); const Plane pl = MakePlane(ps, (float)W, (float)H, D);
-        const float size = t.aS + (t.gScale - t.aS) * gs, soft = Smooth(0, .3f, u) * joinS.x, lum = 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
-        const float hw = W * .5f, hh = H * .5f, rad = t.radius * S * Smooth(0, .5f, pc) / std::max(.3f, size);
+        const bool plain = g_altView && !t.altBack;   // the desktop stays as it is
+        const float size = t.aS + (t.gScale - t.aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
+        const float hw = W * .5f, hh = H * .5f, rad = plain ? 0.f : t.radius * S * Smooth(0, .5f, pc) / std::max(.3f, size);
         Shadow(pl, 0, 0, hw, hh, rad, 120 * S, 34 * S * pc, t.shadow * Smooth(0, .4f, pc));
         if (soft < .999f) for (int i = 0; i < deskN; ++i) {
             const float off = (i - deskS.x) * 1.012f; if (std::fabs(off) >= 1) continue; ID3D11ShaderResourceView* sv = DeskPic(i); if (!sv) continue;
@@ -897,6 +899,7 @@ struct Renderer {
         // The grid: where each window goes, and whether it may set off. One with a place on the desktop waits there for its picture.
         if (grid || gridS.x > 0) LayoutGrid(); else gMax = 0; bool all = setReady[curDesk] && setReady[kSetPin], pics = all; const bool late = NowMs() - g_openedAt > 450, shot = live == curDesk;   // late: no picture by now, it goes as its icon. shot: the screen's picture has it
         if ((all && !desks.empty()) || late) { joined = true; if (all && !sess.winAt) sess.winAt = NowMs(); } joinS.target = joined ? 1.f : 0.f;
+        if (g_altView && joined && !altShow) { bool have = true; for (auto& c : sets[curDesk]) have &= !c->hwnd || c->minimized || (c->cap ? c->cap->srv != nullptr : c->capTried); altShow = have || NowMs() - g_openedAt > 120; }   // with the pictures of the windows, or they would come in one by one
         for (int q : {curDesk, (int)kSetPin}) for (auto& c : sets[q]) { if (shot || late || c->minimized || (c->cap ? c->cap->srv != nullptr : c->capTried)) c->rdy.target = 1; if (!c->hwnd || c->pinned || !Homed(*c, q)) continue; if (c->rdy.target < 1) all = false; if (!c->cap || !c->cap->srv) pics = false; }
         if (pics && !desks.empty() && !sess.picAt) sess.picAt = NowMs();
         bareS.target = all && !g_altView ? 1.f : 0.f; iconS.target = iconCap && iconCap->srv ? 1.f : 0.f;
@@ -905,18 +908,18 @@ struct Renderer {
         const float ms = dt * 1000; bool mv = StepDrag(dt); const bool out_ = !open || closing;
         // On the way back the spring aims a hair past the screen and is stopped there, instead of
         // creeping up on it: the last pixel would otherwise take as long as the first thousand.
-        main.target = out_ ? -.003f : 1.f; if (g_hold != 1) main.Step(dt, Spring::Omega(g_altView ? (out_ ? 120.f : 180.f) : (out_ ? t.exit : t.enter)), out_ ? 1.f : t.damping);
+        main.target = out_ ? -.003f : 1.f; if (g_hold != 1) main.Step(dt, Spring::Omega(g_altView ? (out_ ? 120.f : 180.f) : (out_ ? t.exit : t.enter)), out_ ? 1.f : t.damping); const bool cut = g_altView && !t.altIn && !out_; if (cut) { main.x = altShow ? 1.f : 0.f; main.v = 0; }
         const float dd = deskS.x - curDesk, side = dd > 0 ? 1.f : -1.f; deskS.target = out_ && dd != 0 ? curDesk - side * .003f : (float)curDesk; deskS.Step(dt, Spring::Omega(out_ ? std::min(t.desk, t.exit) : t.desk));
         if (out_ && main.x <= 0) { main.x = 0; main.v = 0; } if (out_ && (deskS.x - curDesk) * side <= 0) { deskS.x = (float)curDesk; deskS.v = 0; }
         if (!out_) { if (main.Rest(1e-4f, 1e-3f)) main.Snap(); else mv = true; if (deskS.Rest(1e-4f, 1e-3f)) deskS.Snap(); else mv = true; } else mv = true;
         layoutS.target = (float)layout; layoutS.Step(dt, Spring::Omega(t.layout)); if (layoutS.Rest(1e-4f, 1e-3f)) layoutS.Snap(); else mv = true;
         gridS.target = grid ? 1.f : 0.f; gridS.Step(dt, Spring::Omega(t.enter)); if (gridS.Rest(1e-4f, 1e-3f)) gridS.Snap(); else mv = true;
-        auto ease = [&](Spring& s, float w) { s.Step(dt, w); if (s.Rest(5e-4f, 5e-3f)) s.Snap(); else mv = true; }; ease(bareS, 30); ease(iconS, 14); ease(joinS, 30); ease(gscroll, 24); ease(lv, lv.target > .5f ? 15.f : 22.f); ease(lscroll, 24);
+        auto ease = [&](Spring& s, float w) { s.Step(dt, w); if (s.Rest(5e-4f, 5e-3f)) s.Snap(); else mv = true; }; ease(bareS, 30); ease(iconS, 14); if (cut) joinS.Snap(); ease(joinS, 30); ease(gscroll, 24); ease(lv, lv.target > .5f ? 15.f : 22.f); ease(lscroll, 24);
         for (int i = 0; i < kMaxDesks; ++i) { if (tileDelay[i] > 0) { mv = true; if ((tileDelay[i] -= ms) <= 0) { tileDelay[i] = 0; tile[i].target = 1; } } ease(tile[i], Spring::Omega(tile[i].target > .5f ? t.card : t.card * .6f)); ease(tileHover[i], 34); tileShade[i].target = drag ? 0 : tileHover[i].target; ease(tileShade[i], 16); tileHot[i].target = hotTile == i ? 1.f : 0.f; ease(tileHot[i], 34); }
         ease(plus, Spring::Omega(plus.target > .5f ? t.card : t.card * .6f)); ease(plusHover, 34); auto glide = [&](Spring& s) { s.Step(dt, Spring::Omega(t.card)); if (s.Rest(.05f, 2.f)) s.Snap(); else mv = true; }; for (auto& s : tileX) glide(s); glide(plusX);
         std::lock_guard<std::mutex> l(setM);
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else if (!(grid && closing && Homed(*c, q)) && !(q == kSetGone && Flying(*c))) c->in.target = 0;   // a window of the grid stays to be seen until it has landed
-            ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
+            if (cut) { c->in.Snap(); if (c->cap && c->cap->srv) { c->fade.target = 1; c->fade.Snap(); } } ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
             c->pos.Step(dt, Spring::Omega(t.card)); if (c->pos.Rest(.05f, 2.f)) c->pos.Snap(); else mv = true; } }
         auto& gone = sets[kSetGone]; gone.erase(std::remove_if(gone.begin(), gone.end(), [](const std::shared_ptr<Card>& c) { return c->in.x < .02f; }), gone.end());
         return mv;
@@ -946,7 +949,7 @@ struct Renderer {
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
-        gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0; spotDesk = -1; spotKey.clear(); spots.clear(); spotted = false;
+        gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = altShow = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0; spotDesk = -1; spotKey.clear(); spots.clear(); spotted = false;
         Pointers(); if (onLast != od.DeviceName) { onLast = od.DeviceName; Log(L"on %ls: %dx%d at %ld,%ld, %u dpi, turned %d", od.DeviceName, W, H, od.DesktopCoordinates.left, od.DesktopCoordinates.top, ptrDpi, (int)od.Rotation - 1); }
         main = Spring{}; deskS = Spring{}; layoutS.x = layoutS.target = (float)layout; layoutS.v = 0; curDesk = live = backDesk = 0; deskN = 1; desks.clear(); closing = false; open = true; selCard = nullptr; g_desks.one = !t.live || g_altView;
         { CURSORINFO c{sizeof c}; g_ownPtr = t.ownPtr && ptr[0].srv && !g_testPlain; g_over = GetCursorInfo(&c) && PtInRect(&od.DesktopCoordinates, c.ptScreenPos); }
