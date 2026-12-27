@@ -48,6 +48,9 @@ static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
     else if (!down && (k.vkCode == VK_MENU || (k.vkCode == VK_LMENU && !on(VK_RMENU)) || (k.vkCode == VK_RMENU && !on(VK_LMENU)))) key = alt_switch::Key::LastAltUp;
     else if (k.vkCode == VK_CONTROL || k.vkCode == VK_LCONTROL || k.vkCode == VK_RCONTROL || k.vkCode == VK_LWIN || k.vkCode == VK_RWIN) key = alt_switch::Key::ConflictingModifier;
     if (down && (k.vkCode == VK_MENU || k.vkCode == VK_LMENU || k.vkCode == VK_RMENU) && !on(VK_MENU)) gesture.fresh_alt();
+    // Windows does not see the Tab that is taken here, only Alt and Shift: by themselves those change the language of the input
+    // method, when one of them is let go of. So another key comes in between, every time.
+    if (!down && gesture.busy() && (key == alt_switch::Key::LastAltUp || k.vkCode == VK_SHIFT || k.vkCode == VK_LSHIFT || k.vkCode == VK_RSHIFT)) Filler();
     if (key == alt_switch::Key::Other) return false;
     const bool tabDown = key == alt_switch::Key::Tab && down;
     const bool alt = tabDown && (on(VK_MENU) || (k.flags & LLKHF_ALTDOWN)), shift = tabDown && on(VK_SHIFT), conflict = tabDown && (on(VK_CONTROL) || on(VK_LWIN) || on(VK_RWIN));
@@ -60,7 +63,7 @@ static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
         if (!PostMessageW(g_hwnd, WM_APP_ALT, static_cast<WPARAM>(r.action), r.direction)) {
             if (r.action == Action::Begin) { gesture.rejected_begin(); return false; }
             gesture.abort();
-        } else if (r.action == Action::Begin) Filler();
+        } else if (r.action == Action::Begin || r.action == Action::Step) Filler();
     }
     return r.swallow;
 }
