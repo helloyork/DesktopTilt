@@ -12,13 +12,14 @@ static const int kMaxWins = 40;   // of one desktop
 // Which cards lie on one another, and the keys of the pinned ones, in the order they were pinned in.
 static void Stack(CardSet& v, bool on) {
     std::map<std::wstring, std::vector<Card*>> m; int num = 0;
-    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (on && !c->pinned && !c->app.empty()) m[c->app].push_back(c.get()); }
+    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (on && !c->pinned && !c->loose && !c->app.empty()) m[c->app].push_back(c.get()); }
     for (auto& g : m) for (size_t i = 0; i < g.second.size(); ++i) { g.second[i]->si = (int)i; g.second[i]->gn = (int)g.second.size(); }
 }
 // Puts the cards one below the other, centred; a stack has one place. The ones already on show glide to their new place.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
-    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
-    for (auto& c : v) { if (c->pinned) continue; if (c->si) c->y = at[c->app]; else { const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; if (c->gn > 1) at[c->app] = c->y; } if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
+    float total = -gap; for (auto& c : v) if (!c->pinned && !c->si && !c->loose) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
+    for (auto& c : v) if (!c->pinned && !c->si && !c->loose) { const float h = c->h / S; at[c->app] = c->y = (y + h / 2) * S; y += h + gap; }
+    for (auto& c : v) { if (c->pinned) continue; if (c->si || c->loose) c->y = at[c->app]; if (!c->placed || c->in.x < .02f) { c->pos = Spring{}; c->pos.x = c->y; c->placed = true; } c->pos.target = c->y; }
 }
 static RECT MonitorOf(HWND h) { MONITORINFO m{sizeof m}; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m); return m.rcMonitor; }   // of a minimized window: where it will be again
 struct CardPainter {
@@ -193,9 +194,10 @@ static void WorkerMain() {
         }
         if (!ok) continue;
         // Live pictures: one capture a window, shared by all its cards.
-        std::vector<HWND> need; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
-        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
-          each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) c.cap = i->second; else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); }
+        std::vector<HWND> need; bool got = false; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
+        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop
+          each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
+          each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) { c.cap = i->second; got |= c.cap->srv != nullptr; } else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); if (got) for (int q = 0; q < n; ++q) g_r.pic[q].stale = true; }   // no new picture may come of a window that stands still
         for (HWND h : need) {
             { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs);
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && !c.minimized && !c.cap) { c.capTried = true; if (good) c.cap = cap; } });

@@ -12,7 +12,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 
 - **Live**: the desktop goes on moving while it stands back, and so do the window cards. It starts and ends exactly on what is on your screen.
 - **Windows**: a click on a card switches to that window, minimized ones included. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
-- **Virtual desktops**: a click on one below switches to it while the overview stays open. The plus adds a desktop; the cross on one removes it, and its windows move to the desktop beside it.
+- **Virtual desktops**: a click on one below switches to it while the overview stays open. The plus adds a desktop; the cross on one removes it, and its windows move to the desktop beside it. Drag a window onto a desktop to move it there, or onto the plus to give it a new one.
 - **Two layouts**: in the tilt layout the desktop turns aside and the windows are cards in a column. In the grid layout every window leaves its place on the desktop and they line up in front, as large as they fit, while the desktop steps straight back, blurred and dimmed; on the way back each one flies home. Win+Shift, pressed by themselves in the overview, changes between the two, and it opens in the one used last. Settings can have them spread out by place instead, each about where it is on the desktop.
 - **Windows of one app together**: they are stacked, with their number on the front one. In the tilt layout, point at a stack and it spreads out sideways, each card partly over the next; in the grid layout, click it and its windows line up by themselves in front of everything else, which goes out of focus. This can be turned off in Settings.
 - **Number keys for pinned windows**: pinned windows keep their order, and the first ten show their key, 1 to 9 and 0. Press it in the overview, or straight after Win+Tab with Win still down.
@@ -34,6 +34,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | Tab | Switches to the chosen window, or goes back if none is chosen |
 | Right mouse button, Esc, or Win by itself | Goes back one step: from an open stack in the grid layout to all windows, otherwise to the desktop |
 | A click on the desktop | Goes back |
+| A window dragged onto a desktop below, or onto the plus | Moves it to that desktop, or to a new one; Esc or the right mouse button while dragging puts it back |
 | Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
 | Mouse wheel | Scrolls the windows when there are many; in the grid layout, through the rows that do not fit |
 
@@ -54,7 +55,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 - With several displays the overview is on one of them: the one with the mouse pointer, or always the main one if you choose so in Settings. The other displays stay as they are, and change desktops without an animation.
 - A game in exclusive full screen keeps Windows' own Win+Tab, because nothing can be shown over it.
 - Screenshots and screen recordings by other programs don't show the overview. It hides itself from them, or it would see itself in the live picture.
-- Windows has no public way to switch virtual desktops, or to add and remove them, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.
+- Windows has no public way to switch virtual desktops, to add and remove them, or to move windows between them, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.
 - DesktopTilt doesn't use the network.
 
 ## Build
