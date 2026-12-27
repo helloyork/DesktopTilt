@@ -17,7 +17,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 - **Windows of one app together**: they are stacked, with their number on the front one. In the tilt layout, point at a stack and it spreads out sideways, each card partly over the next; in the grid layout, click it and its windows line up by themselves in front of everything else, which goes out of focus. This can be turned off in Settings.
 - **Number keys for pinned windows**: pinned windows keep their order, and the first ten show their key, 1 to 9 and 0. Press it in the overview, or straight after Win+Tab with Win still down.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
-- **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed.
+- **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed. Or set it to search, and type to find a window.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
 
 ## Keys
@@ -29,7 +29,6 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | W / S | Chooses the window above or below; a stack counts as one |
 | A / D | Chooses the window on the left or right; in the tilt layout, also within a stack that is spread out |
 | Q / E | Switches to the desktop on the left or right, in both layouts |
-| Any letter, with the move keys as set | Finds a window as you type: its name by its letters in order, a Chinese name also by its pinyin initials; Enter switches to it, Backspace takes a letter back, Esc first clears what is typed. With W / S / A / D (the default) the letters that work the windows still work them until something is typed; with the arrow keys set, all letters go to the field |
 | 1 to 9, 0 | Switches to the pinned window with that number, with or without Win kept down |
 | Space | Switches to the chosen window; in the grid layout, opens a stack |
 | Tab | Switches to the chosen window, or goes back if none is chosen |
@@ -38,6 +37,22 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | A window dragged onto a desktop below, or onto the plus | Moves it to that desktop, or to a new one; Esc or the right mouse button while dragging puts it back |
 | Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
 | Mouse wheel | Scrolls the windows when there are many; in the grid layout, through the rows that do not fit |
+
+### Search
+
+In **Settings**, **Shortcuts**, **Keyboard** can be changed from **Navigate** (as shipped, the table above) to **Search**. Then you type in the open overview to find a window, and a field at the top of the screen shows what you have typed. The single keys do this instead, and everything else stays as above:
+
+| Key | What it does |
+|---|---|
+| Letters, digits, Space, signs | Type the name of a window, in capitals or not. The first letters of its words are enough, and for a Chinese name those of its pinyin: jdbb for 季度报表 |
+| Arrow keys | Choose among the windows that were found, or among all of them while nothing is typed |
+| Enter | Switches to the chosen window |
+| Backspace | Takes the last character back |
+| [ and ] | Switch to the desktop on the left or right; what was typed stays |
+| Esc | Clears what was typed; once more goes back |
+| Win kept down, then 1 to 9, 0 | Switches to the pinned window with that number |
+
+Keys you have changed for **Navigate** are kept for when you change back.
 
 The single keys belong to DesktopTilt only while the overview is open. To have Windows' own Task View back on Win+Tab, turn off **Open the overview with Win+Tab** in Settings.
 

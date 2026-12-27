@@ -6,8 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Type to find a window. While the overview is up, the letters of a window's name go into a field at the bottom of the screen, in the order they are in it, so its first letters are enough; a Chinese name answers to its pinyin initials as well. The windows that answer stay and close up into one column, the others take no room and are not where a click finds them; the one that answers best is where the keys are, and Enter switches to it. Backspace takes a letter back, Esc clears what is typed first and goes back after that. The keys are taken before they reach the window behind, so nothing is typed into it and the view never has to take the focus. Ctrl, Alt and Win keep what they do, and the keys the overview uses keep their use until something is typed.
-- "Move keys" in Settings, Shortcuts: W S A D (the default) or the arrow keys. With W S A D the letters go on working the windows until something is typed; with the arrow keys every letter goes to the field. Picking one writes only those four keys, nothing else in the settings file is touched.
+- Type to find a window, if you want the keyboard for that: "Keyboard" in Settings, Shortcuts, has two ways to use it. **Navigate** is as before and stays the default. With **Search**, what you type in the open overview goes into a field at the top of the screen and is looked for in the titles of the windows, also by the first letters of their words and by the pinyin initials of Chinese names (jdbb for 季度报表). The windows that have it stay and close up, each by itself also where they were stacked, and the best one is chosen: Enter switches to it, the arrow keys choose another one, Backspace takes a character back, Esc clears first and goes back after that. [ and ] change the desktop, and the digits go to pinned windows while Win is kept down (`keyboard`, #16).
 
 ### Fixed
 
