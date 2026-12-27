@@ -2,6 +2,13 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- Cards in the shape of their windows: a card is as wide as the column and as tall as the window it shows, in proportion, so a window is neither narrowed to a letterbox nor cut. Its picture is drawn whole, fitted inside the card, so what is seen of the window is the window.
+- "Window picture size" in Settings, Advanced: the largest a window picture is captured, a fraction of the window, 1 by default. A picture is never taken larger than its card needs, and never larger than this; smaller saves memory and time on the graphics card. When a window has changed size a lot, its picture is taken again at the size its card now needs.
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

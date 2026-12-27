@@ -160,6 +160,7 @@ static const NumItem kNums[] = {
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
 #endif
     { "idle_max_fps", {L"静止时的最高帧率", L"Maximum frame rate when still"}, {L"动画结束后，仅在桌面内容变化时刷新", L"After an animation, updates only when the desktop changes"}, 10, 240, 5, Show::Fps },
+    { "capture_scale", {L"窗口画面分辨率", L"Window picture size"}, {L"窗口画面按此比例抓取，越低越省显存；卡片只按自己需要的大小取画面", L"Window pictures are captured at most this large, a fraction of the window; a card takes no more than it needs"}, .125f, 1, .125f, Show::Percent },
     { "card_update_ms", {L"窗口卡片刷新间隔", L"Window card refresh interval"}, {L"间隔越短，画面越流畅，显卡占用越高", L"Shorter intervals look smoother and use more of the GPU"}, 0, 500, 1, Show::Ms },
     { "hdr_card_gain", {L"HDR 窗口卡片亮度", L"Window card brightness in HDR"}, {L"仅在显示器启用 HDR 时生效", L"Applies only when HDR is on for the display"}, .3f, 3, .05f, Show::Rate },
 };
@@ -306,7 +307,7 @@ struct Settings : Window {
           s->Add(new Label(TR(L"录制内容包含鼠标指针，不包含声音。", L"Recordings include the mouse pointer but no sound."), TextRole::Caption))->secondary = true; Reset(s, { "record_key", "record_fps", "record_mbps", "record_folder" }); }
 #endif
         { auto *s = Page(glyph::kSettings, TR(L"高级", L"Advanced")); Switch(s, "live"); Row *r = Line(s, TR(L"全屏程序运行时", L"When a full-screen app is in front"), TR(L"概览无法显示在独占全屏的程序上方", L"The overview cannot appear over apps in exclusive full screen")); auto *w = r->Set(new DropDown({ TR(L"始终允许打开", L"Always open"), TR(L"独占全屏时不打开", L"Not in exclusive full screen"), TR(L"任何全屏时不打开", L"Not in any full screen") }, 0, [this](int i) { Set("block_fullscreen", std::to_string(i)); })); Bind([w] { w->selected = std::clamp(atoi(g_ini.Get("block_fullscreen").c_str()), 0, 2); });
-          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "hdr_card_gain", "own_pointer", "block_injected" }); }
+          Number(s, "idle_max_fps"); Number(s, "card_update_ms"); Number(s, "capture_scale"); Number(s, "hdr_card_gain"); s->Add(new Heading(TR(L"疑难解答", L"Troubleshooting"))); Switch(s, "own_pointer"); Switch(s, "block_injected"); Reset(s, { "live", "block_fullscreen", "idle_max_fps", "card_update_ms", "capture_scale", "hdr_card_gain", "own_pointer", "block_injected" }); }
         { auto *s = Page(glyph::kInfo, TR(L"关于", L"About"));
           Row *g = Line(s, TR(L"语言", L"Language"), TR(L"Language", L"\u8BED\u8A00")); auto *w = g->Set(new DropDown({ TR(L"跟随系统", L"Use Windows language"), L"\u7B80\u4F53\u4E2D\u6587", L"English" }, 0, [this](int i) { Set("language", kLanguages[i]); })); Bind([w] { const std::string l = g_ini.Get("language"); w->selected = l == "zh" ? 1 : l == "en" ? 2 : 0; });
           Row *r = Line(s, L"DesktopTilt"); auto *b = r->Set(new Button(TR(L"启动", L"Start"), ButtonStyle::Standard, [] { Start(); })); Bind([this, r, b] { r->detail = (running ? TR(L"正在运行", L"Running") : TR(L"未运行", L"Not running")) + std::wstring(L"  ·  " L"" DT_VERSION); b->visible = !running; r->content = running ? nullptr : b; });

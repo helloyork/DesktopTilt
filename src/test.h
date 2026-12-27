@@ -106,11 +106,34 @@ static void DeskTest(FILE* o, const std::wstring& dir) {
     std::vector<double> iv; { std::lock_guard<std::mutex> l(g_sessM); for (auto& s : g_sessions) for (size_t i = 1; i < s.f.size(); ++i) if (s.f[i].anim && !s.f[i].gap && s.f[i - 1].anim) iv.push_back(s.f[i].start - s.f[i - 1].start); }
     fprintf(o, "frame interval: median %.2f p99 %.2f max %.2f ms (refresh %.2f, %zu frames)\n%d failed\n", Pct(iv, .5), Pct(iv, .99), Pct(iv, 1), g_r.period, iv.size(), bad);
 }
+// --fit: what each card is made of, and where its window's picture lands in it. A window is to be seen whole:
+// the picture is fitted into the card's ground, and the card is made in the window's shape, so neither is cut.
+static void FitTest(FILE* o, const std::wstring& dir) {
+    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
+    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
+    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200);
+    const float S = g_r.S;
+    std::vector<std::shared_ptr<Card>> v; { std::lock_guard<std::mutex> l(g_r.setM); v = g_r.NavList(); }
+    fprintf(o, "%d cards, S %.3f\n", (int)v.size(), S);
+    for (auto& c : v) {
+        const int ww = c->rect.right - c->rect.left, wh = c->rect.bottom - c->rect.top;
+        const float wa = wh > 0 ? (float)ww / wh : 0, ca = c->cap && c->cap->th ? (float)c->cap->tw / c->cap->th : 0;
+        const float cw = c->w / S, ch = c->h / S, bw = c->tw / S, bh = c->th / S, ar = ca, bx = bh > 0 ? bw / bh : 0;
+        const float pw = ar > 0 && bx > 0 ? (ar < bx ? bh * ar : bw) : 0, ph = ar > 0 && bx > 0 ? (ar < bx ? bh : bw / ar) : 0;
+        fprintf(o, "%-34.34ls win %dx%d (%.2f) card %.0fx%.0f (ga %.2f) box %.0fx%.0f (%.2f) cap %ux%u (%.2f) drawn %.0fx%.0f%s\n",
+                c->title.c_str(), ww, wh, wa, cw, ch, c->ga, bw, bh, bx, c->cap ? c->cap->tw : 0, c->cap ? c->cap->th : 0, ca, pw, ph,
+                (pw > 0 && (pw < bw - 1 || ph < bh - 1)) ? "  bands" : "");
+        fflush(o);
+    }
+    shot(L"FIT");
+    Post(CMD_CLOSE); WaitVis(false, 4000);
+}
 static void TestMain(std::wstring args) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); while (!g_workReady) Sleep(50); Sleep(600); const bool force = args.find(L"--force") != std::wstring::npos; if (!force) for (int i = 0; IdleSec() < 30; ++i) { if (i > 1200) { Log(L"never idle, test skipped"); PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0); return; } Sleep(500); }
     std::wstring f; if (!(f = ArgAfter(args, L"--shots")).empty()) Shots(f); FILE* o = nullptr;
     if (!(f = ArgAfter(args, L"--bench")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Bench(o); fclose(o); } if (!(f = ArgAfter(args, L"--align")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Align(o); fclose(o); } if (!(f = ArgAfter(args, L"--livealign")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { AlignLive(o); fclose(o); }
     if (!(f = ArgAfter(args, L"--pointer")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { PointerTest(o, ArgAfter(args, L"--ptrshots")); fclose(o); }
     if (!(f = ArgAfter(args, L"--desks")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { DeskTest(o, ArgAfter(args, L"--deskshots")); fclose(o); }
+    if (!(f = ArgAfter(args, L"--fit")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { FitTest(o, ArgAfter(args, L"--fitshots")); fclose(o); }
     PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0);
 }
