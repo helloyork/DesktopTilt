@@ -1025,6 +1025,7 @@ struct Renderer {
             return;
         }
         if (lateN < 4 || fgDone || closing || live < 0 || now - chosenAt < 1000) return;
+        for (const int b : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON}) if (GetAsyncKeyState(b) & 0x8000) return;   // something may be on its way with the mouse in the window that is in front
         const HWND f = GetForegroundWindow(); if (!f || f == g_hwnd || (f == fgNot && now - fgNotAt < 600000)) return;
         INPUT none{INPUT_MOUSE}; SendInput(1, &none, sizeof none); SetForegroundWindow(g_hwnd); fgWas = f; fgAt = now; inN = inLate = 0; Log(L"Windows holds the frames back: the view takes the foreground");   // the mouse event: see BringToFront
     }
