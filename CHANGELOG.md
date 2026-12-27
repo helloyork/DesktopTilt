@@ -9,6 +9,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Type to find a window. While the overview is up, the letters of a window's name go into a field at the bottom of the screen, in the order they are in it, so its first letters are enough; a Chinese name answers to its pinyin initials as well. The windows that answer stay and close up into one column, the others take no room and are not where a click finds them; the one that answers best is where the keys are, and Enter switches to it. Backspace takes a letter back, Esc clears what is typed first and goes back after that. The keys are taken before they reach the window behind, so nothing is typed into it and the view never has to take the focus. Ctrl, Alt and Win keep what they do, and the keys the overview uses keep their use until something is typed.
 - "Move keys" in Settings, Shortcuts: W S A D (the default) or the arrow keys. With W S A D the letters go on working the windows until something is typed; with the arrow keys every letter goes to the field. Picking one writes only those four keys, nothing else in the settings file is touched.
 
+### Fixed
+
+- No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
+- The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
+
+## 0.4.0 - 2026-12-26
+
+### Added
+
+- The grid layout can arrange the windows by place instead of in rows: they spread out over the screen, each about where it is on the desktop, and none covers another. "Arrangement in the grid layout" in Settings, Appearance, changes between the two; rows are the default. Minimized windows have a row of their own at the bottom. With so many windows that they would become too small, they are in rows all the same (#13).
+- Drag a window from the overview onto another desktop in the row below to move it there, in both layouts; you stay on the desktop you are on. Dropped on the plus, it gets a new desktop of its own. In the grid layout a closed stack moves as a whole; click it first to move one of its windows. Letting go anywhere else, Esc or the right mouse button puts the window back (#12).
+
+### Changed
+
+- With several displays the overview opens on the one with the mouse pointer, and lists the windows of that display, as Task View does. Pinned windows are listed on every display. "Show the overview on" in Settings, Advanced keeps it on the main display (#5).
+
+### Fixed
+
+- The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).
+- The taskbar no longer comes back in front of the overview after switching away from a desktop with a full-screen window (#6).
+- The overview is no longer turned and out of place on a display that is set to portrait or upside down.
+- The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
+- Win+Tab, Tab goes to the window used before also when a window has opened behind the others, as that of a program that is slow to start while you go on in another window. Such a window counted as used when it opened, and not when you first went to it.
+- When Windows does not accept the scheduled task, Setup shows the error code it gave, also when that is the unspecific 0x80004005, and tells that apart from a Task Scheduler service that cannot be reached (#11).
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

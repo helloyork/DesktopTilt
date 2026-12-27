@@ -34,6 +34,14 @@ MIDL_INTERFACE("53F5CA0B-158F-4124-900C-057158060B27") IShellDesktops : public I
     virtual HRESULT STDMETHODCALLTYPE RemoveDesktop(IShellDesktop* d, IShellDesktop* fallback) = 0;
     virtual HRESULT STDMETHODCALLTYPE FindDesktop(const GUID* id, IShellDesktop** d) = 0;
 };
+// The windows as the shell knows them: what is moved to another desktop is the "view" of a window. The IID and the order are
+// the same since Windows 10 1809; here only the methods up to the one that is used.
+MIDL_INTERFACE("1841C6D7-4F9D-42C0-AF41-8747538F10E5") IShellViews : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetViews(IObjectArray** a) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetViewsByZOrder(IObjectArray** a) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetViewsByAppUserModelId(PCWSTR id, IObjectArray** a) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetViewForHwnd(HWND h, IUnknown** view) = 0;
+};
 
 // Windows 10. A desktop has no wallpaper of its own there, and its name is on a second interface.
 MIDL_INTERFACE("FF72FFDD-BE7E-43FC-9C03-AD81681E88E4") IShellDesktop10 : public IUnknown {
@@ -104,7 +112,7 @@ struct VDesk {
     bool Switch(const GUID& id) {
         return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; HRESULT hr = m->FindDesktop(&id, &d); if (FAILED(hr)) return hr; return d ? m->SwitchDesktop(d.Get()) : E_POINTER; });
     }
-    bool Create() { return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; return m->CreateDesktop(&d); }); }   // at the end of the row; the user stays where they are
+    bool Create(GUID* id = nullptr) { return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>; D d; const HRESULT hr = m->CreateDesktop(&d); return FAILED(hr) || !id ? hr : d ? d->GetId(id) : E_POINTER; }); }   // at the end of the row; the user stays where they are
     // Its windows go to the desktop on its left, or to the second one when it is the first, as in Task
     // View; the shell goes there too when it is the one on screen. The last desktop stays, and one that
     // is no longer there is not an error.
@@ -116,6 +124,20 @@ struct VDesk {
                 if (FAILED(hr = a->GetAt(i ? i - 1 : 1, IID_PPV_ARGS(&to)))) return hr; return m->RemoveDesktop(d.Get(), to.Get());
             }
             return S_FALSE;
+        });
+    }
+    // A connection of its own each time: windows are moved seldom, and it has nothing to renew then.
+    static Microsoft::WRL::ComPtr<IShellViews> Views() {
+        static const GUID shell = {0xC2F03A33, 0x21F5, 0x47FA, {0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}}; Microsoft::WRL::ComPtr<IServiceProvider> sp; Microsoft::WRL::ComPtr<IShellViews> v;
+        if (SUCCEEDED(CoCreateInstance(shell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp)))) sp->QueryService(__uuidof(IShellViews), IID_PPV_ARGS(&v)); return v;
+    }
+    // Moves a window of any program to a desktop; the user stays where they are. The documented IVirtualDesktopManager does this
+    // for the windows of the calling process only.
+    bool Move(HWND h, const GUID& to) {
+        return Call([&](auto* m, auto kind) -> HRESULT { using D = Desk<decltype(kind)>;
+            D d; HRESULT hr = m->FindDesktop(&to, &d); if (FAILED(hr)) return hr; if (!d) return E_POINTER;
+            const auto all = Views(); if (!all) return E_NOINTERFACE; Microsoft::WRL::ComPtr<IUnknown> view; if (FAILED(hr = all->GetViewForHwnd(h, &view))) return hr; if (!view) return E_POINTER;
+            int can = 0; if (FAILED(hr = m->CanViewMoveDesktops(view.Get(), &can))) return hr; return can ? m->MoveViewToDesktop(view.Get(), d.Get()) : E_ACCESSDENIED;
         });
     }
 };

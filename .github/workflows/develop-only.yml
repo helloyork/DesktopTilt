@@ -1,0 +1,36 @@
+# master takes pull requests from develop only. The job's name is the check that the
+# ruleset of master requires: change it there too.
+#
+# pull_request_target takes this file from master and runs without an approval for new
+# contributors. It never checks out or runs anything of the pull request.
+# The push to develop is there for the pull request from develop: its last commit has
+# the check already, also while master does not have this file yet.
+name: Branches
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, reopened, synchronize, edited]
+  push:
+    branches: [develop]
+
+permissions: {}
+
+jobs:
+  develop-only:
+    name: master 只接受 develop / develop only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          EVENT: ${{ github.event_name }}
+          HERE: ${{ github.repository }}
+          REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [ "$EVENT" = push ] || { [ "$REPO" = "$HERE" ] && [ "$BRANCH" = develop ]; }; then
+            echo "From develop: fine."
+            exit 0
+          fi
+          echo "::error::master 只接受来自 develop 的 PR，请把目标分支改成 develop。 / master takes pull requests from develop only: please change the base branch to develop."
+          exit 1
