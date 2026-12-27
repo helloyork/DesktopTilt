@@ -123,7 +123,7 @@ static std::mutex g_sessM; static std::vector<Session> g_sessions; static bool g
 // Picture of a desktop that is not on screen: put together from its wallpaper and windows, or, once
 // it has been left during this visit, the last thing the screen showed (frozen).
 struct Pic { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11RenderTargetView> rtv; bool valid = false, frozen = false, stale = false; double t = 0; };
-static void Stack(CardSet& v, bool on);   // worker.h
+static void Stack(CardSet& v, bool on); static void LayoutSet(CardSet& v, float S, float colH, float gap); static constexpr float kPinGap = 16;   // worker.h; between the cards of the pinned column
 struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4], clip[4], clr[4]; };
 
 struct Renderer {
@@ -168,9 +168,9 @@ struct Renderer {
     Tex icon[4], num[11];   // close, pin, unpin, add; the digits and a multiplication sign
     HWND navWin = nullptr; bool navPin = false, pickPend = false, pickKey = false; int navAt = -1, pinPend = 0; struct NavKey { int d, kind; }; std::deque<NavKey> navQ; bool byKey = false, holdNav = false, took = false; POINT keyAt{};   // byKey: see Hover. kind: 0 up and down, 1 Tab with Win kept down, 2 left and right
     HWND chosen = nullptr; double chosenAt = -1e9; bool pickLeave = false; int hotBtn = 0;   // chosen with the keyboard
-    // The find field: what has been typed, on the render thread only. findS: the pill is there. findA: it is being
-    // used. findT: the windows alone are wanted, so the desktops step back. barDirty: the pill has to be drawn again.
-    std::wstring query; Spring findS, findA, findT; Tex findBar; Painter barP; std::wstring barOf; int barHits = -1, barAll = -1; bool barDirty = true;
+    // The search: query is what has been typed, needle what is looked for of it (setM; the worker reads it). findNew: the best window for it
+    // is still to be chosen. findS: the field is there, findA: something is in it. barDirty: it has to be drawn again.
+    std::wstring query, needle; bool findNew = false; Spring findS, findA; Tex findBar; Painter barP; int barHits = 0, barAll = 0; bool barDirty = true;
     std::mutex setM; CardSet sets[kSets]; bool setReady[kSets] = {}; int setGen[kSets] = {}; Spring scroll[kSets];
     Tex label[kMaxDesks], wall[kMaxDesks]; Pic pic[kMaxDesks]; Spring tile[kMaxDesks], tileHover[kMaxDesks], tileShade[kMaxDesks], tileHot[kMaxDesks], tileX[kMaxDesks]; float tileDelay[kMaxDesks] = {};   // tileShade: the darkened top while the mouse is on it. tileHot: its cross. tileX: where it is drawn, on its way to its place
     // Dragging a window onto another desktop: drag.h, with the rest of what is said here. press: where the button went down on a card.
@@ -422,7 +422,7 @@ struct Renderer {
     // How far a window is from its place on the desktop, 0, to its place in the grid, 1, when the grid is out by u. The later ones in
     // the grid set off a little later. One that has a place on the desktop leaves as what the screen shows of it there (rdy: it
     // is known), so there is nothing to wait for; only where that picture shows another desktop it waits for a picture of its own.
-    float In(const Card& c) const { return c.in.target > .5f ? 1.f : std::clamp(c.in.x * 1.5f, 0.f, 1.f); }   // such a window is there whole from the first moment, it does not fade in
+    float In(const Card& c) const { return c.in.target > .5f && !c.sought ? 1.f : std::clamp(c.in.x * 1.5f, 0.f, 1.f); }   // such a window is there whole from the first moment, it does not fade in; one that a search had taken away does
     float Lift(const Card& c, float u, bool home) const { return std::pow(u, 1 + .09f * std::min(c.gi, 12)) * (home ? c.rdy.x : 1.f); }
     // The sharp picture of the desktop still has the windows in their places. Where one has left its place, the wallpaper is drawn
     // there instead, or it would be seen twice: there and on its way. With the icons that lie there, if there is a picture of them;
@@ -473,7 +473,7 @@ struct Renderer {
         for (int i = 0; i < n; ++i) { Card& c = *v[i]; c.gi = i; const SpreadBox& o = spots[at[i]]; c.gx.target = o.x; c.gy.target = o.y; c.gw.target = o.w; if (!c.gplaced) { c.gx.Snap(); c.gy.Snap(); c.gw.Snap(); c.gplaced = true; } }
         return true;
     }
-    struct Room { float w, top, h; }; Room GridRoom() const { const float top = -H * .5f + 56 * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S); return {W - 180 * S, top, std::max(bot - top, 200 * S)}; }   // between the top of the screen and the desktops
+    struct Room { float w, top, h; }; Room GridRoom() const { const float top = -H * .5f + (t.search ? 92 : 56) * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S); return {W - 180 * S, top, std::max(bot - top, 200 * S)}; }   // between the top of the screen, or the field of the search, and the desktops
     void Rows(const std::vector<std::shared_ptr<Card>>& v, float& gMax, Spring& gscroll, bool first) {   // setM held. gMax, gscroll: of these rows
         const int n = (int)v.size(); if (!n) { gMax = 0; gscroll.target = 0; return; } std::vector<float> a(n); float sum = 0; for (int i = 0; i < n; ++i) sum += a[i] = Shape(*v[i]);
         const float lh = LabH(), gx = t.gGap * S, gy = t.gGap * .6f * S; const Room room = GridRoom(); const float aw = room.w, top = room.top, ah = room.h, bot = top + ah;
@@ -590,7 +590,7 @@ struct Renderer {
     // ---- switching
     void SwitchTo(int i) {
         i = std::clamp(i, 0, deskN - 1); if (i == curDesk || !t.live || (int)desks.size() != deskN) return;
-        if (live >= 0) { Freeze(live); backDesk = live; } live = -1; curDesk = i; level.clear(); swT = NowMs(); swSeq = g_desks.Switch(desks[i].id);
+        if (live >= 0) { Freeze(live); backDesk = live; } live = -1; curDesk = i; level.clear(); findNew = !needle.empty(); swT = NowMs(); swSeq = g_desks.Switch(desks[i].id);
     }
     void CheckSwitch() {   // has the captured picture arrived at the new desktop
         if (live >= 0) return; const double now = NowMs(); const auto r = g_desks.Last();
@@ -691,7 +691,7 @@ struct Renderer {
     bool recNew = false, recFresh = false;
 #endif
 
-    void Draw() { DrawScene(); DrawPointer(); DrawFind(); }
+    void Draw() { DrawScene(); DrawFind(); DrawPointer(); }
     void DrawScene() {
         if (drag) drag->m = dragAt = MouseAt();   // as late as the pointer itself, so they stay together
         const float gs = gridS.x, u = std::clamp(main.x, 0.f, 1.f) * gs; if (u > .0005f && !Landed()) Soften(u, Smooth(0, .12f, u) * bareS.x);   // how far out the grid is
@@ -718,10 +718,10 @@ struct Renderer {
         if (u > .0005f && soft < .999f) { std::lock_guard<std::mutex> l(setM); Unpaint(pl, u, lum, rad); }
         if (soft > .001f) { CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.col[0] = k.col[1] = k.col[2] = lum; k.col[3] = soft; Quad(k, softS[0].Get()); }
 
-        const float vis = Smooth(.02f, .35f, pc) * (1 - .82f * findT.x);   // nothing extra is left on screen when the desktop lands; while something is looked for, the desktops step back
+        const float vis = Smooth(.02f, .35f, pc), row = vis * (1 - .5f * findA.x);   // nothing extra is left on screen when the desktop lands; row: the desktops step back while a window is looked for, but not while one is dragged there
         const Plane rp = RowPlane(); const float tw = t.TileW(deskN) * S * .5f, th = tw * H / W;
         for (int i = 0; i < deskN; ++i) {
-            const float in = tile[i].x, a = std::clamp(in * 1.4f, 0.f, 1.f) * vis * (Going(i) ? .4f : 1.f); if (a <= .001f) continue;
+            const float in = tile[i].x, a = std::clamp(in * 1.4f, 0.f, 1.f) * row * (Going(i) ? .4f : 1.f); if (a <= .001f) continue;
             const float x = tileX[i].x, y = (1 - in) * 90 * S, h = tileHover[i].x, g = 1 + .035f * h, w = tw * g, he = th * g, rr = 10 * S; const float act = std::clamp(1 - std::fabs(deskS.x - i), 0.f, 1.f);
             Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1); if (const float o = tileDrop[i].x; o > .01f) Ring(rp, x, y, w + 4 * S, he + 4 * S, rr + 4 * S, 4 * S, a * o);   // a window would go there
@@ -733,7 +733,7 @@ struct Renderer {
                 Face(rp, bx, by, bh, bh, 6 * S, 0, tileHot[i].x, v, 1);
             }
         }
-        if (const float a = std::clamp(plus.x * 1.4f, 0.f, 1.f) * vis; a > .001f) { const float h = PlusH(); Face(rp, plusX.x, (1 - plus.x) * 90 * S, h, h * .75f, 10 * S, 3, plusHover.x, a); if (const float o = tileDrop[kMaxDesks].x; o > .01f) { const float w = h + (tw - h) * o, v = h + (th - h) * o; Ring(rp, plusX.x - h + w, 0, w + 4 * S, v + 4 * S, 14 * S, 4 * S, a * o); } }   // a new desktop
+        if (const float a = std::clamp(plus.x * 1.4f, 0.f, 1.f) * row; a > .001f) { const float h = PlusH(); Face(rp, plusX.x, (1 - plus.x) * 90 * S, h, h * .75f, 10 * S, 3, plusHover.x, a); if (const float o = tileDrop[kMaxDesks].x; o > .01f) { const float w = h + (tw - h) * o, v = h + (th - h) * o; Ring(rp, plusX.x - h + w, 0, w + 4 * S, v + 4 * S, 14 * S, 4 * S, a * o); } }   // a new desktop
         const Plane colP = ColPlane(), pinP = PinPlane(); std::lock_guard<std::mutex> l(setM); const float tilt = 1 - Smooth(0, .6f, gs);   // the columns belong to the tilt layout
         // A stack is drawn from the back, and one that is spread out after everything else: it lies over the pinned column.
         std::vector<std::pair<int, Card*>> cards, wide; if (tilt > .001f) for (int q = 0; q < kSets; ++q) for (auto& c : sets[q]) {
@@ -794,103 +794,86 @@ struct Renderer {
     Btn GridBtn(float hw, float hh, int i) const { return {hw - (15 + (i - 1) * 30) * S, -hh - LabH() * .5f, 12 * S}; }   // in the grid layout: above the right end of the window, 1 close, 2 pin
     bool HitGrid(float mx, float my, int& set, std::shared_ptr<Card>& c, int& part) {
         const float x = mx - W * .5f, y = my - H * .5f; if ((level.empty() ? gMax : lMax) > 0 && (y < gTop - 6 * S || y > gBot + 6 * S)) return false;   // rows that are out of the room
-        for (auto& q : Cells()) { if (!q->gplaced || q->in.x <= .5f || q->carry || q->hit == 0) continue; const bool many = q->gn > 1 && !q->up; const float more = many ? 1.f : 0.f, hw = q->gw.x * .5f, hh = hw / Shape(*q), dx = x - q->gx.x, dy = y - (q->gy.x - Scr(*q)); if (dx <= -hw || dx >= hw || dy >= hh + 18 * S * more || dy <= -hh - LabH()) continue;
+        for (auto& q : Cells()) { if (!q->gplaced || q->in.x <= .5f || q->carry) continue; const bool many = q->gn > 1 && !q->up; const float more = many ? 1.f : 0.f, hw = q->gw.x * .5f, hh = hw / Shape(*q), dx = x - q->gx.x, dy = y - (q->gy.x - Scr(*q)); if (dx <= -hw || dx >= hw || dy >= hh + 18 * S * more || dy <= -hh - LabH()) continue;
             c = q; set = q->pin ? (int)kSetPin : curDesk; part = 0; if (!many) for (int i = 1; i <= 2; ++i) { const Btn b = GridBtn(hw, hh, i); if (std::fabs(dx - b.x) < b.h + 3 * S && std::fabs(dy - b.y) < b.h + 3 * S) part = i; } return true; }
         return false;
     }
     bool HitCard(float mx, float my, int& set, std::shared_ptr<Card>& c, int& part) {
-        if (grid) return !layout && gridS.x > .5f && main.x > .5f && HitGrid(mx, my, set, c, part);
+        if (OnBar(mx, my)) return false; if (grid) return !layout && gridS.x > .5f && main.x > .5f && HitGrid(mx, my, set, c, part);
         for (int k = 0; k < (layout ? 1 : 2); ++k) {
             set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > t.colH * S * .5f + 20) continue;
             for (auto& q : sets[set]) { const float dy = y - (q->pos.x - scroll[set].x);
-                if (q->pinned || q->carry || q->in.x <= .5f || std::fabs(dy) >= q->h * .5f) continue;
+                if (q->pinned || q->carry || !q->hit || q->in.x <= .5f || std::fabs(dy) >= q->h * .5f) continue;
                 const bool many = q->gn > 1, out = many && q->stk.target < .5f; if (many && !out && q->si) continue; const float at = q->ox.target, l = at - q->w * .5f - (many && !out ? 26 * S : 0), r = out && q->si ? at - q->w * .5f + q->vis : at + q->w * .5f; if (x <= l || x >= r) continue;   // of each card in a stack that is spread out, what is to be seen of it
                 c = q; part = 0; if (q->hwnd && HasButtons(*q)) for (int i = 1; i <= 2; ++i) { const Btn b = Button(*q, i); if (std::fabs(x - at - b.x) < b.h + 2 * S && std::fabs(dy - b.y) < b.h + 2 * S) part = i; } return true; }
         }
         return false;
     }
-    float MaxScroll(int q) const { float m = 0; for (auto& k : sets[q]) if (!k->pinned) m = std::max(m, k->y + k->h * .5f - t.colH * S * .5f); return m > 1 ? m : 0; }
+    float MaxScroll(int q) const { float m = 0; for (auto& k : sets[q]) if (!k->pinned && k->hit) m = std::max(m, k->y + k->h * .5f - t.colH * S * .5f); return m > 1 ? m : 0; }
 
-    // ---- the find field
-    // What is typed is matched against the titles of the windows in view, by letters in order (so the first letters of
-    // a name are enough) and by pinyin initials for Chinese names. The window that answers best is the one the keys are
-    // on, and the ones left out of the answer take no room and are not where a click finds them. The rest close up,
-    // and the others come back as the field is emptied. The worker lays the column out the same way (LayoutSet,
-    // worker.h), so nothing jumps back when it draws again.
-    void FindType(int a) {
-        if (!t.search || closing || !open || layout || drag) return;
-        bool shut = false;
-        { std::lock_guard<std::mutex> l(setM);   // the field is read from the other threads, so it changes under the lock they read it with
-            if (a == -2) { if (query.empty()) shut = true; else query.clear(); }
-            else if (a == -1) { if (query.empty()) return; query.pop_back(); }
-            else if (a > 0) { if (query.size() >= 40) return; query.push_back((wchar_t)a); }
-            else return;
-            if (!shut) { ApplyFind(); if (!grid) Repack(); }
-        }
-        if (shut) { SetClosing(true); return; }   // Esc with nothing typed: the same as Esc
-        barDirty = true; dirty = true;
+    // ---- the search (keyboard = search, shell.h)
+    // What is typed is looked for in the titles of the windows of this desktop and of the pinned ones (find.h). The ones that have it stay,
+    // each by itself also where they were stacked, and close up; the others go, and are neither clicked nor chosen with a key. The best
+    // of them is the chosen one, so Enter switches to it. Card::hit says it to all that lays the windows out, here and in the worker.
+    static std::wstring Plain(std::wstring q) { while (!q.empty() && q.back() == L' ') q.pop_back(); q.erase(0, q.find_first_not_of(L' ')); Lower(q); return q; }
+    void Rate(Card& c) {   // setM held
+        if (needle.empty() || !c.hwnd) { c.hit = -1; return; } if (c.keyLow.empty()) FindKeys(c.title, c.keyLow, c.keyIni); c.hit = FindScore(c.keyLow, c.keyIni, needle); if (!c.hit) c.sought = true;
     }
-    int Score(Card& c) {   // setM held
-        if (query.empty()) return -1;
-        if (c.keyLow.empty()) FindKeys(c.title, c.keyLow, c.keyIni);
-        return FindScore(c.keyLow, c.keyIni, query);
+    void FindType(int a) {   // a character, -1 takes one back, -2 all of them
+        if (!t.search || closing || layout || drag) return; std::lock_guard<std::mutex> l(setM);
+        if (a > 0) { if (query.size() >= 40) return; query.push_back((wchar_t)a); } else if (query.empty()) return; else if (a == -1) query.pop_back(); else query.clear();
+        barDirty = dirty = true; if (Plain(query) == needle) return; Search();   // a space at the end is nothing to look for yet
     }
-    void ApplyFind() {   // setM held: what is typed has changed
-        for (int q = 0; q < kSets; ++q) { if (q == kSetGone) continue; for (auto& c : sets[q]) if (c->hwnd) c->hit = Score(*c); }
-        // The one the keys are on: the best name, and among equals the window used last.
-        std::shared_ptr<Card> top; int best = 0, hits = 0, all = 0;
-        for (auto& c : NavList()) { if (c->hit <= 0) continue; ++hits; if (c->hit > best) { best = c->hit; top = c; } }
-        for (auto& c : sets[curDesk]) if (c->hwnd) ++all;   // how many the field had to choose from
-        if (top) for (HWND h : g_recent.Get()) { std::shared_ptr<Card> k; for (auto& c : NavList()) if (Recent::Root(c->hwnd) == h && c->hit == best) { k = c; break; } if (k) { top = k; break; } }
-        navWin = top ? top->hwnd : nullptr; navAt = -1; navQ.clear(); pickPend = false;
-        if (top) { int i = 0; for (auto& c : NavList()) { if (c == top) break; ++i; } navAt = i; Reveal(*top); ScrollTo(*top); }
-        barHits = hits; barAll = all;
+    void Search() {   // setM held: what is looked for has changed
+        needle = Plain(query); level.clear(); fan.clear(); navQ.clear(); pickPend = false; navWin = nullptr; navAt = -1; findNew = !needle.empty(); spotDesk = -1; dirty = barDirty = true;   // spotDesk: arranged by place, each goes near its own place again, not near where the last letter left it
+        for (int q = 0; q <= kSetPin; ++q) { if (q == kSetB) continue; for (auto& c : sets[q]) { const bool away = !c->hit; Rate(*c); if (away && c->hit && c->in.x < .02f) c->gplaced = false; }
+            Stack(sets[q], t.group); LayoutSet(sets[q], S, t.colH, q == kSetPin ? kPinGap : t.colGap); scroll[q].target = std::clamp(scroll[q].target, 0.f, MaxScroll(q)); }
     }
-    void Repack() {   // setM held: the column, around what the field kept. As the worker lays it out (worker.h)
-        CardSet& v = sets[curDesk]; const float gap = t.colGap; float total = -gap;
-        for (auto& c : v) if (c->hit != 0) total += c->h / S + gap;
-        float y = total > t.colH ? -t.colH / 2 : -total / 2;
-        for (auto& c : v) { if (c->hit == 0) continue; const float h = c->h / S; c->y = (y + h / 2) * S; y += h + gap; c->pos.target = c->y; }
+    std::shared_ptr<Card> Best() {   // setM held. Among equals the one used last, but the window one comes from only if there is no other
+        const auto v = NavList(); int best = 0; for (auto& c : v) best = std::max(best, c->hit); if (!best) return nullptr; const HWND cur = Recent::Root(GetForegroundWindow()); std::shared_ptr<Card> any;
+        for (HWND h : g_recent.Get()) for (auto& c : v) if (c->hit == best && Recent::Root(c->hwnd) == h) { if (h != cur) return c; if (!any) any = c; } for (auto& c : v) if (c->hit == best && Recent::Root(c->hwnd) != cur) return c; return any;
     }
-    void ScrollTo(const Card& c) {   // setM held: the column moves until it is in the room
-        if (grid) { Reveal(c); return; }
-        const int q = curDesk; const float lim = t.colH * S * .5f, top = c.y - c.h * .5f, bot = c.y + c.h * .5f; float& s = scroll[q].target;
-        if (top - s < -lim) s = top + lim; if (bot - s > lim) s = bot - lim; s = std::clamp(s, 0.f, MaxScroll(q));
+    void FindDue() {   // setM held, the windows known: how many there are, and one of them is always the chosen one, unless the mouse has taken over
+        if (needle.empty()) return; int hits = 0, all = 0; for (int q : {curDesk, (int)kSetPin}) for (auto& c : sets[q]) if (c->hwnd && !c->pinned) { ++all; hits += c->hit > 0; } if (hits != barHits || all != barAll) { barHits = hits; barAll = all; barDirty = dirty = true; }
+        if (drag) return; if (!findNew) { if (!navWin) return; for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) return; } findNew = false; const auto k = Best(); if (!k) { navWin = nullptr; navAt = -1; return; }
+        if (grid) LayoutGrid(); const auto v = Cells(); Take(*k, int(std::find(v.begin(), v.end(), k) - v.begin()));
     }
-    void BuildBar() {   // render thread: the pill, its magnifier, what is typed, and how many windows answer it
-        barDirty = false; barOf = query; if (!dev) return;
+    void BuildBar() {   // the field: a magnifier, what is typed, and how many windows have it
+        barDirty = false; if (!dev) return;
         if (!barP.d2d) { if (!barP.Init(dev.Get())) return; } else barP.dev = dev.Get();
         const float bw = 720, bh = 52; Painter::Canvas k; if (!barP.Begin(k, bw, bh, 2)) return;
         k.Box(0, 0, bw, bh, bh * .5f, 0xffffff, .09f);   // its edge
         k.Box(1, 1, bw - 2, bh - 2, (bh - 2) * .5f, 0x0c0e12, .72f);   // the ground
         ComPtr<IDWriteFontCollection> fc; UINT32 at = 0; BOOL has = FALSE; if (barP.dw) barP.dw->GetSystemFontCollection(&fc); if (fc) fc->FindFamilyName(L"Segoe Fluent Icons", &at, &has);
         k.Text(L"\uE721", 18, 10, 26, 32, 15, 0xffffff, .5f, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
-        if (query.empty()) k.Text(TR(L"输入以搜索窗口", L"Type to find a window"), 52, 10, 540, 32, 15, 0xffffff, .32f);
+        if (query.empty()) k.Text(TR(L"输入以搜索窗口", L"Type to find a window"), 52, 10, 540, 32, 15, 0xffffff, .6f);
         else {
             std::wstring s = query; if (s.size() > 26) s = L"…" + s.substr(s.size() - 26);   // the end is what is being typed
             k.Text(s, 52, 10, 560, 32, 16, 0xffffff, .95f);
             k.Box(52 + k.Measure(s, 16) + 2, 16, 2, 20, 1, 0xffffff, .7f);   // the caret, after what has been typed
-            if (barHits <= 0) k.Text(TR(L"没有匹配", L"no match"), 610, 10, 92, 32, 13, 0xff9d8d, .85f, 2);
+            if (needle.empty()) {} else if (barHits <= 0) k.Text(TR(L"没有匹配", L"no match"), 610, 10, 92, 32, 13, 0xff9d8d, .85f, 2);
             else k.Text(std::to_wstring(barHits) + L" / " + std::to_wstring(barAll), 610, 10, 92, 32, 13, 0xffffff, .42f, 2);
         }
         findBar = barP.End(k);
     }
-    void DrawFind() {   // over everything: what is being looked for, at the bottom of the screen
-        if (findS.x <= .002f) return;
-        if (barDirty || barOf != query) BuildBar(); if (!findBar.srv) return;
-        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = 360 * S, hh0 = 26 * S, y0 = H * .5f - 36 * S, a0 = findS.x * (1 - .30f * (1 - findA.x));   // dimmed until something is typed
+    // The field is at the top of the screen in all layouts, in the middle. The grid leaves room for it (GridRoom).
+    static constexpr float kBarY = 50, kBarW = 360, kBarH = 26;   // from the top to its middle, and half its size, at a height of 1440
+    bool OnBar(float mx, float my) const { return t.search && !layout && std::fabs(mx - W * .5f) < kBarW * S && std::fabs(my - kBarY * S) < kBarH * S; }   // a click there does nothing
+    void DrawFind() {   // over all but the pointer
+        if (findS.x <= .002f || Landed()) return; if (barDirty) BuildBar(); if (!findBar.srv) return;
+        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = findS.x * Smooth(.02f, .35f, main.x) * (1 - .3f * (1 - findA.x));   // dimmed until something is typed
         Shadow(sp, 0, y0 + 3 * S, hw0, hh0, hh0, 34 * S, 12 * S, .30f * a0);
         CB k = Base(sp, 0, y0, hw0, hh0, 0, 0, 8); k.col[3] = a0; Quad(k, findBar.srv.Get());
     }
     // ---- choosing with the keyboard: down the column, then down the pinned one, and round again
     bool Chosen(const Card& c) const { return navWin && c.hwnd == navWin && c.pin == navPin && !c.pinned && c.want; }
     // Every window: as Win+Tab, Tab goes through them, one by one also where they are stacked.
-    std::vector<std::shared_ptr<Card>> NavList() { const bool g = grid; if (g && !level.empty()) return Cells(); std::vector<std::shared_ptr<Card>> v; if (!layout) for (int q : {g ? (int)kSetPin : curDesk, g ? curDesk : (int)kSetPin}) for (auto& c : sets[q]) if (c->hwnd && !c->pinned && c->hit != 0) v.push_back(c); return v; }
+    std::vector<std::shared_ptr<Card>> NavList() { const bool g = grid; if (g && !level.empty()) return Cells(); std::vector<std::shared_ptr<Card>> v; if (!layout) for (int q : {g ? (int)kSetPin : curDesk, g ? curDesk : (int)kSetPin}) for (auto& c : sets[q]) if (c->hwnd && !c->pinned && c->hit) v.push_back(c); return v; }
     // As they are to be seen: of a stack one, the chosen one or the first. In the second level of the grid its windows alone. base: the first level of the grid, whatever is open, and of a stack its first window.
     std::vector<std::shared_ptr<Card>> Cells(bool base = false) {
-        std::vector<std::shared_ptr<Card>> v; if (layout) return v; const bool g = grid || base; auto& d = sets[curDesk]; auto pins = [&] { for (auto& c : sets[kSetPin]) if (c->hwnd) v.push_back(c); };
+        std::vector<std::shared_ptr<Card>> v; if (layout) return v; const bool g = grid || base; auto& d = sets[curDesk]; auto pins = [&] { for (auto& c : sets[kSetPin]) if (c->hwnd && c->hit) v.push_back(c); };
         if (g && !base && !level.empty()) { for (auto& c : d) if (c->up) v.push_back(c); return v; } if (g) pins();
-        for (auto& c : d) { if (!c->hwnd || c->pinned || c->loose || (c->gn > 1 && c->si)) continue; if (c->gn < 2 || base) v.push_back(c); else if (auto f = FrontOf(c->app)) v.push_back(f); }
+        for (auto& c : d) { if (!c->hwnd || c->pinned || c->loose || !c->hit || (c->gn > 1 && c->si)) continue; if (c->gn < 2 || base) v.push_back(c); else if (auto f = FrontOf(c->app)) v.push_back(f); }
         if (!g) pins(); return v;
     }
     std::shared_ptr<Card> FrontOf(const std::wstring& app) { std::shared_ptr<Card> f; for (auto& c : sets[curDesk]) if (c->hwnd && !c->pinned && !c->loose && c->app == app && (!f || (c->hwnd == navWin && !navPin))) f = c; return f; }   // the chosen one, or the first
@@ -939,7 +922,7 @@ struct Renderer {
         if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
     }
     void Pick(bool leave, bool key) {   // leave: with nothing chosen, go back. key: a key of its own, not Win let go of: that one opens a stack first, and also takes what the mouse is on, once it has been moved there; Tab only if it took over from the keys
-        std::shared_ptr<Card> k; if (!(leave && layout)) { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; if (!k && key && !byKey && hotCard && hotCard->hwnd && (leave ? took : Moved())) k = hotCard; if (k && key && grid && level.empty() && k->gn > 1) { OpenLevel(k->app); return; } }
+        std::shared_ptr<Card> k; if (!(leave && layout)) { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; if (!k && key && !byKey && hotCard && hotCard->hwnd && (leave ? took : Moved())) k = hotCard; if (!k && key && !needle.empty()) k = Best(); if (k && key && grid && level.empty() && k->gn > 1) { OpenLevel(k->app); return; } }
         if (k) Choose(*k); else if (leave) SetClosing(true);
     }
     // The keys 1 to 0: the pinned windows, in the order they were pinned in.
@@ -948,7 +931,7 @@ struct Renderer {
     }
     void NavDue() {   // keys pressed before the cards were there
         PinDue();
-        if (navQ.empty() || closing) return; { std::lock_guard<std::mutex> l(setM); if (desks.empty() || !setReady[curDesk] || !setReady[kSetPin]) return; while (!navQ.empty()) { const NavKey k = navQ.front(); navQ.pop_front(); holdNav = k.kind == 1; if (!holdNav && !navWin && !byKey && hotCard && hotCard->hwnd && Moved()) { navWin = hotCard->hwnd; navPin = hotCard->pin; }   // on from where the mouse is
+        if ((navQ.empty() && needle.empty()) || closing) return; { std::lock_guard<std::mutex> l(setM); if (desks.empty() || !setReady[curDesk] || !setReady[kSetPin]) return; FindDue(); while (!navQ.empty()) { const NavKey k = navQ.front(); navQ.pop_front(); holdNav = k.kind == 1; if (!holdNav && !navWin && !byKey && hotCard && hotCard->hwnd && Moved()) { navWin = hotCard->hwnd; navPin = hotCard->pin; }   // on from where the mouse is
             if (k.kind == 2) { if (grid) NavGrid(k.d, 0); else NavTilt(k.d); } else if (grid && !k.kind) NavGrid(0, k.d); else Nav(k.d, k.kind == 1); } } if (pickPend) { pickPend = false; Pick(pickLeave, pickKey); }
     }
     // Asks the window, as its own close button would. The card goes when the window has gone.
@@ -980,8 +963,7 @@ struct Renderer {
 
     void Aim() {   // targets for everything that comes and goes
         const bool on = open && !closing; std::lock_guard<std::mutex> l(setM);
-        for (int q = 0; q < kSets; ++q) { const bool here = on && setReady[q] && (layout ? q == kSetB : q == curDesk || q == kSetPin); int i = 0; for (auto& c : sets[q]) { const bool want = here && !c->pinned && c->hit != 0;   // left out of the find field: away and not in the way
-                  if (want != c->want) { c->want = want; c->delay = want && !grid ? (1 - std::clamp(c->in.x, 0.f, 1.f)) * (i * t.stagger + 50) : 0; } ++i; } }   // in the grid layout the windows are there at once: they are what is on the desktop
+        for (int q = 0; q < kSets; ++q) { const bool here = on && setReady[q] && (layout ? q == kSetB : q == curDesk || q == kSetPin); int i = 0; for (auto& c : sets[q]) { const bool want = here && !c->pinned && c->hit; if (want != c->want) { c->want = want; c->delay = want && !grid ? (1 - std::clamp(c->in.x, 0.f, 1.f)) * (i * t.stagger + 50) : 0; } ++i; } }   // in the grid layout the windows are there at once: they are what is on the desktop
         for (int i = 0; i < kMaxDesks; ++i) { const bool want = on && !layout && i < deskN; if (want != (tile[i].target > .5f) && tileDelay[i] <= 0) { if (want) tileDelay[i] = (1 - std::clamp(tile[i].x, 0.f, 1.f)) * (i * t.stagger + 110) + .01f; else tile[i].target = 0; } if (!want) { tileDelay[i] = 0; tile[i].target = 0; } }
         AimRow(); plus.target = on && !layout && CanAdd() ? tile[deskN - 1].target : 0;   // comes with the last desktop
         AimStacks(); lv.target = grid && on && !level.empty() ? 1.f : 0.f;
@@ -1005,7 +987,7 @@ struct Renderer {
         auto ease = [&](Spring& s, float w) { s.Step(dt, w); if (s.Rest(5e-4f, 5e-3f)) s.Snap(); else mv = true; }; ease(bareS, 30); ease(iconS, 14); ease(joinS, 30); ease(gscroll, 24); ease(lv, lv.target > .5f ? 15.f : 22.f); ease(lscroll, 24);
         for (int i = 0; i < kMaxDesks; ++i) { if (tileDelay[i] > 0) { mv = true; if ((tileDelay[i] -= ms) <= 0) { tileDelay[i] = 0; tile[i].target = 1; } } ease(tile[i], Spring::Omega(tile[i].target > .5f ? t.card : t.card * .6f)); ease(tileHover[i], 34); tileShade[i].target = drag ? 0 : tileHover[i].target; ease(tileShade[i], 16); tileHot[i].target = hotTile == i ? 1.f : 0.f; ease(tileHot[i], 34); }
         ease(plus, Spring::Omega(plus.target > .5f ? t.card : t.card * .6f)); ease(plusHover, 34); auto glide = [&](Spring& s) { s.Step(dt, Spring::Omega(t.card)); if (s.Rest(.05f, 2.f)) s.Snap(); else mv = true; }; for (auto& s : tileX) glide(s); glide(plusX);
-        findS.target = t.search && open && !closing && !layout ? 1.f : 0.f; ease(findS, 24); findA.target = query.empty() ? 0.f : 1.f; ease(findA, 30); findT.target = query.empty() ? 0.f : 1.f; ease(findT, 30);   // the pill comes with the view, and the desktops step back while something is typed
+        findS.target = t.search && open && !closing && !layout ? 1.f : 0.f; ease(findS, 24); findA.target = query.empty() || drag ? 0.f : 1.f; ease(findA, 30);
         std::lock_guard<std::mutex> l(setM);
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else if (!(grid && closing && Homed(*c, q)) && !(q == kSetGone && Flying(*c))) c->in.target = 0;   // a window of the grid stays to be seen until it has landed
             ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
@@ -1044,8 +1026,7 @@ struct Renderer {
         for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
         plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow(); DropDrag();
         navWin = nullptr; navQ.clear(); pinPend = 0; pickPend = false; navAt = -1; ByKey(); byKey = holdNav = took = false;
-        query.clear(); findS = findA = findT = Spring{}; barDirty = true; barOf.clear(); barHits = barAll = -1;   // nothing is being looked for until something is typed
-        { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } mon = od.DesktopCoordinates; DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
+        { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } mon = od.DesktopCoordinates; DropSets(); query.clear(); needle.clear(); findNew = false; findS = findA = Spring{}; barDirty = true; for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
         askWindows(); Backdrop(); g_visible = true; g_closing = false; g_openedAt = NowMs(); g_renderBeat = NowMs();
         Frame(false);   // identical to the screen, and already in the window when it appears
         if (t.live && t.exclude && !Windows11()) { SetWindowDisplayAffinity(g_hwnd, WDA_NONE); SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE); }   // Windows 10 forgets it when the window is hidden, and the desktop would come out black from the second opening on
@@ -1056,7 +1037,7 @@ struct Renderer {
         if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
-        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); query.clear(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
+        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
     }
@@ -1104,7 +1085,7 @@ struct Renderer {
         case CMD_LAYOUT: case CMD_DESK: case CMD_STEP: case CMD_SIDE: case CMD_NAV: case CMD_PICK: case CMD_PIN: case CMD_DESKADD: case CMD_DESKDEL: return;
         }
         switch (c.id) {
-        case CMD_TOGGLE: if (closing || pickPend) { std::lock_guard<std::mutex> l(setM); navWin = nullptr; navAt = -1; navQ.clear(); pinPend = 0; pickPend = false; ByKey(); byKey = holdNav = took = false; selCard = nullptr; level.clear(); fan.clear(); close(false); } else close(true); break;   // on its way back, or about to be: open again, as new
+        case CMD_TOGGLE: if (closing || pickPend) { std::lock_guard<std::mutex> l(setM); navWin = nullptr; navAt = -1; navQ.clear(); pinPend = 0; pickPend = false; ByKey(); byKey = holdNav = took = false; selCard = nullptr; level.clear(); fan.clear(); if (!query.empty()) { query.clear(); Search(); } close(false); } else close(true); break;   // on its way back, or about to be: open again, as new
         case CMD_CLOSE: close(true); break;
         // One step back: Esc, Win by itself or the right mouse button. Esc comes twice, by its hotkey (a = 0) and by the watchdog (1): the
         // second report of the same press is known by its number, not by the time between them, which grows when the PC is busy.
@@ -1113,7 +1094,7 @@ struct Renderer {
             if (!closing && !query.empty()) { FindType(-2); g_escUsed = NowMs(); break; }   // then what was typed
             if (grid && !closing && !level.empty()) { std::lock_guard<std::mutex> l(setM); level.clear(); g_escUsed = NowMs(); } else close(true); break; }   // the second level first
         case CMD_PIN: if (!closing && !layout && t.pinDigits) { pinPend = c.a; PinDue(); } break;
-        case CMD_FIND: FindType(c.a); break;   // a letter typed, -1 backspace, -2 Esc
+        case CMD_FIND: FindType(c.a); break;
         case CMD_ABORT: main = Spring{}; deskS = Spring{}; curDesk = live = 0; Hide(); return;
         case CMD_LAYOUT: if (closing) break; if (kWidgets) layout ^= 1; else { level.clear(); fan.clear(); grid = !grid; g_layoutSave = grid ? 1 : 0; } break;   // kept for the next time, in the settings file
         case CMD_DESK: if (!closing && !layout) SwitchTo(c.a); break;
@@ -1122,13 +1103,13 @@ struct Renderer {
         case CMD_DESKADD: if (!closing && !layout) AddDesk(); break;
         case CMD_DESKDEL: if (!closing && !layout) RemoveDesk(c.a); break;
         case CMD_NAV: if (!closing && !layout) { navQ.push_back({c.a, c.b ? 1 : 0}); NavDue(); } break;
-        case CMD_PICK: if (closing) break; if (!navQ.empty()) { pickPend = true; pickLeave = c.a != 0; pickKey = c.b != 0; } else Pick(c.a != 0, c.b != 0); break;
+        case CMD_PICK: if (closing) break; if (!navQ.empty() || findNew) { pickPend = true; pickLeave = c.a != 0; pickKey = c.b != 0; } else Pick(c.a != 0, c.b != 0); break;
         case CMD_DESKS: Install(); break;
         case CMD_DESKSYNC: if (live >= 0 && c.a >= 0 && c.a < deskN && c.a != live) { pic[live].stale = true; live = curDesk = c.a; pic[live].frozen = false; deskS = Spring{}; deskS.x = deskS.target = (float)live; } break;   // switched from outside: the picture is there already
         case CMD_WHEEL: { std::lock_guard<std::mutex> l(setM); if (grid) { Spring& s = level.empty() ? gscroll : lscroll; if (!layout) s.target = std::clamp(s.target - c.a / 120.f * 170 * S, 0.f, level.empty() ? gMax : lMax); break; } float px, py; const bool op = !layout && Unproject(PinPlane(), (float)g_mx, (float)g_my, (float)W, (float)H, px, py) && std::fabs(px) < t.pinW * S * .5f + 8 * S; const int q = layout ? kSetB : op ? kSetPin : curDesk; scroll[q].target = std::clamp(scroll[q].target - c.a / 120.f * 160 * S, 0.f, MaxScroll(q)); break; }
         case CMD_DOWN: PressAt(c.a, c.b); break;
         case CMD_DRAGEND: DragEnd(); break;
-        case CMD_CLICK: { if (DropHere(c.a, c.b) || closing) break; int s, part = 0; std::shared_ptr<Card> k; bool hit; { std::lock_guard<std::mutex> l(setM); hit = HitCard((float)c.a, (float)c.b, s, k, part); if (hit && byKey && !Chosen(*k)) part = 0;   // its buttons are not to be seen
+        case CMD_CLICK: { if (DropHere(c.a, c.b) || closing || OnBar((float)c.a, (float)c.b)) break; int s, part = 0; std::shared_ptr<Card> k; bool hit; { std::lock_guard<std::mutex> l(setM); hit = HitCard((float)c.a, (float)c.b, s, k, part); if (hit && byKey && !Chosen(*k)) part = 0;   // its buttons are not to be seen
               if (grid && NowMs() - levelAt < 250 && !level.empty()) break;   // the second click of a double click
               if (grid && !hit && !level.empty()) { level.clear(); break; } if (grid && hit && level.empty() && k->gn > 1) { navWin = nullptr; byKey = false; OpenLevel(k->app); break; }
               if (hit && !part) selCard = selCard == k && !k->hwnd ? nullptr : k;

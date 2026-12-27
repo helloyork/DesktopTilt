@@ -9,15 +9,15 @@ static std::atomic<bool> g_workReady{false};
 static const float kCardW = 440;
 static const int kMaxWins = 40;   // of one desktop
 
-// Which cards lie on one another, and the keys of the pinned ones, in the order they were pinned in.
+// Which cards lie on one another, and the keys of the pinned ones, in the order they were pinned in. None while a window is looked for:
+// each that was found is to be seen.
 static void Stack(CardSet& v, bool on) {
     std::map<std::wstring, std::vector<Card*>> m; int num = 0;
-    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (on && !c->pinned && !c->loose && !c->app.empty()) m[c->app].push_back(c.get()); }
+    for (auto& c : v) { c->si = 0; c->gn = 1; if (c->pin) c->num = ++num <= 10 ? num : 0; else if (c->hit >= 0) c->gs = 0; else if (on && !c->pinned && !c->loose && !c->app.empty()) m[c->app].push_back(c.get()); }
     for (auto& g : m) for (size_t i = 0; i < g.second.size(); ++i) { g.second[i]->si = (int)i; g.second[i]->gn = (int)g.second.size(); }
 }
 // Puts the cards one below the other, centred; a stack has one place. The ones already on show glide to their new place.
-// A card the find field has left out (hit 0) takes no room, so the others close up around it; it keeps its place
-// until it is asked for again.
+// A window that a search has left out (hit 0) takes no room; it keeps its place until it is back.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
     float total = -gap; for (auto& c : v) if (!c->pinned && !c->si && !c->loose && c->hit != 0) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
     for (auto& c : v) if (!c->pinned && !c->si && !c->loose && c->hit != 0) { const float h = c->h / S; at[c->app] = c->y = (y + h / 2) * S; y += h + gap; }
@@ -204,7 +204,7 @@ static void WorkerMain() {
             CardSet add; for (size_t i = 0; i < mine.size(); ++i) if (!used[i]) { add.push_back(now[i]); change = true; } v.insert(q == kSetPin ? v.end() : v.begin(), add.begin(), add.end());   // new windows are on top
             for (size_t i = 0; i < mine.size(); ++i) { Card& c = *now[i]; const WinInfo& w = *mine[i]; const bool pd = q != kSetPin && isPin(w.h); if (pd != c.pinned) { c.pinned = pd; change = true; } if (!EqualRect(&c.rect, &w.r) || c.maximized != w.maximized || c.z != (int)i) { c.rect = w.r; c.maximized = w.maximized; c.z = (int)i; if (q < kMaxDesks) g_r.pic[q].stale = true; } c.desk = w.desk; if (c.app != w.app) { c.app = w.app; change = true; } }
             for (auto& c : v) if (c->closeAt && !c->stuck && NowMs() - c->closeAt > 2500) { c->stuck = true; c->closeAt = 0; change = true; }
-            Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? 16.f : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
+            for (auto& c : v) g_r.Rate(*c); Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? kPinGap : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
             if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; g_r.setH[q] = h; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
         };

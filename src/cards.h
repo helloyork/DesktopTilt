@@ -71,10 +71,10 @@ struct Card {
     std::shared_ptr<Carry> carry; float rx = 0, ry = 0; bool loose = false;
     int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
     // What a card made anew, for another title or picture, takes over from the one it replaces.
-    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; carry = o.carry; rx = o.rx; ry = o.ry; loose = o.loose; }
-    // The find field: hit is 0 when a search has left this window out, above 0 how well its name answers
-    // it, and -1 while nothing is being looked for. keyLow, keyIni: its name made ready for that, once.
-    int hit = -1; std::wstring keyLow, keyIni;
+    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; carry = o.carry; rx = o.rx; ry = o.ry; loose = o.loose; hit = o.hit; sought = o.sought; }
+    // The search: hit is 0 for a window that does not have what was typed, above 0 how well it fits, and -1 while nothing is looked for.
+    // keyLow, keyIni: its title made ready for that, once. sought: it has been left out before, so it fades in when it is back.
+    int hit = -1; std::wstring keyLow, keyIni; bool sought = false;
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -110,7 +110,8 @@ struct Painter {
             f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); ComPtr<IDWriteTextLayout> l;
             if (FAILED(p->dw->CreateTextLayout(s.c_str(), (UINT)s.size(), f.Get(), 1e5f, size * 2, &l))) return 0;
             DWRITE_TEXT_METRICS m{}; return l && SUCCEEDED(l->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0;
-        }        void Icon(IWICBitmap* b, float x, float y, float s) {
+        }
+        void Icon(IWICBitmap* b, float x, float y, float s) {
             if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
             if (FAILED(c->Initialize(b, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return;
             ComPtr<ID2D1Bitmap> d; if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(c.Get(), nullptr, &d))) rt->DrawBitmap(d.Get(), D2D1::RectF(x, y, x + s, y + s), 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);

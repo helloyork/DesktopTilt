@@ -1,5 +1,5 @@
-// The find field: what is typed, and which windows it keeps. Plain string work, done once per card for
-// the name and once per keystroke for the whole list, so it costs nothing worth measuring.
+// The search: which windows have what was typed in their title. Plain string work, done once per card for
+// the title and once per keystroke for the whole list, so it costs nothing worth measuring.
 #pragma once
 #include <algorithm>
 #include <string>
@@ -17,15 +17,16 @@ static wchar_t PinyinInitial(wchar_t ch) {
     int i = 22; while (i > 0 && code < kAt[i]) --i; return (wchar_t)kLetter[i];
 }
 
+static void Lower(std::wstring& s) { if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); }   // letters of every language
+
 // What is compared: the name in lower case, and its initials, the first letter of every word and the
 // pinyin initial of every Chinese character. "Visual Studio Code" leaves "vsc", "微信 WeChat" leaves "wxw":
 // what fits on a keyboard can reach a name that cannot be typed.
 static void FindKeys(const std::wstring& title, std::wstring& low, std::wstring& ini) {
-    low.clear(); ini.clear(); low.reserve(title.size() + 8); ini.reserve(title.size() + 8); bool word = true;
-    for (const wchar_t ch : title) {
-        const wchar_t c = ch >= L'A' && ch <= L'Z' ? wchar_t(ch - L'A' + L'a') : ch; low.push_back(c);
-        if (const wchar_t p = PinyinInitial(ch)) { ini.push_back(p); word = false; }
-        else if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) { if (word) ini.push_back(c); word = false; }
+    low = title; Lower(low); ini.clear(); ini.reserve(title.size() + 8); bool word = true;
+    for (const wchar_t c : low) {
+        if (const wchar_t p = PinyinInitial(c)) { ini.push_back(p); word = false; }
+        else if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || (c > 127 && c < 0x2E80 && IsCharAlphaW(c))) { if (word) ini.push_back(c); word = false; }
         else word = true;
     }
 }
