@@ -6,15 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- The animation frame rate can be set continuously from 1 to 360 frames per second under **Settings, Animation**. Zero follows the current display's refresh rate. Vertical sync stays on, so a value above the display's refresh rate is still limited by the display.
+- A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
 
 ### Changed
 
-- The menu of the tray icon has a look of its own: a dark, rounded panel, larger than the system's menu. The arrow keys, Enter and Esc work as before.
+- The menu of the tray icon has a new, dark design.
 
 ### Fixed
 
-- On Windows 10, the overview no longer drops to about 30 frames per second while certain windows are in front. When Windows holds its frames back, the overview takes the foreground for the time it is up, and then gives it back, unless you chose another window or desktop.
+- On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
 
 ## 0.4.0 - 2026-12-26
 

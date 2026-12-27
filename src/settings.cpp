@@ -156,7 +156,7 @@ static const NumItem kNums[] = {
     { "stagger_ms", {L"进入间隔", L"Entrance interval"}, {L"相邻卡片依次进入的时间间隔", L"Time between one card and the next"}, 0, 200, 2, Show::Ms },
     { "card_slide", {L"滑动距离", L"Slide distance"}, {L"", L""}, 0, 1000, 10, Show::Px },
     { "desk_ms", {L"切换时长", L"Switching duration"}, {L"", L""}, 60, 1500, 20, Show::Ms },
-    { "anim_max_fps", {L"动画最高帧率", L"Maximum animation frame rate"}, {L"0 为跟随当前显示器；拖动或按左右键可按 1 帧/秒调节，实际不超过显示器刷新率", L"0 follows the current display; use the slider or arrow keys to adjust in 1 fps steps, limited by the display refresh rate"}, 0, 360, 1, Show::FpsAuto },
+    { "anim_max_fps", {L"动画最高帧率", L"Maximum animation frame rate"}, {L"0 表示跟随显示器刷新率", L"0 follows the display's refresh rate"}, 0, 360, 1, Show::FpsAuto },
 #ifdef DESKTOPTILT_RECORDING
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
 #endif
