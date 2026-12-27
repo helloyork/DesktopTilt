@@ -170,12 +170,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (const int lay = g_layoutSave.exchange(-1); lay >= 0) { IniFile f; f.path = g_r.cfg.path; const char* v = lay ? "grid" : "tilt"; if (f.Load() && f.Get("layout") != v) { f.Set("layout", v); if (!f.Save()) Log(L"the layout could not be kept in the settings file"); } }   // the layout chosen in the view: the next time opens in it
         if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-    case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
-    case WM_MOUSEMOVE: { const bool in = Inside(h, l); g_over = in; g_mx = in ? GET_X_LPARAM(l) : -1; g_my = GET_Y_LPARAM(l); if (GetCapture() == h) { SetCursor(in && g_ownPtr ? nullptr : LoadCursorW(nullptr, IDC_ARROW)); if (!(w & MK_LBUTTON)) ReleaseCapture(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
+    case WM_SETCURSOR: g_over = g_ours = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
+    case WM_MOUSEMOVE: { const bool in = Inside(h, l); g_over = in; g_ours = true; g_mx = in ? GET_X_LPARAM(l) : -1; g_my = GET_Y_LPARAM(l); if (GetCapture() == h) { SetCursor(in && g_ownPtr ? nullptr : LoadCursorW(nullptr, IDC_ARROW)); if (!(w & MK_LBUTTON)) ReleaseCapture(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
     case WM_MOUSELEAVE: g_mx = -1; g_over = false; SetEvent(g_wake); return 0;
-    case WM_LBUTTONDOWN: if (g_visible) { Post(CMD_DOWN, GET_X_LPARAM(l), GET_Y_LPARAM(l)); SetCapture(h); } return 0;   // a card can be dragged from here on; everything else acts when the button is let go of
+    case WM_LBUTTONDOWN: if (g_visible) { Post(CMD_DOWN, GET_X_LPARAM(l), GET_Y_LPARAM(l)); SetCapture(h); g_held = true; } return 0;   // a card can be dragged from here on; everything else acts when the button is let go of
     case WM_LBUTTONUP: if (Inside(h, l)) Post(CMD_CLICK, GET_X_LPARAM(l), GET_Y_LPARAM(l)); ReleaseCapture(); return 0;
-    case WM_CAPTURECHANGED: Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
+    case WM_CAPTURECHANGED: g_held = false; Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
     case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
     case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); return 0;

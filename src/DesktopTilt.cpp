@@ -14,6 +14,7 @@
 #include <d3dcompiler.h>
 #include <deque>
 #include <functional>
+#include <magnification.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <shellscalingapi.h>
@@ -27,6 +28,7 @@
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "magnification.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "shcore.lib")
@@ -50,6 +52,7 @@ static std::atomic<bool> g_quit{false}, g_visible{false}, g_closing{false};
 static std::atomic<double> g_renderBeat{0}, g_uiBeat{0}, g_openedAt{0}, g_escUsed{0};   // g_escUsed: when Esc last did something other than close the view
 static std::atomic<int> g_mx{-1}, g_my{-1}; static std::atomic<bool> g_hand{false};
 static std::atomic<bool> g_over{false}, g_ownPtr{false};   // the mouse is over the view; the view draws the pointer itself
+static std::atomic<bool> g_ours{false}, g_held{false};   // the view has been asked for the pointer since it was last taken from another program; a button was pressed on the view and is still down
 static std::atomic<int> g_testHangRender{0}, g_testHangUi{0}; static int g_testHold = 0;   // g_testHold: frames held back as Windows does it, 1 until the view is in front, 2 always, 3 now and then
 static std::atomic<double> g_injectAt{0}; static bool g_testPlain = false;   // --align: nothing but the desktop
 // Which monitor the view opens on: the one with the mouse pointer, or always the primary one (open_on).
@@ -243,7 +246,7 @@ struct Renderer {
     bool OnAdapter() const { DXGI_ADAPTER_DESC1 d{}; return SUCCEEDED(adapter->GetDesc1(&d)) && d.AdapterLuid.LowPart == devOn.LowPart && d.AdapterLuid.HighPart == devOn.HighPart; }
     void DropDevice() {   // setM held
         dup.Reset(); rtv.Reset(); swap.Reset(); if (frameWait) CloseHandle(frameWait); frameWait = nullptr; mustWait = false; desk.Reset(); deskSrv.Reset(); under = Pic{}; for (auto& p : pic) p = Pic{};
-        for (int i = 0; i < 2; ++i) { blurT[i].Reset(); blurS[i].Reset(); blurR[i].Reset(); softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); ptr[i] = Pointer{}; } psCopy.Reset(); for (int i = 0; i < 8; ++i) { qd[i].Reset(); q0[i].Reset(); q1[i].Reset(); qbusy[i] = false; }
+        for (int i = 0; i < 2; ++i) { blurT[i].Reset(); blurS[i].Reset(); blurR[i].Reset(); softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); ptr[i] = Pointer{}; } theirs = Pointer{}; theirsIs = nullptr; psCopy.Reset(); for (int i = 0; i < 8; ++i) { qd[i].Reset(); q0[i].Reset(); q1[i].Reset(); qbusy[i] = false; }
         vs.Reset(); vsFull.Reset(); psMain.Reset(); psExact.Reset(); psBlur.Reset(); psBack.Reset(); psTurn.Reset(); cb.Reset(); smp.Reset(); blend.Reset(); rast.Reset(); IF_RECORDING(psRec.Reset(); recT.Reset(); recR.Reset(); sysPtr.clear();)
         for (int q = 0; q < kSets; ++q) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; selCard = nullptr; iconCap = nullptr; iconTried = false; for (auto& i : icon) i = Tex{}; for (auto& i : num) i = Tex{}; for (int i = 0; i < kMaxDesks; ++i) label[i] = wall[i] = Tex{};
         if (ctx) { ctx->ClearState(); ctx->Flush(); } ctx.Reset(); dev.Reset();   // the window can have one swap chain only: the old one has to be gone before the next is made
@@ -628,9 +631,21 @@ struct Renderer {
             p = {-1, -1}; return false; }
         p = {c.ptScreenPos.x - od.DesktopCoordinates.left, c.ptScreenPos.y - od.DesktopCoordinates.top}; return true;
     }
+    // While a window is dragged by its title bar onto the monitor with the view, the mouse is that program's and so is the pointer: the
+    // view cannot turn it off, and it would be in the captured desktop again. Then it is hidden for all programs, as a magnifier does it,
+    // until the button is let go of or the mouse leaves the view. Windows shows it again by itself if this process ends. The view draws
+    // what the other program has as its pointer, which says for a file whether it can be dropped.
+    bool ptrHid = false; Pointer theirs; HCURSOR theirsIs = nullptr;
+    void HidePointer(bool hide) { static const bool can = MagInitialize() != FALSE; if (hide == ptrHid || !can || !MagShowSystemCursor(!hide)) return; ptrHid = hide; dirty = true; }
+    void OthersPointer() {
+        CURSORINFO c{sizeof c}; if (!g_ownPtr || !GetCursorInfo(&c)) { if (ptrHid) HidePointer(false); return; } const bool in = PtInRect(&od.DesktopCoordinates, c.ptScreenPos) != FALSE;
+        if (ptrHid) { if (!in) g_over = false; if (!in || g_ours) { HidePointer(false); return; } }
+        else if (in && !g_held && c.hCursor && c.flags == CURSOR_SHOWING && ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000)) { g_ours = false; theirsIs = nullptr; HidePointer(true); if (ptrHid) g_over = true; }
+        if (ptrHid && c.hCursor && c.hCursor != theirsIs) { theirsIs = c.hCursor; theirs = Pointer{}; if (theirsIs != LoadCursorW(nullptr, IDC_ARROW)) PointerPicture(dev.Get(), theirsIs, theirs); dirty = true; }   // the arrow there is already, in the size for this monitor
+    }
     bool PointerDue() { POINT p; PointerPos(p); if (p.x == ptrAt.x && p.y == ptrAt.y) return false; ptrMoved = NowMs(); return true; }
     void DrawPointer() {
-        if (!PointerPos(ptrAt)) return; const Pointer& k = ptr[g_hand ? 1 : 0]; ctx->OMSetBlendState(blend.Get(), nullptr, ~0u); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); Bind(vs.Get(), psMain.Get(), nullptr);
+        if (!PointerPos(ptrAt)) return; const Pointer& k = ptrHid && theirs.srv ? theirs : ptr[g_hand ? 1 : 0]; ctx->OMSetBlendState(blend.Get(), nullptr, ~0u); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); Bind(vs.Get(), psMain.Get(), nullptr);
         Quad(Base(MakePlane(Pose{}, (float)W, (float)H, D), ptrAt.x - k.hx + k.w * .5f - W * .5f, ptrAt.y - k.hy + k.h * .5f - H * .5f, k.w * .5f, k.h * .5f, 0, 0, 6), k.srv.Get());
     }
 
@@ -961,6 +976,7 @@ struct Renderer {
     }
     void Hide() {
         GiveBack(); fgDone = false;
+        if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
@@ -1092,7 +1108,7 @@ struct Renderer {
         while (!g_quit) {
             if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
             for (;;) { Cmd c; { std::lock_guard<std::mutex> l(g_cmdM); if (g_cmds.empty()) break; c = g_cmds.front(); g_cmds.pop_front(); } if (c.id == CMD_QUIT) return; Handle(c); }
-            if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); EditDue(); NavDue(); Aim(); DragDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
+            if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); OthersPointer(); EditDue(); NavDue(); Aim(); DragDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest() || tileX[i].x != tileX[i].target; if (!dirty) dirty = !plus.Rest() || !plusHover.Rest() || plusX.x != plusX.target || gridS.x != gridS.target || bareS.x != bareS.target || iconS.x != iconS.target || joinS.x != joinS.target || gscroll.x != gscroll.target || lv.x != lv.target || lscroll.x != lscroll.target; if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f) || c->gx.x != c->gx.target || c->gy.x != c->gy.target || c->gw.x != c->gw.target || c->rdy.x != c->rdy.target || c->ox.x != c->ox.target || c->stk.x != c->stk.target || c->top.x != c->top.target; }
             if (dirty) {
                 if (animNext > 0 && animNext - period > NowMs()) { WaitUntil(animNext - period); continue; }   // one refresh ahead: that is when a frame starts
