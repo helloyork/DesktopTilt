@@ -120,7 +120,7 @@ static const KeyItem kKeys[] = {
     { "record_key", {L"开始或停止录制", L"Start or stop recording"}, {L"全局快捷键；也可通过托盘菜单操作", L"Global shortcut. Also available from the tray icon menu"}, Role::Global },
 #endif
 };
-enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, Mbps, Rate };
+enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, FpsAuto, Mbps, Rate };
 struct NumItem { const char *key; Txt title, detail; float lo, hi, step; Show show; };
 static const NumItem kNums[] = {
     { "a_scale", {L"缩放比例", L"Size"}, {L"", L""}, .3f, 1, .01f, Show::Percent },
@@ -156,6 +156,7 @@ static const NumItem kNums[] = {
     { "stagger_ms", {L"进入间隔", L"Entrance interval"}, {L"相邻卡片依次进入的时间间隔", L"Time between one card and the next"}, 0, 200, 2, Show::Ms },
     { "card_slide", {L"滑动距离", L"Slide distance"}, {L"", L""}, 0, 1000, 10, Show::Px },
     { "desk_ms", {L"切换时长", L"Switching duration"}, {L"", L""}, 60, 1500, 20, Show::Ms },
+    { "anim_max_fps", {L"动画最高帧率", L"Maximum animation frame rate"}, {L"0 为跟随当前显示器；拖动或按左右键可按 1 帧/秒调节，实际不超过显示器刷新率", L"0 follows the current display; use the slider or arrow keys to adjust in 1 fps steps, limited by the display refresh rate"}, 0, 360, 1, Show::FpsAuto },
 #ifdef DESKTOPTILT_RECORDING
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
 #endif
@@ -183,6 +184,7 @@ static std::wstring Said(const NumItem &n, float v) {
     case Show::Percent: { const float p = v * 100; _snwprintf_s(b, _TRUNCATE, std::fabs(p - std::round(p)) < .02f ? L"%.0f%%" : L"%.1f%%", p); break; }
     case Show::Bounce: if (v > .995f) return TR(L"无", L"None"); _snwprintf_s(b, _TRUNCATE, L"%.0f%%", (1 - v) * 100); break;
     case Show::Ms: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 毫秒", L"%.0f ms"), v); break; case Show::Px: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 像素", L"%.0f px"), v); break; case Show::Degree: _snwprintf_s(b, _TRUNCATE, L"%.0f°", v); break;
+    case Show::FpsAuto: if (v < .5f) return TR(L"跟随显示器", L"Follow display"); [[fallthrough]];
     case Show::Fps: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Mbps: _snwprintf_s(b, _TRUNCATE, L"%.0f Mbps", v); break; case Show::Rate: _snwprintf_s(b, _TRUNCATE, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: _snwprintf_s(b, _TRUNCATE, L"%.2f", v); } return b;
 }
 
@@ -298,7 +300,7 @@ struct Settings : Window {
           { Row *r = Line(s, TR(L"阵列布局的排列方式", L"Arrangement in the grid layout"), TR(L"按位置：窗口散开，大致留在桌面上原来的地方", L"By place: the windows spread out, each about where it is on the desktop")); auto *w = r->Set(new Segmented({ TR(L"按行", L"Rows"), TR(L"按位置", L"By place") }, 0, [this](int i) { Set("grid_arrange", i ? "place" : "rows"); })); Bind([w] { w->selected = g_ini.Get("grid_arrange") == "place" ? 1 : 0; }); all.push_back("grid_arrange"); } Switch(s, "group_windows"); all.push_back("group_windows");
           group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
           group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"阵列布局", L"Grid layout"), { "grid_scale", "grid_dim", "grid_backdrop", "grid_blur", "grid_gap", "grid_min_height" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
-        { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
+        { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"帧率", L"Frame rate"), { "anim_max_fps" }, all); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
 #ifdef DESKTOPTILT_RECORDING
         { auto *s = Page(Glyph(L"\uE714"), TR(L"录制", L"Recording")); KeyRow(s, "record_key"); Row *r = Line(s, TR(L"帧率", L"Frame rate")); const int now = atoi(g_ini.Get("record_fps").c_str()); std::vector<int> f{ 30, 60, 120 }; if (std::find(f.begin(), f.end(), now) == f.end()) f.push_back(now); std::sort(f.begin(), f.end()); std::vector<std::wstring> n; for (int x : f) n.push_back(std::to_wstring(x));
           auto *g = r->Set(new Segmented(n, 0, [this, f](int i) { Set("record_fps", std::to_string(f[(size_t)i])); })); Bind([g, f] { const auto i = std::find(f.begin(), f.end(), atoi(g_ini.Get("record_fps").c_str())); if (i != f.end()) g->selected = (int)(i - f.begin()); }); Number(s, "record_mbps");

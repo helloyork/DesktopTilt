@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## 0.4.2 - 2026-12-27
+
+### Added
+
+- The animation frame rate can be set continuously from 1 to 360 frames per second under **Settings, Animation**. Zero follows the current display's refresh rate. Vertical sync stays on, so a value above the display's refresh rate is still limited by the display.
+
 ## 0.4.0 - 2026-12-26
 
 ### Added
