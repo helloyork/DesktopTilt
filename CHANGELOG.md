@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The overview is no longer turned and out of place on a display that is set to portrait or upside down.
 - The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
 - Win+Tab, Tab goes to the window used before also when a window has opened behind the others, as that of a program that is slow to start while you go on in another window. Such a window counted as used when it opened, and not when you first went to it.
+- When Windows does not accept the scheduled task, Setup shows the error code it gave, also when that is the unspecific 0x80004005, and tells that apart from a Task Scheduler service that cannot be reached (#11).
 
 ## 0.3.0 - 2026-12-25
 
