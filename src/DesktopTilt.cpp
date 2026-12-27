@@ -50,7 +50,6 @@ static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSe
 
 static HWND g_hwnd; static HANDLE g_wake; static UINT g_hkMod, g_hkKey;
 static std::atomic<bool> g_quit{false}, g_visible{false}, g_closing{false};
-static std::atomic<bool> g_findOn{false};   // something has been typed: the hook shell.h keeps the keys for the field
 static std::atomic<double> g_renderBeat{0}, g_uiBeat{0}, g_openedAt{0}, g_escUsed{0};   // g_escUsed: when Esc last did something other than close the view
 static std::atomic<int> g_mx{-1}, g_my{-1}; static std::atomic<bool> g_hand{false};
 static std::atomic<bool> g_over{false}, g_ownPtr{false};   // the mouse is over the view; the view draws the pointer itself
@@ -90,7 +89,7 @@ struct Tune {
     float eye, aS, aX, aY, aYaw, bS, bX, bY, bYaw;
     float pinX, pinW, colX, colW, colH, colGap, colYaw, rowY, rowW, rowGap, rowPitch, fakeN;
     float radius, shadow, back, cardAlpha, hdrGain; bool live, exclude; int idleFps, cardMs, blockFs; bool ownPtr;
-    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
+    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef, search;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
     void Load(const Config& c) {
         enter = c.F("enter_ms", 520, 60, 5000); exit = c.F("exit_ms", 420, 60, 5000); damping = c.F("damping", 1, .4f, 1);
         stagger = c.F("stagger_ms", 38, 0, 500); card = c.F("card_ms", 460, 60, 5000); slide = c.F("card_slide", 200, -2000, 2000);
@@ -104,7 +103,7 @@ struct Tune {
         radius = c.F("corner_radius", 18, 0, 200); shadow = c.F("shadow", .5f, 0, 1); back = c.F("backdrop", .30f, 0, 1); cardAlpha = c.F("card_opacity", .96f, .1f, 1);
         hdrGain = c.F("hdr_card_gain", 1, .1f, 10); live = c.F("live", 1) != 0; exclude = c.F("exclude_from_capture", 1) != 0;
         gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place";
-        g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
+        g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0; search = c.S("keyboard", "navigate") == "search";
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
@@ -819,14 +818,14 @@ struct Renderer {
     // and the others come back as the field is emptied. The worker lays the column out the same way (LayoutSet,
     // worker.h), so nothing jumps back when it draws again.
     void FindType(int a) {
-        if (closing || !open) return;
+        if (!t.search || closing || !open || layout || drag) return;
         bool shut = false;
         { std::lock_guard<std::mutex> l(setM);   // the field is read from the other threads, so it changes under the lock they read it with
             if (a == -2) { if (query.empty()) shut = true; else query.clear(); }
             else if (a == -1) { if (query.empty()) return; query.pop_back(); }
             else if (a > 0) { if (query.size() >= 40) return; query.push_back((wchar_t)a); }
             else return;
-            if (!shut) { g_findOn = !query.empty(); ApplyFind(); if (!grid) Repack(); }
+            if (!shut) { ApplyFind(); if (!grid) Repack(); }
         }
         if (shut) { SetClosing(true); return; }   // Esc with nothing typed: the same as Esc
         barDirty = true; dirty = true;
@@ -1006,7 +1005,7 @@ struct Renderer {
         auto ease = [&](Spring& s, float w) { s.Step(dt, w); if (s.Rest(5e-4f, 5e-3f)) s.Snap(); else mv = true; }; ease(bareS, 30); ease(iconS, 14); ease(joinS, 30); ease(gscroll, 24); ease(lv, lv.target > .5f ? 15.f : 22.f); ease(lscroll, 24);
         for (int i = 0; i < kMaxDesks; ++i) { if (tileDelay[i] > 0) { mv = true; if ((tileDelay[i] -= ms) <= 0) { tileDelay[i] = 0; tile[i].target = 1; } } ease(tile[i], Spring::Omega(tile[i].target > .5f ? t.card : t.card * .6f)); ease(tileHover[i], 34); tileShade[i].target = drag ? 0 : tileHover[i].target; ease(tileShade[i], 16); tileHot[i].target = hotTile == i ? 1.f : 0.f; ease(tileHot[i], 34); }
         ease(plus, Spring::Omega(plus.target > .5f ? t.card : t.card * .6f)); ease(plusHover, 34); auto glide = [&](Spring& s) { s.Step(dt, Spring::Omega(t.card)); if (s.Rest(.05f, 2.f)) s.Snap(); else mv = true; }; for (auto& s : tileX) glide(s); glide(plusX);
-        findS.target = open && !closing ? 1.f : 0.f; ease(findS, 24); findA.target = query.empty() ? 0.f : 1.f; ease(findA, 30); findT.target = query.empty() ? 0.f : 1.f; ease(findT, 30);   // the pill comes with the view, and the desktops step back while something is typed
+        findS.target = t.search && open && !closing && !layout ? 1.f : 0.f; ease(findS, 24); findA.target = query.empty() ? 0.f : 1.f; ease(findA, 30); findT.target = query.empty() ? 0.f : 1.f; ease(findT, 30);   // the pill comes with the view, and the desktops step back while something is typed
         std::lock_guard<std::mutex> l(setM);
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else if (!(grid && closing && Homed(*c, q)) && !(q == kSetGone && Flying(*c))) c->in.target = 0;   // a window of the grid stays to be seen until it has landed
             ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
@@ -1045,7 +1044,7 @@ struct Renderer {
         for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
         plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow(); DropDrag();
         navWin = nullptr; navQ.clear(); pinPend = 0; pickPend = false; navAt = -1; ByKey(); byKey = holdNav = took = false;
-        query.clear(); g_findOn = false; findS = findA = findT = Spring{}; barDirty = true; barOf.clear(); barHits = barAll = -1;   // nothing is being looked for until something is typed
+        query.clear(); findS = findA = findT = Spring{}; barDirty = true; barOf.clear(); barHits = barAll = -1;   // nothing is being looked for until something is typed
         { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } mon = od.DesktopCoordinates; DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
         askWindows(); Backdrop(); g_visible = true; g_closing = false; g_openedAt = NowMs(); g_renderBeat = NowMs();
         Frame(false);   // identical to the screen, and already in the window when it appears
@@ -1057,7 +1056,7 @@ struct Renderer {
         if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
-        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); query.clear(); g_findOn = false; { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
+        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); query.clear(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
     }
@@ -1111,6 +1110,7 @@ struct Renderer {
         // second report of the same press is known by its number, not by the time between them, which grows when the PC is busy.
         case CMD_BACK: { if (c.a < 2) { if (c.t - backAt > 1000) backN[0] = backN[1] = backDone = 0; backAt = c.t; if (++backN[c.a] <= backDone) break; backDone = backN[c.a]; }
             if (drag) { DragEnd(); g_escUsed = NowMs(); break; }   // the card first
+            if (!closing && !query.empty()) { FindType(-2); g_escUsed = NowMs(); break; }   // then what was typed
             if (grid && !closing && !level.empty()) { std::lock_guard<std::mutex> l(setM); level.clear(); g_escUsed = NowMs(); } else close(true); break; }   // the second level first
         case CMD_PIN: if (!closing && !layout && t.pinDigits) { pinPend = c.a; PinDue(); } break;
         case CMD_FIND: FindType(c.a); break;   // a letter typed, -1 backspace, -2 Esc

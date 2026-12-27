@@ -173,7 +173,7 @@ static const SwitchItem kSwitches[] = {
     { "block_injected", {L"阻止第三方组件注入", L"Block third-party components"}, {L"避免 NVIDIA 等软件的叠加层干扰显示；更改后程序将自动重启", L"Keeps overlays such as NVIDIA's out. DesktopTilt restarts after a change"} },
 };
 static const char *kLanguages[] = { "auto", "zh", "en" };
-static const char *kOther[] = { "language", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on" };
+static const char *kOther[] = { "language", "keyboard", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on" };
 
 static std::string NumText(float v, float step) {   // as short as the step allows: 0.66, 0.435, 520
     char b[32]; const int d = step >= 1 ? 0 : step >= .05f ? 2 : 3; sprintf_s(b, "%.*f", d, v); std::string s = b; if (s.find('.') != std::string::npos) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s;
@@ -239,6 +239,7 @@ struct Settings : Window {
     void Language() { if (ZhFor(g_ini.Get("language")) != g_zh) relabel.Start(this, 400, [this] { if (capture || g_cap.box) return; relabel.Stop(); const bool zh = ZhFor(g_ini.Get("language")); if (zh == g_zh) return; const int page = nav->Selected(); toast->wake.Stop(); syncs.clear(); content->Remove(nav); content->Remove(toast); g_zh = zh; SetTextLocale(zh ? L"zh-CN" : L""); SetWindowTextW(hwnd, Title()); Build(); nav->Select(page); if (!g_ini.pending.empty()) Save(); content->InvalidateLayout(); Invalidate(); }); }
     void Sync() { Language(); for (auto &f : syncs) f(); if (content) content->InvalidateLayout(); Invalidate(); }
     static bool On(const char *key) { return atof(g_ini.Get(key).c_str()) != 0; }
+    static bool Searching() { return g_ini.Get("keyboard") == "search"; }   // the keys for the open overview are fixed then
 
     // ---- rows
     ScrollView *Page(Glyph icon, const wchar_t *name) { auto *s = nav->AddPage({ icon, name }, new ScrollView()); s->Add(new PageTitle(name)); return s; }
@@ -264,7 +265,7 @@ struct Settings : Window {
         w->onKey = [this, it, r](Key k) { std::string t; const std::wstring no = Refuse(*it, k, hwnd, t); if (!no.empty()) { r->Say(no); return; } r->Quiet(); if (it->role == Role::Global) g_ours.insert(t); Set(it->key, t); };
         auto *x = r->Add(new Button(L"", ButtonStyle::Subtle, nullptr)); x->glyph = glyph::kCancel; x->accessibleName = std::wstring(TR(L"清除：", L"Clear: ")) + it->title.get(); x->tips = TR(L"清除快捷键", L"Clear shortcut");
         x->onClick = [this, key, r] { if ((!strcmp(key, "hotkey") && !CanOpen(On("take_win_tab"), "", g_ini.Get("hotkey_spare"))) || (!strcmp(key, "hotkey_spare") && !CanOpen(On("take_win_tab"), g_ini.Get("hotkey"), ""))) { r->Say(TR(L"请至少保留一种打开概览的方式", L"Keep at least one way to open the overview")); return; } r->Quiet(); Set(key, ""); };
-        Bind([w, x, r, it] { w->value = g_ini.Get(it->key); r->Enable(it->role != Role::Hold || On("take_win_tab")); x->enabled = r->enabled && !w->value.empty(); }); return r;
+        Bind([w, x, r, it] { w->value = g_ini.Get(it->key); r->Enable(it->role == Role::Hold ? On("take_win_tab") : it->role != Role::View || !Searching()); x->enabled = r->enabled && !w->value.empty(); }); return r;
     }
     void Try(ScrollView *s) {
         Row *r = Line(s, TR(L"预览效果", L"Try it out"), TR(L"打开概览以查看当前设置；单击桌面预览或按 Esc 返回", L"Opens the overview with these settings. Select the desktop preview or press Esc to return")); r->Set(new Button(TR(L"预览", L"Preview"), ButtonStyle::Accent, [this, r] { Save(); HWND h = Program(); if (!h) { Start(); r->Say(TR(L"DesktopTilt 未运行，正在启动，请稍后重试", L"DesktopTilt was not running and is starting now. Try again in a moment")); return; } PostMessageW(h, WM_APP_COMMAND, kCommandToggle, 0); }));
@@ -290,13 +291,12 @@ struct Settings : Window {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
         { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
           s->Add(new Heading(TR(L"概览中的操作", L"In the overview")));
-          {   // the letters or the arrow keys: one of the two, and only what is picked here is written
-              Row *r = Line(s, TR(L"移动键", L"Move keys"), TR(L"用 W A S D 时字母用来操作窗口，用方向键时可以直接打字搜索窗口；切换时只改方向键，Q、E 等仍照下面的设置", L"With W A S D the letters work the windows and the arrow keys type; with the arrow keys it is the other way round. Q, E and the rest keep the shortcuts below"));
-              auto *w = r->Set(new DropDown({ TR(L"W A S D（默认）", L"W A S D (default)"), TR(L"方向键", L"Arrow keys") }, g_ini.Get("key_up") == "Up" ? 1 : 0, [this](int i) { auto put = [this](const char *k, const char *v) { if (g_ini.Get(k) != v) Set(k, v); }; put("key_up", i ? "Up" : "W"); put("key_down", i ? "Down" : "S"); put("key_left", i ? "Left" : "A"); put("key_right", i ? "Right" : "D"); }));
-              Bind([w] { w->selected = g_ini.Get("key_up") == "Up" ? 1 : 0; }); }
-          for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k); Switch(s, "pin_digits");
+          { Row *r = Line(s, TR(L"键盘操作方式", L"Keyboard"), L""); auto *w = r->Set(new Segmented({ TR(L"导航优先", L"Navigate"), TR(L"搜索优先", L"Search") }, 0, [this](int i) { Set("keyboard", i ? "search" : "navigate"); }));   // a setting of its own: the keys below stay as they are, for when it is changed back
+            Bind([w, r] { const bool q = Searching(); w->selected = q ? 1 : 0; r->detail = q ? TR(L"输入以查找窗口，方向键选择，[ 和 ] 切换桌面", L"Type to find a window; [ and ] change the desktop") : TR(L"使用下方的快捷键；选择“搜索优先”后可直接输入以查找窗口", L"Uses the shortcuts below; with Search, you type to find"); }); }
+          for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k);
+          { Row *r = Switch(s, "pin_digits"); Bind([r] { r->detail = Searching() ? TR(L"在概览中按住 Win 键，再按 1 到 9 和 0", L"Hold down Win in the overview and press 1 to 9 or 0") : TR(L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"); }); }
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
-          Reset(s, { "take_win_tab", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
+          Reset(s, { "take_win_tab", "keyboard", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
           { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); }

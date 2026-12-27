@@ -37,31 +37,39 @@ static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
 // Shift is let go of: what is sent from in here arrives before the key that is being looked at, so sent as Win goes down it
 // would come before Win and change nothing.
 static void Filler() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); }   // an unused key: after it, letting go of Win does not open Start, nor a lone Shift change the language of the input method
-// ---- typing into the find field. The keys are taken on their way to the window behind, since the view never has the
-// keyboard: nothing typed ends up in it, and the focused window keeps its title bar as it is. Ctrl, Alt and Win keep
-// what they do, and a key the view has a use for keeps that use while nothing has been typed, so nothing is lost.
-static const int kNavKeys = 8; static Key g_navKey[kNavKeys];
-static wchar_t TypedChar(const KBDLLHOOKSTRUCT& k) {   // what a key would put in a name, or 0
-    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0; const UINT v = k.vkCode;
-    if (v >= 'A' && v <= 'Z') return (wchar_t)(shift ? v : v - 'A' + 'a'); if (v >= '0' && v <= '9') return (wchar_t)v;
-    if (v == VK_SPACE) return L' '; if (v == VK_OEM_MINUS) return shift ? L'_' : L'-'; if (v == VK_OEM_PERIOD) return L'.'; if (v == VK_OEM_COMMA) return L','; if (v == VK_OEM_2) return L'/'; if (v == VK_OEM_1) return L';'; if (v == VK_OEM_7) return L'\''; if (v == VK_OEM_4) return L'['; if (v == VK_OEM_6) return L']'; if (v == VK_OEM_5) return L'\\';
-    return 0;
+// ---- The keyboard is used in one of two ways, "keyboard" in the settings file. navigate: keys of their own work the view (key_up and so
+// on), and nothing is typed. search: what the keys type goes into the search, and the keys that are left for the view are always the same:
+// the arrows, Enter, Tab, and [ and ] for the desktops. It is a setting of its own, so the keys somebody has chosen stay as they are.
+static const int kNavKeys = 8; static Key g_navKey[kNavKeys]; static std::atomic<bool> g_search{false};
+// What a key types with the keyboard layout of the window in front, which is the one in use. 0: nothing. -1: nothing yet, an accent for
+// the next letter. It is asked in a way that leaves the keyboard as it is (4; Windows 10 1607).
+static int TypedChar(UINT vk, UINT scan, bool shift, bool altGr) {
+    BYTE s[256] = {}; if (shift) s[VK_SHIFT] = s[VK_LSHIFT] = 0x80; if (altGr) s[VK_CONTROL] = s[VK_LCONTROL] = s[VK_MENU] = s[VK_RMENU] = 0x80; if (GetKeyState(VK_CAPITAL) & 1) s[VK_CAPITAL] = 1;
+    wchar_t c[8] = {}; const int n = ToUnicodeEx(vk, scan, s, c, 8, 4, GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr))); return n < 0 ? -1 : n > 0 && c[0] >= L' ' && c[0] != 0x7F ? c[0] : 0;
 }
+// True: a key of the search, not to be passed on. again: it is still down from before.
+static bool SearchKey(UINT vk, UINT scan, bool shift, bool altGr, bool again) {
+    if (vk == VK_BACK) { Post(CMD_FIND, -1); return true; } const int c = TypedChar(vk, scan, shift, altGr); if (!c) return false;
+    if (c == L'[' || c == L']') { if (!again) Post(CMD_STEP, c == L'[' ? -1 : 1); } else if (c > 0) Post(CMD_FIND, c); return true;   // the characters, not two places on the keyboard: where they take AltGr, AltGr it is
+}
+// Taken on the way to the window behind, as the view does not have the keyboard. A key that was taken as it went down is taken until it
+// is up again, also when the view has gone meanwhile: Enter kept down would go on in the window that was chosen. If its way up was
+// missed, that ends by itself (a key repeats after a second at the latest). Ctrl, Alt and Win keep what they do.
 static bool Typed(const KBDLLHOOKSTRUCT& k, bool down) {
-    if (!g_visible || g_closing) return false;
-    auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
-    if (on(VK_CONTROL) || on(VK_MENU) || on(VK_LWIN) || on(VK_RWIN)) return false;
-    const UINT v = k.vkCode; const bool find = g_findOn;
-    if (find) {   // something is typed: the keys that work the field, and everything else that can be part of a name
-        if (v == VK_RETURN) { if (down) Post(CMD_PICK, 0); return true; }   // Enter: the one the field is on
-        if (v == VK_BACK) { if (down) Post(CMD_FIND, -1); return true; }
-        if (v == VK_ESCAPE) { if (down) Post(CMD_FIND, -2); return true; }
-    } else {      // nothing typed: the view's own keys, and Esc. Backspace goes nowhere: not to the window behind
-        if (v == VK_ESCAPE || v == VK_RETURN || v == VK_TAB || v == VK_BACK) return v == VK_BACK;
-        for (int i = 0; i < kNavKeys; ++i) if (g_navKey[i].vk == v) return false;
-    }
-    const wchar_t c = TypedChar(k); if (!c) return false;
-    if (down) Post(CMD_FIND, (int)c); return true;
+    static double mine[256] = {}; const UINT v = k.vkCode & 255; const double now = NowMs(); const bool again = mine[v] > 0 && now - mine[v] < 1100, up = g_visible && !g_closing;
+    if (!down) { mine[v] = 0; return again; } if (again && (!up || v == VK_RETURN)) { mine[v] = now; return true; } mine[v] = 0; if (!g_search || !up) return false;
+    auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; }; const bool altGr = on(VK_RMENU) && on(VK_LCONTROL) && !on(VK_LMENU) && !on(VK_RCONTROL);
+    if (on(VK_LWIN) || on(VK_RWIN) || (!altGr && (on(VK_CONTROL) || on(VK_MENU)))) return false;
+    if (v == VK_RETURN) Post(CMD_PICK, 0, 1); else if (v != VK_DELETE && v != VK_HOME && v != VK_END && !SearchKey(v, k.scanCode, on(VK_SHIFT), altGr, again)) return false;   // Delete, Home and End do nothing here, and nothing to the window behind either
+    mine[v] = now; return true;
+}
+// The same keys as hotkeys, for the moment before the view is up, when the hook leaves them alone. (While a window run as administrator
+// is in front of a DesktopTilt that is not, neither gets a single key. That is so with the keys of navigate as well.)
+static const int HK_TYPE = 1024;   // and the next 511: the key, and 256 more with Shift
+static void TypeKeys(bool on) {
+    static std::vector<int> have; if (!on) { for (int i : have) UnregisterHotKey(g_hwnd, i); have.clear(); return; } if (!have.empty()) return;
+    auto take = [&](UINT v) { for (UINT s : {0u, 256u}) if (RegisterHotKey(g_hwnd, HK_TYPE + v + s, s ? MOD_SHIFT : 0, v)) have.push_back(HK_TYPE + v + s); };
+    for (UINT v = 'A'; v <= 'Z'; ++v) take(v); for (UINT v = '0'; v <= '9'; ++v) take(v); for (UINT v = VK_NUMPAD0; v <= VK_DIVIDE; ++v) take(v); for (UINT v = VK_OEM_1; v <= VK_OEM_3; ++v) take(v); for (UINT v = VK_OEM_4; v <= VK_OEM_8; ++v) take(v); for (UINT v : {VK_SPACE, VK_BACK, VK_OEM_102}) take(v);
 }
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     static bool win = false, hold = false; static DWORD held = 0; static int steps = 0, lone = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
@@ -73,15 +81,15 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
         return CallNextHookEx(nullptr, code, w, l); }
     if (lone) { const bool shift = k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT; if (!shift) { if (down) lone = 0; } else if (down) lone = 2; else Filler(); }
     const Key hk[2] = {g_holdKey[0], g_holdKey[1]};
+    if (Typed(*k, down)) return 1;
     // Win kept down and a digit: a pinned window. The taskbar, whose keys these are otherwise, does not get them while the view is
-    // up. Without Win the digits go to the find field, or are hotkeys (NavKeys) when nothing is typed.
+    // up. Without Win the digits are hotkeys (NavKeys), or typed.
     if (static DWORD digit = 0; k->vkCode >= '0' && k->vkCode <= '9' && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) {
         if (!down) { if (digit != k->vkCode) return CallNextHookEx(nullptr, code, w, l); digit = 0; return 1; } if (digit == k->vkCode) return 1;
         const bool up = (g_visible && !g_closing) || (hold && !g_visible && NowMs() - at < 1000);   // or on its way
         if (!g_pinDigits || !up || !(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU) || on(VK_SHIFT)) return CallNextHookEx(nullptr, code, w, l);
         digit = k->vkCode; Filler(); PostMessageW(g_hwnd, WM_APP_HOLD, 3, digit == '0' ? 10 : digit - '0'); return 1;
     }
-    if (Typed(*k, down)) return 1;   // a key that may be part of a window's name
     if (k->vkCode != VK_TAB && k->vkCode != hk[0].vk && k->vkCode != hk[1].vk) return CallNextHookEx(nullptr, code, w, l);
     if (!down) { if (held != k->vkCode) return CallNextHookEx(nullptr, code, w, l); held = 0; return 1; } if (held == k->vkCode) return 1;
     if (!(on(VK_LWIN) || on(VK_RWIN)) || on(VK_CONTROL) || on(VK_MENU)) return CallNextHookEx(nullptr, code, w, l);
@@ -121,11 +129,11 @@ static bool Hook(bool on) {   // true: it is there
 // Up, down, left, right, choose, choose or leave, the desktop on the left and on the right, and the layout key unless it is a lone
 // Shift: plain keys, so only while the view is up and not on its way back.
 static const int HK_PIN = 64;   // and the next nine
-static bool g_navOn = false;   // kNavKeys and g_navKey are declared above the hook: what is typed needs them
+static bool g_navOn = false;
 static void NavKeys(bool on) {   // those for the desktops first: a key that is set for two things stays theirs
     if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
     for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
-    static bool pins = false; if (on ? g_pinDigits.load() : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && g_pinDigits;   // one that is a key above already stays that
+    static bool pins = false; const bool digits = g_pinDigits && !g_search; if (on ? digits : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && digits; TypeKeys(on && g_search);   // one that is a key above already stays that
 }
 // The view goes in front of everything when it opens, but the taskbar can come back in front of it later: explorer keeps it behind a
 // full-screen window and brings it to the front again when that one is no longer on screen, as after a switch to another desktop (#6). Windows
@@ -161,7 +169,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     if (m == g_shellMsg && m) { if ((w & 0x7FFF) == HSHELL_WINDOWACTIVATED) g_recent.Look(); return 0; }
     switch (m) {
-    case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
+    case WM_HOTKEY: if (w >= HK_TYPE) { const UINT v = ((UINT)w - HK_TYPE) & 255; if (g_search) SearchKey(v, MapVirtualKeyW(v, MAPVK_VK_TO_VSC), w >= HK_TYPE + 256, false, false); } else if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_BACK, w ? 2 : 1); return 0;   // w: Win by itself, not Esc
@@ -212,6 +220,7 @@ static void SetupKeys(const Config& c) {
     const std::string lay = kWidgets ? c.S("layout_key", "Shift") : "";
     g_layTap = LoneMod(lay); g_layKey = {}; if (!g_layTap && !lay.empty() && !ParseKey(lay, g_layKey.mod, g_layKey.vk)) { g_layKey = {}; bad += "layout_key "; }
     const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}, {"key_desk_left", "Q"}, {"key_desk_right", "E"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
+    g_search = c.S("keyboard", "navigate") == "search"; if (g_search) { const UINT fixed[kNavKeys] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_TAB}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = {0, fixed[i]}; }
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
     std::wstring hook; bool ok = false; std::string tried;
     g_pinDigits = c.F("pin_digits", 1) != 0; g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
@@ -241,7 +250,7 @@ static void CheckSettings() {
     if (g_uiCfg.Reload()) {
         auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
         if (differs("language")) { g_zh = ZhFor(g_uiCfg.S("language", "auto")); Tray(NIM_MODIFY); }
-        bool keys = false; for (const char* k : {"take_win_tab", "pin_digits", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
+        bool keys = false; for (const char* k : {"keyboard", "take_win_tab", "pin_digits", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
         if (differs("block_injected")) again = true;
     }
     if (!again IF_RECORDING(|| g_rec.Busy())) return; again = false;
@@ -297,7 +306,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
-    g_uiCfg.Reload(); SetupKeys(g_uiCfg);
+    g_uiCfg.Reload(); if (has(L"--find")) { g_uiCfg.kv["keyboard"] = "search"; g_r.t.search = true; } SetupKeys(g_uiCfg);
     IF_RECORDING(g_rec.done = RecordingEnded;)
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
     g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
