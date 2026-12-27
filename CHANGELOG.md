@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).
 - The taskbar no longer comes back in front of the overview after switching away from a desktop with a full-screen window (#6).
+- The overview is no longer turned and out of place on a display that is set to portrait or upside down.
+- The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
 
 ## 0.3.0 - 2026-12-25
 
