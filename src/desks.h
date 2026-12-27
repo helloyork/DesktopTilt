@@ -48,14 +48,17 @@ static bool BringToFront(HWND h) {
 // After a switch the shell hands the focus to a window there, a little later. Switching on before that
 // has happened makes it arrive late and pull the user back to the desktop in between.
 static void LetFocusSettle() {
-    int calm = 0; for (const double s = NowMs(); calm < 2 && NowMs() - s < 150;) { Sleep(8); HWND f = GetForegroundWindow(); DWORD c = 0; if (f) DwmGetWindowAttribute(f, DWMWA_CLOAKED, &c, sizeof c); calm = f && !c ? calm + 1 : 0; }
+    int calm = 0; for (const double s = NowMs(); calm < 2 && NowMs() - s < 150;) { Sleep(8); HWND f = GetForegroundWindow(); DWORD c = 0; if (f) DwmGetWindowAttribute(f, DWMWA_CLOAKED, &c, sizeof c); calm = f && f != g_hwnd && !c ? calm + 1 : 0; }
+}
+// The window in front on this desktop, less those that are leaving it, or the desktop itself.
+template <class F> static HWND TopHere(F left) {
+    for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!w.minimized && !left(w.h)) return GetLastActivePopup(w.h); return FindWindowW(L"Progman", nullptr);
 }
 // Windows leaves the keyboard with a window that is moved away, and what is typed would go to another desktop. The next one here
 // gets it, or the desktop itself.
 static void PassFocus(const std::vector<HWND>& gone) {
     auto left = [&](HWND h) { return std::find(gone.begin(), gone.end(), h) != gone.end(); }; const HWND f = GetForegroundWindow(); if (!f || !left(GetAncestor(f, GA_ROOTOWNER))) return;
-    HWND to = nullptr; for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!w.minimized && !left(w.h)) { to = GetLastActivePopup(w.h); break; } if (!to) to = FindWindowW(L"Progman", nullptr);
-    INPUT none{INPUT_MOUSE}; for (int i = 0; i < 3; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(to); for (int k = 0; k < 10; ++k) { if (GetForegroundWindow() != f) return; Sleep(5); } } Log(L"the keyboard stays with a window that was moved away");
+    const HWND to = TopHere(left); INPUT none{INPUT_MOUSE}; for (int i = 0; i < 3; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(to); for (int k = 0; k < 10; ++k) { if (GetForegroundWindow() != f) return; Sleep(5); } } Log(L"the keyboard stays with a window that was moved away");
 }
 // That a window has really gone
 // there is asked for: the shell may say yes and leave it.

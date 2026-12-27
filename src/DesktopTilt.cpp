@@ -35,7 +35,7 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD IF_RECORDING(, WM_APP_REC), WM_APP_FG };
+enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD IF_RECORDING(, WM_APP_REC) };
 // The layout chosen in the view, to be kept in the settings file by the UI thread: 0 tilt, 1 grid, -1 nothing to keep. Not a
 // window message, which any program could send.
 static std::atomic<int> g_layoutSave{-1};
@@ -50,7 +50,7 @@ static std::atomic<bool> g_quit{false}, g_visible{false}, g_closing{false};
 static std::atomic<double> g_renderBeat{0}, g_uiBeat{0}, g_openedAt{0}, g_escUsed{0};   // g_escUsed: when Esc last did something other than close the view
 static std::atomic<int> g_mx{-1}, g_my{-1}; static std::atomic<bool> g_hand{false};
 static std::atomic<bool> g_over{false}, g_ownPtr{false};   // the mouse is over the view; the view draws the pointer itself
-static std::atomic<int> g_testHangRender{0}, g_testHangUi{0};
+static std::atomic<int> g_testHangRender{0}, g_testHangUi{0}; static int g_testHold = 0;   // g_testHold: frames held back as Windows does it, 1 until the view is in front, 2 always, 3 now and then
 static std::atomic<double> g_injectAt{0}; static bool g_testPlain = false;   // --align: nothing but the desktop
 // Which monitor the view opens on: the one with the mouse pointer, or always the primary one (open_on).
 static std::atomic<bool> g_atPointer{true};
@@ -182,7 +182,6 @@ struct Renderer {
     std::vector<DeskInfo> desks; int deskN = 1, curDesk = 0, live = 0, backDesk = 0, swSeq = 0; double swT = 0; HWND selected = nullptr; std::shared_ptr<Card> selCard;
     double last = 0, carry = 0, lastRender = 0; Session sess; bool dirty = false; std::wstring dumpNext;
     double animNext = 0; HANDLE paceTimer = nullptr;   // anim_max_fps: when the next animated frame is to be seen, 0 when nothing holds it back
-    HWND fgSaved = nullptr; bool fgHeld = false;
 
     // ---- setup
     // What Windows composes the desktop of this monitor in. linear: advanced color is on, that is FP16 scRGB; with HDR, and also
@@ -812,7 +811,7 @@ struct Renderer {
         else {
             i = dir > 0 ? 0 : n - 1;
             if (tab && dir > 0) {   // like Alt+Tab: the window used before this one. One just chosen may still be on its way to the front
-                const HWND cur = Recent::Root(NowMs() - chosenAt < 600 ? chosen : GetForegroundWindow()); int at = -1; auto find = [&](auto f) { for (int k = 0; k < n && at < 0; ++k) if (f(Recent::Root(v[k]->hwnd))) at = k; };
+                const HWND cur = Recent::Root(NowMs() - chosenAt < 600 ? chosen : InFront()); int at = -1; auto find = [&](auto f) { for (int k = 0; k < n && at < 0; ++k) if (f(Recent::Root(v[k]->hwnd))) at = k; };
                 for (HWND h : g_recent.Get()) if (h != cur && at < 0) find([&](HWND r) { return r == h; }); find([&](HWND r) { return r != cur; }); if (at >= 0) i = at;
             }
         }
@@ -941,7 +940,6 @@ struct Renderer {
     std::function<void()> askWindows, dropWindows;
     void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
     bool Open(const Cmd& c) {
-        ReleaseForeground();
         sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; place = t.placeDef; Log(L"settings reloaded"); }
         if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
@@ -962,7 +960,7 @@ struct Renderer {
         sess.shown = NowMs(); last = NowMs(); carry = 0; return true;
     }
     void Hide() {
-        ReleaseForeground();
+        GiveBack(); fgDone = false;
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
@@ -988,37 +986,43 @@ struct Renderer {
         ComPtr<IWICImagingFactory> fac; CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)); ComPtr<IWICStream> st; ComPtr<IWICBitmapEncoder> en; ComPtr<IWICBitmapFrameEncode> fr; if (!fac) return; fac->CreateStream(&st); if (FAILED(st->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) return;
         fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &en); en->Initialize(st.Get(), WICBitmapEncoderNoCache); en->CreateNewFrame(&fr, nullptr); fr->Initialize(nullptr); fr->SetSize(w, h); WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; fr->SetPixelFormat(&pf); fr->WritePixels(h, w * 3, (UINT)o.size(), o.data()); fr->Commit(); en->Commit();
     }
-    bool ClaimForeground() {
-        if (fgHeld) return true;
-        const HWND fg = GetForegroundWindow();
-        if (!fg || fg == g_hwnd) return false;
-        DWORD_PTR r = 0;
-        if (SendMessageTimeoutW(g_hwnd, WM_APP_FG, 0, 0, SMTO_ABORTIFHUNG, 200, &r) && r) {
-            fgSaved = fg; fgHeld = true;
-            Log(L"foreground window holds frames back: took the foreground for the animation");
-            return true;
-        }
-        return false;
-    }
-    void ReleaseForeground() {
-        if (!fgHeld) return;
-        fgHeld = false;
-        if (fgSaved && IsWindow(fgSaved)) {
-            DWORD_PTR r = 0;
-            SendMessageTimeoutW(g_hwnd, WM_APP_FG, 1, (LPARAM)fgSaved, SMTO_ABORTIFHUNG, 200, &r);
-        }
-        fgSaved = nullptr;
-    }
     double Gap() const { return 1000. / t.animFps; }   // with anim_max_fps set: from one animated frame to the next
     // Until then, or until there is something to do. The ordinary wait ends on a tick of the system clock, up to 16 ms late.
     void WaitUntil(double when) {
         const double ms = std::min(when - NowMs(), 100.); if (ms <= 0) return; LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(ms * 10000); const HANDLE h[] = {g_wake, paceTimer};
         if (paceTimer && SetWaitableTimer(paceTimer, &due, 0, nullptr, nullptr, FALSE)) WaitForMultipleObjects(2, h, FALSE, 200); else WaitForSingleObject(g_wake, (DWORD)std::ceil(ms));
     }
+    // ---- the foreground
+    // With some windows in front, Windows 10 takes only some 30 frames a second from a window that is not, whatever the display could
+    // show. In front itself, the view gets them all. So it goes there for the time it is up, but for that reason only: four frames in a
+    // row have to be late by the wait for Windows, not by the drawing and not by anim_max_fps, and if most of the next ten are late with
+    // the view in front, too, the window from before gets the foreground back and is left alone for ten minutes.
+    HWND fgWas = nullptr, fgNot = nullptr; double fgAt = 0, fgNotAt = -1e9; int lateN = 0, inN = 0, inLate = 0; bool fgDone = false;   // fgAt: when the view asked for it, 0 when it has not. inN, inLate: the frames since then, and how many were late. fgDone: not again in this opening
+    HWND InFront() const { const HWND h = GetForegroundWindow(); return fgAt && h == g_hwnd ? fgWas : h; }
+    void Late(bool anim, bool late) {
+        lateN = late ? lateN + 1 : 0; const double now = NowMs();
+        if (fgAt) {
+            if (now - fgAt < 150) return;   // it takes a moment
+            if (GetForegroundWindow() != g_hwnd) { fgDone = swT < fgAt; fgAt = 0; lateN = 0; }   // refused, or another window came to the front. After a switch of desktops that is one over there, and it may be asked again
+            else if (closing && main.x < .1f) GiveBack();   // its title bar is as it was before the picture lands
+            else if (anim && inN < 10 && (inLate += late, ++inN) == 10 && inLate > 7) { Log(L"in front the frames are late all the same: the foreground goes back"); fgNot = fgWas; fgNotAt = now; GiveBack(); fgDone = true; }
+            return;
+        }
+        if (lateN < 4 || fgDone || closing || live < 0 || now - chosenAt < 1000) return;
+        const HWND f = GetForegroundWindow(); if (!f || f == g_hwnd || (f == fgNot && now - fgNotAt < 600000)) return;
+        INPUT none{INPUT_MOUSE}; SendInput(1, &none, sizeof none); SetForegroundWindow(g_hwnd); fgWas = f; fgAt = now; inN = inLate = 0; Log(L"Windows holds the frames back: the view takes the foreground");   // the mouse event: see BringToFront
+    }
+    // Only if the view still has it, and nothing was chosen meanwhile: that window is on its way to the front. The one from before may
+    // have been closed or minimised, or be on another desktop, where it would take the user along; then it is the next one here.
+    void GiveBack() {
+        if (!fgAt) return; const double at = fgAt; fgAt = 0; lateN = 0; if (chosenAt > at || GetForegroundWindow() != g_hwnd) return;
+        DWORD away = 0; const bool here = IsWindow(fgWas) && IsWindowVisible(fgWas) && !IsIconic(fgWas) && (FAILED(DwmGetWindowAttribute(fgWas, DWMWA_CLOAKED, &away, sizeof away)) || !away);
+        SetForegroundWindow(here ? GetLastActivePopup(fgWas) : TopHere([](HWND) { return false; }));
+    }
     void Frame(bool anim) {
-        if (anim && !fgHeld && last > 0 && NowMs() - last > std::max(20.0, period * 1.8))
-            ClaimForeground();
-        if (mustWait && frameWait) { WaitForSingleObjectEx(frameWait, 200, TRUE); mustWait = false; }
+        const double w = NowMs(); if (mustWait && frameWait) { WaitForSingleObjectEx(frameWait, 200, TRUE); mustWait = false; }
+        if (g_testHold && anim && (g_testHold == 2 || (g_testHold == 1 && GetForegroundWindow() != g_hwnd) || (g_testHold == 3 && qn % 4 == 0))) while (NowMs() - lastRender < 33) Sleep(1);
+        { const double n = NowMs(), since = n - lastRender; Late(anim, anim && n - w > 1 && since > std::max(20., .5 * period + (t.animFps > 0 ? std::max(period, Gap()) : period)) && (sess.gpu.empty() || sess.gpu.back() * 2 < since)); }
         const double a = NowMs(); if (g_testHangRender) Sleep(INFINITE);
         const int q = qn++ & 7; bool tq = false; if (qbusy[q]) { D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; UINT64 x0, x1; if (ctx->GetData(qd[q].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(q0[q].Get(), &x0, 8, 1) == S_OK && ctx->GetData(q1[q].Get(), &x1, 8, 1) == S_OK) { qbusy[q] = false; if (!dj.Disjoint && dj.Frequency) sess.gpu.push_back(float((x1 - x0) * 1000.0 / dj.Frequency)); } }
         if (!qbusy[q]) { tq = true; ctx->Begin(qd[q].Get()); ctx->End(q0[q].Get()); }

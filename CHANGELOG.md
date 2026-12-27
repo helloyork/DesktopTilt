@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The menu of the tray icon has a look of its own: a dark, rounded panel, larger than the system's menu. The arrow keys, Enter and Esc work as before.
 
+### Fixed
+
+- On Windows 10, the overview no longer drops to about 30 frames per second while certain windows are in front. When Windows holds its frames back, the overview takes the foreground for the time it is up, and then gives it back, unless you chose another window or desktop.
+
 ## 0.4.0 - 2026-12-26
 
 ### Added
