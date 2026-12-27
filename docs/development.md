@@ -171,12 +171,21 @@
 - 登录时桌面可能还没准备好，预热每 2 秒重试一次。
 - 很偏的一种情况：名字被别的程序占着时改 `block_injected`，重启出来的新进程会让位给正在退出的旧进程，结果两个都没了，要手动再打开。
 
+## 分支
+
+`master` ← `develop` ← 各自的本地分支（2026-12-26 起）。
+
+- 改动在自己的本地分支上做，从 `develop` 切出，做完合并回 `develop`，不直接进 `master`。
+- `master` 只从 `develop` 来：发版就是一个从 `develop` 到 `master` 的 PR。
+- 修好 issue 的提交，说明最后写 `Fixes #N.`。GitHub 只在提交进入默认分支 `master` 时关闭 issue，所以要到发版才会关；压缩合并时别丢掉这一行。
+
 ## 发布
 
-1. 改 `src\version.h`，在 `CHANGELOG.md` 里加这一版的一节，标题写 `## X.Y.Z - 日期`。发布说明写在 `docs\release-notes\X.Y.Z.md`。
+1. 在 `develop` 上改 `src\version.h`，在 `CHANGELOG.md` 里加这一版的一节，标题写 `## X.Y.Z - 日期`。发布说明写在 `docs\release-notes\X.Y.Z.md`。
 2. 提交后运行 `package.ps1`：全部重新编译、跑 `--check`，把安装程序改名放进 `dist\`，旁边是校验值和发布说明。工作区有没提交的改动、版本号对不上，都会停下。
 3. 用 `dist\` 里的那个文件跑 `test\setup.ps1`。发布的必须是测过的同一个文件，测完不要重新编译。
-4. 打标签 `vX.Y.Z`，建 GitHub release，上传 `dist\` 里的安装程序和 `SHA256SUMS.txt`。
+4. 开 `develop` 到 `master` 的 PR 并合并。
+5. 在 `master` 上打标签 `vX.Y.Z`，建 GitHub release，上传 `dist\` 里的安装程序和 `SHA256SUMS.txt`。
 
 第三方许可在 `bin\licenses.txt`，会装到程序旁边，在设置 → 关于里能打开。升级 micula 时一起改版本号。
 
