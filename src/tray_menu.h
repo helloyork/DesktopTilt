@@ -265,7 +265,7 @@ static void Pick(int row) {
 
 static void MoveHighlight(int step) {
     if (g_rows.empty()) return;
-    int at = g_hot;
+    int at = g_hot < 0 && step < 0 ? 0 : g_hot;   // nothing chosen yet: up starts from the last one
     for (size_t n = 0; n < g_rows.size(); ++n) {
         at = ((at + step) % static_cast<int>(g_rows.size()) + static_cast<int>(g_rows.size())) %
              static_cast<int>(g_rows.size());
@@ -339,7 +339,8 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_KEYDOWN:
         if (w == VK_ESCAPE) Close(true);
         else if (w == VK_UP) MoveHighlight(-1);
-        else if (w == VK_DOWN || w == VK_TAB) MoveHighlight((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
+        else if (w == VK_DOWN) MoveHighlight(1);
+        else if (w == VK_TAB) MoveHighlight((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
         else if (w == VK_HOME) {
             g_hot = -1;
             MoveHighlight(1);
@@ -347,7 +348,6 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_hot = static_cast<int>(g_rows.size());
             MoveHighlight(-1);
         } else if (w == VK_RETURN && g_hot >= 0) Pick(g_hot);
-        else return 0;
         return 0;
     case WM_DESTROY:
         g_hwnd = nullptr;
@@ -355,37 +355,6 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     default:
         return DefWindowProcW(h, m, w, l);
-    }
-}
-
-static bool KeyMessage(UINT m, WPARAM w) {
-    if (!g_open || (m != WM_KEYDOWN && m != WM_SYSKEYDOWN)) return false;
-    switch (w) {
-    case VK_ESCAPE:
-        Close(true);
-        return true;
-    case VK_UP:
-        MoveHighlight(-1);
-        return true;
-    case VK_DOWN:
-        MoveHighlight(1);
-        return true;
-    case VK_TAB:
-        MoveHighlight((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
-        return true;
-    case VK_HOME:
-        g_hot = -1;
-        MoveHighlight(1);
-        return true;
-    case VK_END:
-        g_hot = static_cast<int>(g_rows.size());
-        MoveHighlight(-1);
-        return true;
-    case VK_RETURN:
-        if (g_hot >= 0) Pick(g_hot);
-        return true;
-    default:
-        return false;
     }
 }
 

@@ -135,7 +135,6 @@ static bool Inside(HWND h, LPARAM l) { RECT r; const POINT p{GET_X_LPARAM(l), GE
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     if (m == g_shellMsg && m) { if ((w & 0x7FFF) == HSHELL_WINDOWACTIVATED) g_recent.Look(); return 0; }
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && traymenu::KeyMessage(m, w)) return 0;
     switch (m) {
     case WM_HOTKEY: if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
