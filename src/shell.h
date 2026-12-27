@@ -53,6 +53,8 @@ static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
     else if (k.vkCode == VK_SPACE) key = alt_switch::Key::Space;
     else if (!down && (k.vkCode == VK_MENU || (k.vkCode == VK_LMENU && !on(VK_RMENU)) || (k.vkCode == VK_RMENU && !on(VK_LMENU)))) key = alt_switch::Key::LastAltUp;
     else if (k.vkCode == VK_CONTROL || k.vkCode == VK_LCONTROL || k.vkCode == VK_RCONTROL || k.vkCode == VK_LWIN || k.vkCode == VK_RWIN) key = alt_switch::Key::ConflictingModifier;
+    // Alt was let go of where this is not called, as at a UAC prompt or on the lock screen: the view goes, and the keys are the windows' again.
+    if (gesture.busy() && key != alt_switch::Key::LastAltUp && !on(VK_MENU) && !(k.flags & LLKHF_ALTDOWN) && gesture.event(alt_switch::Key::LastAltUp, false, false, false, false, false).action == Action::Commit) PostMessageW(g_hwnd, WM_APP_ALT, static_cast<WPARAM>(Action::Cancel), 1);
     if (down && (k.vkCode == VK_MENU || k.vkCode == VK_LMENU || k.vkCode == VK_RMENU) && !on(VK_MENU)) gesture.fresh_alt();
     // Windows does not see the Tab that is taken here, only Alt and Shift: by themselves those change the language of the input
     // method, when one of them is let go of. So another key comes in between, every time.
