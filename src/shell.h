@@ -45,6 +45,12 @@ static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
     alt_switch::Key key = alt_switch::Key::Other;
     if (k.vkCode == VK_TAB) key = alt_switch::Key::Tab;
     else if (k.vkCode == VK_ESCAPE) key = alt_switch::Key::Escape;
+    else if (k.vkCode == VK_LEFT) key = alt_switch::Key::Left;
+    else if (k.vkCode == VK_RIGHT) key = alt_switch::Key::Right;
+    else if (k.vkCode == VK_UP) key = alt_switch::Key::Up;
+    else if (k.vkCode == VK_DOWN) key = alt_switch::Key::Down;
+    else if (k.vkCode == VK_RETURN) key = alt_switch::Key::Enter;
+    else if (k.vkCode == VK_SPACE) key = alt_switch::Key::Space;
     else if (!down && (k.vkCode == VK_MENU || (k.vkCode == VK_LMENU && !on(VK_RMENU)) || (k.vkCode == VK_RMENU && !on(VK_LMENU)))) key = alt_switch::Key::LastAltUp;
     else if (k.vkCode == VK_CONTROL || k.vkCode == VK_LCONTROL || k.vkCode == VK_RCONTROL || k.vkCode == VK_LWIN || k.vkCode == VK_RWIN) key = alt_switch::Key::ConflictingModifier;
     if (down && (k.vkCode == VK_MENU || k.vkCode == VK_LMENU || k.vkCode == VK_RMENU) && !on(VK_MENU)) gesture.fresh_alt();

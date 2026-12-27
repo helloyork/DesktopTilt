@@ -10,7 +10,8 @@ int main() {
     check(g.event(Key::Tab,true,false,false,false,true),false,Action::None);
     check(g.event(Key::Tab,true,true,false,false,true),true,Action::Begin);
     assert(g.busy());
-    check(g.event(Key::Tab,true,true,false,false,true),true,Action::None);
+    check(g.event(Key::Tab,true,true,false,false,true),true,Action::Step); // auto-repeat
+    check(g.event(Key::Tab,true,true,true,false,true),true,Action::Step,-1);
     check(g.event(Key::Tab,false,true,false,false,true),true,Action::None);
     check(g.event(Key::Tab,true,true,true,false,true),true,Action::Step,-1);
     check(g.event(Key::LastAltUp,false,false,false,false,true),false,Action::Commit);
@@ -51,5 +52,19 @@ int main() {
     g.fresh_alt();
     check(g.event(Key::Escape,false,true,false,false,true),true,Action::None);
     check(g.event(Key::LastAltUp,false,false,false,false,true),false,Action::None);
+    check(g.event(Key::Left,true,false,false,false,true),false,Action::None);
+    check(g.event(Key::Left,false,false,false,false,true),false,Action::None);
+    check(g.event(Key::Tab,true,true,false,false,true),true,Action::Begin);
+    check(g.event(Key::Tab,false,true,false,false,true),true,Action::None);
+    check(g.event(Key::Left,true,false,false,false,true),true,Action::Horizontal,-1);
+    check(g.event(Key::Left,true,false,false,false,true),true,Action::Horizontal,-1);
+    check(g.event(Key::Down,true,false,false,false,true),true,Action::Vertical,1);
+    check(g.event(Key::Enter,true,false,false,false,true),true,Action::Commit);
+    check(g.event(Key::Enter,true,false,false,false,true),true,Action::None);
+    check(g.event(Key::LastAltUp,false,false,false,false,true),false,Action::None);
+    check(g.event(Key::Left,false,false,false,false,true),true,Action::None);
+    check(g.event(Key::Down,false,false,false,false,true),true,Action::None);
+    check(g.event(Key::Enter,false,false,false,false,true),true,Action::None);
+    check(g.event(Key::Space,true,false,false,false,true),false,Action::None);
     std::cout << "alt-switch gesture tests passed\n";
 }

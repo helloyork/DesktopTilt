@@ -150,7 +150,7 @@ static void WorkerMain() {
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
         const bool alt = g_altView; if (alt) pins.clear();
         auto ws = ListWindows(dl.current, [&](HWND h) { if (alt) return dl.current; GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; }); const bool stacks = g_r.t.group && !alt;
-        if (alt) { const auto recent = g_recent.Get(); auto rank = [&](HWND h) { return std::find(recent.begin(), recent.end(), Recent::Root(h)) - recent.begin(); }; std::stable_sort(ws.begin(), ws.end(), [&](const WinInfo& a, const WinInfo& b) { return rank(a.h) < rank(b.h); }); }
+        if (alt) g_recent.Sort(ws);
         // As in Task View, the windows of this monitor; the pinned ones wherever they are. Places are counted from its corner.
         { const HMONITOR here = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST); for (auto& w : ws) { w.here = alt || MonitorFromWindow(w.h, MONITOR_DEFAULTTONEAREST) == here; OffsetRect(&w.r, -mon.left, -mon.top); } }
         if (stacks) { bool hurry; { std::lock_guard<std::mutex> l(g_r.setM); hurry = !g_r.setReady[std::clamp(dl.current, 0, n - 1)]; } name(ws, hurry); }
@@ -173,6 +173,7 @@ static void WorkerMain() {
             CardSet add; for (size_t i = 0; i < mine.size(); ++i) if (!used[i]) { add.push_back(now[i]); change = true; } v.insert(q == kSetPin ? v.end() : v.begin(), add.begin(), add.end());   // new windows are on top
             for (size_t i = 0; i < mine.size(); ++i) { Card& c = *now[i]; const WinInfo& w = *mine[i]; const bool pd = q != kSetPin && isPin(w.h); if (pd != c.pinned) { c.pinned = pd; change = true; } if (!EqualRect(&c.rect, &w.r) || c.maximized != w.maximized || c.z != (int)i) { c.rect = w.r; c.maximized = w.maximized; c.z = (int)i; if (q < kMaxDesks) g_r.pic[q].stale = true; } c.desk = w.desk; if (c.app != w.app) { c.app = w.app; change = true; } }
             for (auto& c : v) if (c->closeAt && !c->stuck && NowMs() - c->closeAt > 2500) { c->stuck = true; c->closeAt = 0; change = true; }
+            if (alt) { CardSet ordered = now; for (auto& c : v) if (c->missing) ordered.push_back(c); if (ordered != v) change = true; v = std::move(ordered); }
             Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? 16.f : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
             if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; g_r.setH[q] = h; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;

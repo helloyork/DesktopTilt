@@ -66,6 +66,7 @@ struct Recent {
     void Used(HWND h) { if (!(h = Root(h))) return; std::lock_guard<std::mutex> l(m); w.erase(std::remove(w.begin(), w.end(), h), w.end()); w.push_front(h); if (w.size() > 64) w.pop_back(); }
     void Look() { Used(GetForegroundWindow()); }
     std::deque<HWND> Get() { std::lock_guard<std::mutex> l(m); return w; }
+    void Sort(std::vector<WinInfo>& ws) { const auto recent = Get(); auto rank = [&](HWND h) { return std::find(recent.begin(), recent.end(), Root(h)) - recent.begin(); }; std::stable_sort(ws.begin(), ws.end(), [&](const WinInfo& a, const WinInfo& b) { return rank(a.h) < rank(b.h); }); }
 };
 static Recent g_recent;
 #include "desks.h"
@@ -1013,16 +1014,20 @@ struct Renderer {
                 if (open && !g_altView) return;
                 if (open) Hide();
                 g_altView = true;
-                if (!Open(c)) { g_altView = false; grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); return; }
+                if (!Open(c)) { g_altView = false; grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0);
+                    auto ws = ListWindows(0, [](HWND) { return 0; }); g_recent.Sort(ws); if (c.b < 0) std::reverse(ws.begin(), ws.end()); const HWND cur = Recent::Root(GetForegroundWindow());
+                    for (auto& w : ws) if (Recent::Root(w.h) != cur) { g_desks.Front(w.h); break; } return; }
                 PostMessageW(g_hwnd, WM_APP_STATE, 1, 0);
             }
             if (!open || !g_altView || closing) return;
             if (action == Action::Begin || action == Action::Step) c = {CMD_NAV, c.b, 1, c.t};
+            else if (action == Action::Horizontal) c = {CMD_SIDE, c.b, 0, c.t};
+            else if (action == Action::Vertical) c = {CMD_NAV, c.b, 0, c.t};
             else if (action == Action::Commit) c = {CMD_PICK, 1, 0, c.t};
             else if (action == Action::Cancel) c = {CMD_CLOSE, 0, 0, c.t};
             else return;
         }
-        if (g_altView && (c.id == CMD_LAYOUT || c.id == CMD_STEP || c.id == CMD_DESKADD || c.id == CMD_DESKDEL || c.id == CMD_PIN || c.id == CMD_DESK)) return;
+        if (g_altView && (c.id == CMD_LAYOUT || c.id == CMD_STEP || c.id == CMD_DESKADD || c.id == CMD_DESKDEL || c.id == CMD_PIN || c.id == CMD_DESK || c.id == CMD_DOWN || c.id == CMD_DRAGEND)) return;
         if (!open) { if (c.id == CMD_TOGGLE) { if (Open(c)) { PostMessageW(g_hwnd, WM_APP_STATE, 1, 0); Aim(); } else PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); } return; }
         auto close = [&](bool x) { SetClosing(x); };
         if (drag) switch (c.id) {   // while a card is with the mouse, all else waits. Whatever takes the view away or changes the desktop puts it back
