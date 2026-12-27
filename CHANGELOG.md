@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).
+- When Windows does not accept the scheduled task, Setup shows the error code it gave, also when that is the unspecific 0x80004005, and tells that apart from a Task Scheduler service that cannot be reached (#11).
 
 ## 0.3.0 - 2026-12-25
 
