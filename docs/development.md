@@ -177,6 +177,7 @@
 
 - 改动在自己的本地分支上做，从 `develop` 切出，做完合并回 `develop`，不直接进 `master`。
 - `master` 只从 `develop` 来：发版就是一个从 `develop` 到 `master` 的 PR。
+- GitHub 上有规则守着 `master`：不能直接推送、强推或删除，只能走 PR，而且必须通过检查「master 只接受 develop / develop only」（`.github\workflows\develop-only.yml`），来自别的分支的 PR 会是红的。改检查的名字时，规则里也要一起改。
 - 修好 issue 的提交，说明最后写 `Fixes #N.`。GitHub 只在提交进入默认分支 `master` 时关闭 issue，所以要到发版才会关；压缩合并时别丢掉这一行。
 
 ## 发布
