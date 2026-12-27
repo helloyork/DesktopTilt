@@ -180,7 +180,8 @@ struct Renderer {
     // curDesk: where the view is going. live: the desktop the captured picture shows, -1 while a
     // switch is under way and it could be either.
     std::vector<DeskInfo> desks; int deskN = 1, curDesk = 0, live = 0, backDesk = 0, swSeq = 0; double swT = 0; HWND selected = nullptr; std::shared_ptr<Card> selCard;
-    double last = 0, carry = 0, lastRender = 0, animNext = 0; Session sess; bool dirty = false; std::wstring dumpNext;
+    double last = 0, carry = 0, lastRender = 0; Session sess; bool dirty = false; std::wstring dumpNext;
+    double animNext = 0; HANDLE paceTimer = nullptr;   // anim_max_fps: when the next animated frame is to be seen, 0 when nothing holds it back
     HWND fgSaved = nullptr; bool fgHeld = false;
 
     // ---- setup
@@ -969,8 +970,8 @@ struct Renderer {
         PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
     }
-    void Report() {
-        if (sess.f.size() < 3) return; std::vector<double> iv; int over = 0; for (size_t i = 1; i < sess.f.size(); ++i) if (sess.f[i].anim && !sess.f[i].gap && sess.f[i - 1].anim) { double d = sess.f[i].start - sess.f[i - 1].start; iv.push_back(d); if (d > 1.5 * period) ++over; }
+    void Report() {   // usual: the longest a frame stays when none is late
+        if (sess.f.size() < 3) return; std::vector<double> iv; int over = 0; const double usual = t.animFps > 0 ? std::max(1., std::ceil(Gap() / period - .01)) * period : period; for (size_t i = 1; i < sess.f.size(); ++i) if (sess.f[i].anim && !sess.f[i].gap && sess.f[i - 1].anim) { double d = sess.f[i].start - sess.f[i - 1].start; iv.push_back(d); if (d > usual + .5 * period) ++over; }
         if (iv.empty()) return; std::sort(iv.begin(), iv.end()); Log(L"cycle: hotkey->first present %.1f ms (dup %.1f, capture %.1f), %zu animated frames, interval median %.2f p99 %.2f max %.2f ms, %d late; windows known after %.0f ms, a picture of each after %.0f ms", sess.firstPresent - sess.hotkey, sess.dupReady - sess.hotkey, sess.captured - sess.hotkey, iv.size(), iv[iv.size() / 2], iv[(size_t)(iv.size() * .99)], iv.back(), over, sess.winAt ? sess.winAt - sess.hotkey : -1., sess.picAt ? sess.picAt - sess.hotkey : -1.);
     }
     void SaveDump(const std::wstring& path) {
@@ -1008,6 +1009,12 @@ struct Renderer {
         }
         fgSaved = nullptr;
     }
+    double Gap() const { return 1000. / t.animFps; }   // with anim_max_fps set: from one animated frame to the next
+    // Until then, or until there is something to do. The ordinary wait ends on a tick of the system clock, up to 16 ms late.
+    void WaitUntil(double when) {
+        const double ms = std::min(when - NowMs(), 100.); if (ms <= 0) return; LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(ms * 10000); const HANDLE h[] = {g_wake, paceTimer};
+        if (paceTimer && SetWaitableTimer(paceTimer, &due, 0, nullptr, nullptr, FALSE)) WaitForMultipleObjects(2, h, FALSE, 200); else WaitForSingleObject(g_wake, (DWORD)std::ceil(ms));
+    }
     void Frame(bool anim) {
         if (anim && !fgHeld && last > 0 && NowMs() - last > std::max(20.0, period * 1.8))
             ClaimForeground();
@@ -1018,8 +1025,8 @@ struct Renderer {
         if (sess.firstPresent && t.live && dup) { const int r = Capture(0, false); (void)r; }   // the newest desktop there is
         if (sess.firstPresent) Pictures(grid && !closing && main.x < .98f ? 4 : 2);   // the windows of the grid wait for their pictures
         if (anim) { const double now = NowMs(); double el = now - last + carry; last = now; double step = std::max(1, (int)std::lround(el / period)) * period; if (el < 0) step = el + period;   // a whole refresh ahead already: another monitor refreshes faster and Windows takes the frames at its pace. From here on as fast as time passes
-            carry = std::clamp(el - step, -period, period); const double paced = t.animFps > 0 ? 1000.0 / t.animFps + period : 0.0, limit = (std::max)({ 60.0, period * 2.0, paced });
-            if (step > limit) { step = std::max(1, (int)(limit / period)) * period; carry = 0; } dirty = Step(float(step / 1000)); }
+            carry = std::clamp(el - step, -period, period); const double most = animNext > 0 ? std::max(60., Gap() + period) : 60;   // frames that are far apart on purpose take long steps
+            if (step > most) { step = std::max(1, (int)(most / period)) * period; carry = 0; } dirty = Step(float(step / 1000)); }
         Draw(); if (tq) { ctx->End(q1[q].Get()); ctx->End(qd[q].Get()); qbusy[q] = true; }
         if (!dumpNext.empty()) { SaveDump(dumpNext); dumpNext.clear(); }
         IF_RECORDING(if (g_rec.Wants()) { ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); RecordPicture(bb.Get()); recNew = recFresh = true; })
@@ -1027,12 +1034,7 @@ struct Renderer {
         if (!sess.firstPresent) { sess.firstPresent = e; sess.firstId = id; } else if (!sess.moveId && main.x > 0) sess.moveId = id;
         DXGI_FRAME_STATISTICS fs; if (SUCCEEDED(swap->GetFrameStatistics(&fs)) && (sess.s.empty() || sess.s.back().id != fs.PresentCount)) sess.s.push_back({fs.PresentCount, fs.PresentRefreshCount, QpcToMs(fs.SyncQPCTime.QuadPart)});
         sess.f.push_back({a, c - a, e, main.x, id, anim, rested}); rested = false; lastRender = e; g_renderBeat = NowMs();
-        if (!anim || t.animFps <= 0) animNext = 0;
-        else {
-            const double target = 1000.0 / t.animFps;
-            if (animNext <= 0.0 || animNext < lastRender) animNext = lastRender + target;
-            else animNext += target;
-        }
+        if (!anim || t.animFps <= 0) animNext = 0; else animNext = animNext > 0 && lastRender - animNext < Gap() ? animNext + Gap() : lastRender + Gap();   // from one due time to the next, so that a cap between two divisors of the refresh rate is met on average
     }
     void Handle(const Cmd& c) {
         IF_RECORDING(if (c.id == CMD_REC) { ToggleRecording(); return; })
@@ -1081,6 +1083,7 @@ struct Renderer {
     }
     void Loop() {
         DWORD ti = 0; AvSetMmThreadCharacteristicsW(L"Games", &ti); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        paceTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         Warm(); int again = 30;   // started at sign-in, there may be no desktop to capture yet
         while (!g_quit) {
             if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
@@ -1088,11 +1091,8 @@ struct Renderer {
             if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); EditDue(); NavDue(); Aim(); DragDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest() || tileX[i].x != tileX[i].target; if (!dirty) dirty = !plus.Rest() || !plusHover.Rest() || plusX.x != plusX.target || gridS.x != gridS.target || bareS.x != bareS.target || iconS.x != iconS.target || joinS.x != joinS.target || gscroll.x != gscroll.target || lv.x != lv.target || lscroll.x != lscroll.target; if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f) || c->gx.x != c->gx.target || c->gy.x != c->gy.target || c->gw.x != c->gw.target || c->rdy.x != c->rdy.target || c->ox.x != c->ox.target || c->stk.x != c->stk.target || c->top.x != c->top.target; }
             if (dirty) {
-                if (t.animFps > 0 && animNext > 0) {
-                    const double wait = animNext - period - NowMs();
-                    if (wait > 0) { WaitForSingleObject(g_wake, (DWORD)std::ceil((std::min)(wait, 100.0))); continue; }
-                }
-                if (NowMs() - last > 100) { last = NowMs() - period; carry = 0; }
+                if (animNext > 0 && animNext - period > NowMs()) { WaitUntil(animNext - period); continue; }   // one refresh ahead: that is when a frame starts
+                if (NowMs() - last > 100 + (animNext > 0 ? Gap() : 0)) { last = NowMs() - period; carry = 0; }
                 Frame(true);
                 if (closing && Landed() && g_hold != 2) Hide();
                 continue;
