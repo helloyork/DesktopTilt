@@ -849,7 +849,7 @@ struct Renderer {
     void SetClosing(bool x) { if (x && !closing && g_altView && main.x < .5f) main = Spring{}; closing = x; g_closing = x; PostMessageW(g_hwnd, WM_APP_NAV, !x, 0); }   // the letters go back to the window at once
     // The window comes to the front underneath while the desktop flies back. If it is gone by now, look again.
     void Choose(const Card& k) {
-        if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
+        if (!IsWindow(k.hwnd)) { WorkSoon(); if (g_altView) SetClosing(true); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
     }
     void Pick(bool leave, bool key) {   // leave: with nothing chosen, go back. key: a key of its own, not Win let go of: that one opens a stack first, and also takes what the mouse is on, once it has been moved there; Tab only if it took over from the keys
         std::shared_ptr<Card> k; if (!(leave && layout)) { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; if (!k && key && !byKey && hotCard && hotCard->hwnd && (leave ? took : Moved())) k = hotCard; if (k && key && grid && level.empty() && k->gn > 1) { OpenLevel(k->app); return; } }
