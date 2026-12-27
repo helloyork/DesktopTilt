@@ -67,6 +67,7 @@
 ## 实现要点
 
 - 覆盖窗口设 `WDA_EXCLUDEFROMCAPTURE`，再用 Desktop Duplication 持续抓整屏，没有黄框，抓不到自己。
+- 概览开着时任务栏可能重新盖到上面（`StayInFront`、`WatchOrder`，issue #6）：桌面上有全屏窗口时，explorer 把任务栏压在它下面；切到没有全屏窗口的桌面，explorer 又把任务栏提到最前，而概览只在打开时置顶一次。所以概览开着时听系统的叠放顺序变化事件（`EVENT_OBJECT_REORDER`，桌面窗口发的），任务栏到了前面就把概览放回去，虚拟机里两毫秒左右，不抢焦点。只管任务栏，不和别的置顶窗口争，否则两边会没完没了。日志里有 `the taskbar came in front of the view`。
 - 自己每次 Present 都会让系统再送来一帧「整屏变脏」；按次数抵消掉，停住且内容没变时一帧都不画。
 - 回程的弹簧瞄准终点外 0.3% 处、到终点即停，省掉最后一个像素的长尾巴。
 - 切换虚拟桌面走外壳的私有接口（`src\vdesk.h`），由单独的线程调用（`src\desks.h`），explorer 卡住也不影响动画。没有系统的滑动动画，滑动是自己画的。
@@ -190,7 +191,7 @@
 
 概念验证 2026-12-23 通过。曾用名 recede、StepBack，2026-12-23 改为 DesktopTilt。
 
-- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、新建和关闭、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，真鼠标新建和关闭桌面是 `test\deskclicks.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`（特别版，先 `Deploy -Keys -Recording`），以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，阵列布局的键盘（单按 Win、Win+Shift、四个方向、Q 和 E；ini 要是 `layout = tilt`）是 `vdprobe grid`，快速连按是 `vdprobe quick`，改键位是 `test\keys.ps1`，Tab 是 `vdprobe leave`，设置程序是 `test\settings.ps1`（用 UI Automation 操作界面；`Deploy` 会把它也放进去；特别版同样能跑，多查录制的几项）（都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（特别版，先 `Deploy -Keys -Recording`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
+- **没有用户要求，不要在主机上运行**：主机只编译，运行测试用虚拟机 `D:\tmp\desktop-recede-vm\recede.vmx`（断网，60 Hz）。驱动函数在 `test\vm.ps1`，回归测试是 `test\safety.ps1`（卡死、崩溃、Esc、全屏、热键冲突、FP16 通路），虚拟桌面是 `test\desks.ps1`（逐个切、连点、新建和关闭、系统快捷键、接口不可用、外壳卡死），真鼠标点击是 `test\mouse.ps1`，真鼠标新建和关闭桌面是 `test\deskclicks.ps1`，录制（刚启动就录、录制中改分辨率、录制中退出）是 `test\record.ps1`（特别版，先 `Deploy -Keys -Recording`），以管理员身份按键、点卡片是 `test\admin.ps1`，关窗口、固定、键盘和按住 Win 的手势是 `vdprobe manage`，阵列布局的键盘（单按 Win、Win+Shift、四个方向、Q 和 E；ini 要是 `layout = tilt`）是 `vdprobe grid`，快速连按是 `vdprobe quick`，任务栏有没有跑到概览前面是 `vdprobe taskbar`（普通的 `Deploy`；每种切换桌面的办法，有没有全屏窗口、任务栏是否自动隐藏各一遍，约 70 秒；加 `shot` 只切一次、停 10 秒，好从外面截图），改键位是 `test\keys.ps1`，Tab 是 `vdprobe leave`，设置程序是 `test\settings.ps1`（用 UI Automation 操作界面；`Deploy` 会把它也放进去；特别版同样能跑，多查录制的几项）（都要先 `Deploy -Keys`；同时只跑一个，会互相抢键盘），Win+Tab 和自动录一段演示是 `test\demo.ps1`（特别版，先 `Deploy -Keys -Recording`；其余脚本按的是 Ctrl+Alt+D，`Deploy` 会替它们改好 ini）。点卡片是 `test\cards.ps1`（被挡住、最小化、别的桌面、带对话框、窗口已关闭，加 `-Admin` 测管理员权限的窗口）。后三个要先 `build.ps1 vdprobe`，把 `obj\vdprobe.exe` 也放进虚拟机。
 - 聚合和数字键的测试是 `vdprobe groups`，也可以只跑一段：`vdprobe groups tilt`、`mouse`（鼠标和键盘混用）、`pins`、`grid`、`back`（右键、Esc、单按 Win 各退一步）、`many`（十二个窗口），每段半分钟左右；要先 `Deploy -Keys -Groups`。屏幕必须是 2560×1440，不是就直接报 FAIL：VMware 会让虚拟机的分辨率跟着它自己的窗口变，再开一台虚拟机时就可能变，之后鼠标全都点偏。它会把别的窗口先藏起来，跑完放回。其余的测试默认没有聚合（`Deploy` 会把 `group_windows` 改成 0），因为它们开的窗口都是同一个程序的。
 - Windows 10 用另一台虚拟机 `D:\Program\VM\vmware\desktop-tilt-vmw10\desktop-tilt-vmw10.vmx`（22H2，2560×1440，断网，自动登录）：先设 `$env:DT_VM = '10'`，`test\vm.ps1` 和用到它的脚本就都换成它，不设仍是 Windows 11 那台。`RunG <程序> <参数> <秒>` 在虚拟机桌面上运行 `C:\r` 里的程序，到时间就结束它，免得 vmrun 一直等。`vdprobe keep N` 把桌面减到 N 个（`make N` 是加到 N 个）。
 - 两个会话同时测两台虚拟机时，各自把 `$env:TEMP` 指到自己的文件夹：`Deploy` 和 `wheel.ps1` 在主机上用固定的文件名，会互相盖掉。
@@ -203,5 +204,6 @@
 - 预览里多一个鼠标、右上角弹 NVIDIA 提示，这两个现象只在主机上出现过，虚拟机里复现不了；对应的 `own_pointer`、`block_injected` 要在主机上确认效果。
 - 只在主显示器上显示；多显示器没测过。
 - 虚拟机里测试时要知道的：`PSG -I` 每跑一次，桌面上就多一个终端窗口，跑完又没了，阵列布局会跟着重排，所以“先截图找位置、下一个脚本再点”行不通，要点卡片就在同一个脚本里量好再点。`vdprobe` 的测试窗口不一定在最前（不是前台的程序开的窗口排在后面），要靠它俩顺序的测试先用 `Front` 提到最前。`vdprobe manage` 和 `vdprobe quick` 要桌面上没有别的窗口，为截图开的记事本、画图不关就会一片 FAIL。主机上 `bin\DesktopTilt.exe` 正在运行时链接会报 LNK1104：不要去停它，把同样的编译命令的输出改到 `obj\stage` 再放进虚拟机。虚拟机里动过鼠标以后，`--align` 会多出 144 个像素的差，就是鼠标指针那一块，不是没对齐；`test\safety.ps1` 的 FP16 那一段紧跟在“热键被占用”后面，右下角的通知还在时也会报出一块差，单独跑是干净的。覆盖窗口对抓屏不可见，虚拟机里自己截图（`CopyFromScreen`）看不到概览，要用 `Shot` 从外面截。
+- 切换桌面后的一秒多里，explorer 有一个看不见的窗口（`XamlExplorerHostIslandWindow`，Windows 11）挡在底部那排桌面中间，这时点那里概览收不到；测试里要等它走了再点。
 - 没测：装在真机上的 Windows 10（只在虚拟机的 22H2 上测过，更早的 2004 到 21H2 也没有）、核显机、真的 HDR 显示器（只在虚拟 HDR 显示器上测过）、`hdr_card_gain`、主机上的逐像素对齐、与其他常驻程序同时运行。
 - 产品化的风险：切换虚拟桌面没有公开接口，用的是私有接口，标识（IID）随系统大版本变。对不上时不会乱调用，只是底部只剩当前桌面，日志里有 `virtual desktops unavailable`；要改的是 `src\vdesk.h` 里的 IID 和方法顺序。现在这套适用于 Windows 11 24H2 起，另一套适用于 Windows 10：虚拟机 26200.8037 和主机 26300.9457（两个桌面，180 Hz，2026-12-23）都实测通过。主机上切换调用 8–17 ms，点击到换成实时画面中位 63 ms，1793 个动画帧里晚到 5 帧。

@@ -15,6 +15,9 @@
 //                    settings, run in C:\r beside the settings file, which must say layout = tilt
 // vdprobe groups [tilt | mouse | pins | grid | back | many]   stacks of windows of one program, the second level of the grid and the keys of pinned windows; 2560x1440,
 //                    default settings with the stacks (Deploy -Keys -Groups), no other window open. The other tests want none
+// vdprobe taskbar [shot]   does the taskbar stay behind the view when the desktop changes: every way to change it, with and without a
+//                    full-screen window on the first desktop, the taskbar always there and hidden by itself; 2560x1440, DesktopTilt
+//                    running, Ctrl+Alt+D. "shot" only goes from the full-screen window to the second desktop and stays there for ten seconds
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second
 #include "../src/cards.h"
@@ -31,9 +34,10 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "windowsapp.lib")
+#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static bool g_red, g_stubborn; static int g_tick;
+static bool g_red, g_stubborn, g_full; static int g_tick;
 static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) { ++g_tick; InvalidateRect(h, nullptr, FALSE); return 0; }
     if (m == WM_PAINT) { PAINTSTRUCT p; HDC d = BeginPaint(h, &p); RECT r; GetClientRect(h, &r); const int lo = (g_tick % 10) * 10; HBRUSH b = CreateSolidBrush(g_red ? RGB(200, 0, lo) : RGB(0, 200, lo)); FillRect(d, &r, b); DeleteObject(b); EndPaint(h, &p); return 0; }
@@ -42,8 +46,8 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 static int Child(bool red, bool dialog) {
-    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = g_stubborn ? L"VdStubborn" : red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
-    const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
+    g_red = red; WNDCLASSW c{}; c.lpfnWndProc = ChildProc; c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = g_full ? L"VdFull" : g_stubborn ? L"VdStubborn" : red ? L"VdRed" : dialog ? L"VdDialog" : L"VdGreen"; RegisterClassW(&c);
+    const int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN); HWND h = g_full ? CreateWindowW(c.lpszClassName, c.lpszClassName, WS_POPUP | WS_VISIBLE, 0, 0, W, H, nullptr, nullptr, c.hInstance, nullptr) : CreateWindowW(c.lpszClassName, c.lpszClassName, WS_OVERLAPPEDWINDOW | WS_VISIBLE, W / 4, H / 4, W / 2, H / 2, nullptr, nullptr, c.hInstance, nullptr);
     SetForegroundWindow(h); SetTimer(h, 1, 100, nullptr); if (dialog) MessageBoxW(h, L"dialog", L"VdBox", MB_OK); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); return 0;
 }
 static void Spawn(const wchar_t* a) { wchar_t p[MAX_PATH], c[600]; GetModuleFileNameW(nullptr, p, MAX_PATH); swprintf_s(c, L"\"%ls\" child %ls", p, a); STARTUPINFOW s{sizeof s}; PROCESS_INFORMATION i{}; if (CreateProcessW(nullptr, c, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &i)) { CloseHandle(i.hThread); CloseHandle(i.hProcess); } }
@@ -313,9 +317,37 @@ static int Demo(VDesk& v) {
     Glide(1500, 800, 10); Sleep(1200); view(); Sleep(1700); Glide(998, 1270, 900); Sleep(300); Press(); Sleep(1500); Glide(1250, 1270, 500); Sleep(200); Press(); Sleep(1500); Glide(746, 1270, 700); Sleep(200); Press(); Sleep(1300);
     card(L"Notepad"); Sleep(1300); view(); Sleep(1300); card(L"CabinetWClass"); Sleep(1200); view(); Sleep(1300); Glide(900, 600, 700); Sleep(300); Press(); Until(false, 3000); Sleep(1000); return 0;
 }
+// ---- the taskbar and the view: which of the two is in front, and for how long
+static bool TrayInFront() { HWND o = FindWindowW(L"DesktopTilt.overlay", nullptr), t = FindWindowW(L"Shell_TrayWnd", nullptr); for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) { if (h == o) return false; if (h == t) return true; } return false; }
+static void AutoHide(bool on) { APPBARDATA d{sizeof d}; d.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr); d.lParam = on ? ABS_AUTOHIDE : ABS_ALWAYSONTOP; SHAppBarMessage(ABM_SETSTATE, &d); Sleep(900); }
+static int Taskbar(VDesk& v, bool shot) {
+    int bad = 0; const auto quit = [](const wchar_t* c) { if (HWND h = FindWindowW(c, nullptr)) { PostMessageW(h, WM_CLOSE, 0, 0); Sleep(300); } };
+    DeskList l; v.List(l); for (int i = (int)l.d.size(); i-- > 2;) v.Remove(l.d[i].id); Sleep(400); v.List(l);
+    auto watch = [&](const char* n, int ms, int desk) {   // from the moment the key or the button went down; desk: where that leads
+        double first = -1, sum = 0, was = NowMs(); const double s = was; bool now = false; while (NowMs() - s < ms) { Sleep(1); now = TrayInFront(); const double t = NowMs(); if (now) { if (first < 0) first = t - s; sum += t - was; } was = t; }
+        DeskList d; v.List(d); const bool up = Up(), ok = up && d.current + 1 == desk && !now && sum < 17;   // less than a picture of the screen, at 60 Hz
+        bad += !ok; printf("%s: %s, on desktop %d of %zu, view %s", ok ? "ok  " : "FAIL", n, d.current + 1, d.d.size(), up ? "up" : "down"); if (first >= 0) printf("; the taskbar came in front after %.0f ms, for %.1f ms%s", first, sum, now ? " AND STILL IS" : ""); printf(", foreground %ls\n", Cls(GetForegroundWindow())); };
+    // For a while after a switch a window of explorer lies over the middle of the row, not to be seen, and takes the clicks.
+    auto click = [&](float x, float y) { SetCursorPos((int)x, (int)y); const double s = NowMs(); while (NowMs() - s < 5000 && wcscmp(Cls(WindowFromPoint({(LONG)x, (LONG)y})), L"DesktopTilt.overlay")) Sleep(20); if (NowMs() - s > 100) printf("      (the view got the mouse after %.0f ms)\n", NowMs() - s); Click((int)x, (int)y); };
+    timeBeginPeriod(1); const APPBARDATA q{sizeof q}; const bool hid = (SHAppBarMessage(ABM_GETSTATE, (APPBARDATA*)&q) & ABS_AUTOHIDE) != 0;
+    for (int hide = 0; hide < (shot ? 1 : 2); ++hide) for (int full = shot; full < 2; ++full) {
+        printf("== taskbar %s, %s\n", hide ? "hidden by itself" : "always there", full ? "a full-screen window on desktop 1" : "ordinary windows"); AutoHide(hide != 0);
+        v.Switch(l.d[1].id); Sleep(700); Spawn(L"G"); Sleep(800); v.Switch(l.d[0].id); Sleep(700); Spawn(full ? L"F" : L"R"); Sleep(900); if (HWND w = FindWindowW(full ? L"VdFull" : L"VdRed", nullptr)) Front(w); Sleep(400); SetCursorPos(900, 500);
+        Hot(); if (!Until(true, 2000)) { printf("FAIL: did not open\n"); ++bad; continue; } watch("opens", 900, 1);
+        auto tile = [&](float i, float n) { click(998 + (i - 1 - (n - 1) / 2) * 252, 1290); };
+        Keys({'E'}); watch("E", shot ? 10000 : 900, 2);
+        if (!shot) {
+            Keys({'Q'}); watch("Q", 900, 1); tile(2, 2); watch("a click on the second", 900, 2); tile(1, 2); watch("a click on the first", 900, 1);
+            Keys({VK_CONTROL, VK_LWIN, VK_RIGHT}); watch("Ctrl+Win+Right", 1100, 2); Keys({VK_CONTROL, VK_LWIN, VK_LEFT}); watch("Ctrl+Win+Left", 1100, 1);
+            click(998 + 126 + 112 + 28 + 28, 1274); watch("the plus", 1100, 1); Keys({'E'}); Sleep(700); Keys({'E'}); watch("E twice", 900, 3); click(998 + 252 + 112 - 17, 1274 - 63 + 17); watch("the cross of the one on show", 1300, 2);
+        }
+        Keys({VK_ESCAPE}); Until(false, 2500); Sleep(300); { DeskList d; v.List(d); for (int i = (int)d.d.size(); i-- > 2;) v.Remove(d.d[i].id); } for (const wchar_t* c : {L"VdFull", L"VdRed", L"VdGreen"}) quit(c);
+    }
+    AutoHide(hid); printf("%d failed\n", bad); return bad;
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--capture")) return CaptureMain(wcsstr(GetCommandLineW(), L"--capture"));
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) g_stubborn = argv[2][0] == L'S'; if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); if (argc > 2) { g_stubborn = argv[2][0] == L'S'; g_full = argv[2][0] == L'F'; } if (argc > 2 && !wcscmp(argv[1], L"child")) return Child(argv[2][0] == L'R', argv[2][0] == L'D');
     setvbuf(stdout, nullptr, _IONBF, 0); winrt::init_apartment(winrt::apartment_type::multi_threaded); VDesk v; const double t = NowMs(); if (!v.Connect()) { printf("connect failed 0x%08X\n", (unsigned)v.last); return 1; } printf("connected in %.1f ms\n", NowMs() - t);
     DeskList l; if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } if (l.d.size() < 2) { v.Create(); printf("create desktop 0x%08X\n", (unsigned)v.last); Sleep(500); v.List(l); }
     if (argc > 2 && !wcscmp(argv[1], L"make")) { for (int i = (int)l.d.size(); i < _wtoi(argv[2]); ++i) v.Create(); v.List(l); printf("%zu desktops, on %d\n", l.d.size(), l.current + 1); return 0; }
@@ -331,6 +363,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
     if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();
+    if (argc > 1 && !wcscmp(argv[1], L"taskbar")) return Taskbar(v, argc > 2);
     if (argc > 1 && !wcscmp(argv[1], L"demo")) return Demo(v);
     const double t2 = NowMs(); if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } printf("%zu desktops, current %d, listed in %.1f ms\n", l.d.size(), l.current, NowMs() - t2); for (auto& d : l.d) printf("  %08lX name '%ls' wallpaper '%ls'\n", d.id.Data1, d.name.c_str(), d.wallpaper.c_str()); if (l.d.size() < 2) return 1;
     Gpu g; if (!g.Init()) { printf("no gpu\n"); return 1; } const GUID a = l.d[0].id, b = l.d[1].id;

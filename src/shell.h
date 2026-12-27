@@ -99,10 +99,24 @@ static void NavKeys(bool on) {   // those for the desktops first: a key that is 
     for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
     static bool pins = false; if (on ? g_pinDigits.load() : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && g_pinDigits;   // one that is a key above already stays that
 }
+// The view goes in front of everything when it opens, but the taskbar can come back in front of it later: explorer keeps it behind a
+// full-screen window and brings it to the front again when that one is no longer on screen, as after a switch to another desktop (#6). Windows
+// tells at once when the order of the windows changes, and the view goes back in front. Only the taskbar: two programs that both insist would never stop.
+static void StayInFront() {
+    if (!g_visible) return; RECT me, r; if (!GetWindowRect(g_hwnd, &me)) return; int n = 0;
+    for (HWND h = GetTopWindow(nullptr); h && h != g_hwnd && n < 1000; h = GetWindow(h, GW_HWNDNEXT), ++n) {
+        wchar_t c[32] = {}; GetClassNameW(h, c, 32); if ((wcscmp(c, L"Shell_TrayWnd") && wcscmp(c, L"Shell_SecondaryTrayWnd")) || !GetWindowRect(h, &r) || !IntersectRect(&r, &r, &me)) continue;
+        SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); Log(L"the taskbar came in front of the view: back behind it"); return;
+    }
+}
+static void WatchOrder(bool on) {
+    static HWINEVENTHOOK hook = nullptr; if (on == (hook != nullptr)) return; if (!on) { UnhookWinEvent(hook); hook = nullptr; return; }
+    hook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, nullptr, [](HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD) { if (h == GetDesktopWindow()) StayInFront(); }, 0, 0, WINEVENT_OUTOFCONTEXT);
+}
 static void ViewKeys(bool on) {
     if (on) { if (!g_escOk) { g_escOk = RegisterHotKey(g_hwnd, HK_ESC, MOD_NOREPEAT, VK_ESCAPE) != 0; if (!g_escOk) Log(L"Esc is taken by another program; the watchdog polls it instead"); } }
     else { UnregisterHotKey(g_hwnd, HK_ESC); g_escOk = false; }
-    NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0);
+    NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0); WatchOrder(on);
 }
 static void Toggle() {
     if (!g_visible) { std::wstring w; if (g_r.t.blockFs && FullscreenForeground(w)) { Log(L"ignored: full screen (%ls)", w.c_str()); return; } g_uiBeat = NowMs(); ViewKeys(true); } Post(CMD_TOGGLE);
