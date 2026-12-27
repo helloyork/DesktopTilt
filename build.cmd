@@ -15,6 +15,7 @@ rem as telling it where to load DLLs from: any file that lands in the Downloads 
 set M=/MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'"
 if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
+if "%1"=="spread" goto spread
 if "%1"=="settings" goto settings
 if "%1"=="setup" goto setup
 if "%1"=="recording" goto recording
@@ -38,6 +39,11 @@ exit /b 0
 :vdprobe
 cl %F% test\vdprobe.cpp /Fe:obj\vdprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0
+rem What src\spread.h works out, checked by itself. It shows nothing, so it can run anywhere.
+:spread
+cl %F% test\spread.cpp /Fe:obj\spread.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
+obj\spread.exe
+exit /b %errorlevel%
 :recording
 rem The special build that can record, in a folder of its own. Its settings files are the ordinary ones and four entries more.
 if not exist bin-recording mkdir bin-recording

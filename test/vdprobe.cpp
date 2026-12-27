@@ -210,6 +210,7 @@ static int Other() {   // for test\\keys.ps1: the changed keys work, the usual o
 }
 // The grid layout, and the two keys that came with it. The layout is read from the settings file beside this program, where
 // DesktopTilt keeps it.
+static std::string InFile(const char* key) { std::string v = "?"; FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return v; char l[1024]; const size_t n = strlen(key); while (fgets(l, sizeof l, f)) if (!strncmp(l, key, n) && l[n] == ' ') { char b[32] = {}; if (sscanf_s(l + n, " = %31s", b, 32) == 1) v = b; } fclose(f); return v; }
 static std::string LayoutInFile() { std::string v = "?"; FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return v; char l[1024]; while (fgets(l, sizeof l, f)) if (!strncmp(l, "layout", 6)) { char b[32] = {}; if (sscanf_s(l, "layout = %31s", b, 32) == 1) v = b; } fclose(f); return v; }
 static int Grid(VDesk& v) {
     int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, layout %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), LayoutInFile().c_str()); bad += !ok; };
@@ -231,6 +232,28 @@ static int Grid(VDesk& v) {
     if (n > 1) { tap('D'); tap('D'); Sleep(1200); const int e = desk(); tap('A'); Sleep(1200); const int f = desk(); tap('E'); Sleep(1200); const int g = desk(); tap('Q'); Sleep(1200); check("tilt: A and D leave the desktop alone, E and Q change it", Up() && e == home && f == home && g == (home + 1 < n ? home + 1 : home) && desk() == home); }
     tap(VK_ESCAPE); check("Esc: back", Until(false, 2500));
     for (HWND w : {R, G}) if (IsWindow(w)) PostMessageW(w, WM_CLOSE, 0, 0); printf("%d failed\n", bad); return bad;
+}
+// The grid arranged by place, which the settings file says: the arrows where there are no rows, and a click on a window where it is to be. Three windows
+// far apart: red at the top left, green at the top right, the stubborn one at the bottom in the middle.
+static bool ToFile(const char* key, const char* to) { std::string s; { FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "rb") || !f) return false; char b[4096]; for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) s.append(b, n); fclose(f); } size_t i = s.find(std::string("\n") + key + " ="); if (i == std::string::npos) return false; const size_t e = s.find('\n', ++i); s.replace(i, (e == std::string::npos ? s.size() : e) - i, std::string(key) + " = " + to + "\r"); FILE* f = nullptr; if (fopen_s(&f, "DesktopTilt.ini", "wb") || !f) return false; const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size(); fclose(f); return ok; }
+static int Place(VDesk& v) {
+    if (GetSystemMetrics(SM_CXSCREEN) != 2560 || GetSystemMetrics(SM_CYSCREEN) != 1440) { printf("FAIL: the screen is %d x %d, not 2560 x 1440: the mouse would miss (VMware changes it with its window)\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); return 1; }
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), InFile("grid_arrange").c_str()); bad += !ok; fflush(stdout); };
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
+    std::vector<HWND> others; for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (w.h != R && w.h != G && w.h != S && !Cloak(w.h)) { others.push_back(w.h); ShowWindow(w.h, SW_HIDE); }
+    MoveWindow(R, 60, 60, 1100, 640, TRUE); MoveWindow(G, 1420, 60, 1100, 640, TRUE); MoveWindow(S, 760, 640, 1100, 640, TRUE); Sleep(400);
+    auto order = [&] { Front(S); Front(G); Front(R); SetCursorPos(300, 1300); }; auto tap = [](WORD k) { Keys({k}); Sleep(200); }; auto open = [&] { Keys({VK_LWIN, VK_TAB}); const bool u = Until(true, 2000); Sleep(1300); return u; }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(400); return d && GetForegroundWindow() == w; };
+    auto shot = [&](const char* n) { if (GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) { printf("hold %s\n", n); fflush(stdout); Sleep(4000); } }; const POINT corner{2560 - 90 - 52, 28};
+    order(); open(); if (LayoutInFile() != "grid") { Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); } check("starts in the grid, in rows", Up() && LayoutInFile() == "grid" && InFile("grid_arrange") == "rows"); shot("place-rows"); Click(corner.x, corner.y); check("no button at the top right: a click there goes back", done(R) && InFile("grid_arrange") == "rows");
+    check("by place, in the file", ToFile("grid_arrange", "place")); order(); check("the next opening is by place", open()); shot("place-place");
+    Click(1280, 860); check("a click low in the middle: the window that lies there", done(S));
+    order(); check("opens again", open()); Click(500, 330); check("a click at the top left: the red one", done(R));
+    auto keys = [&](const char* what, const char* k, HWND w) { order(); open(); tap('D'); for (; *k; ++k) tap((WORD)*k); shot(what); tap(VK_SPACE); check(what, done(w)); };   // the first key chooses the first one, red
+    keys("D: red, and Space goes there", "", R); keys("D from red: green", "D", G); keys("D D: no further than green", "DD", G); keys("S from red: the one below", "S", S); keys("D S A: round over the one below", "DSA", R); keys("D A: back to red", "DA", R);
+    order(); open(); Click(1280, 860, true); check("the right button goes back", done(R));
+    order(); open(); PostMessageW(G, WM_CLOSE, 0, 0); Sleep(1500); check("a window closes while the view is up", Up() && !IsWindow(G)); shot("place-closed"); tap(VK_ESCAPE); check("Esc: back", Until(false, 2500));
+    check("in rows, in the file", ToFile("grid_arrange", "rows")); order(); check("opens in rows again", open()); shot("place-rows-again"); tap(VK_ESCAPE); check("Esc: back from the rows", Until(false, 2500));
+    for (HWND k : {R, G, S}) if (IsWindow(k)) { DWORD pid; GetWindowThreadProcessId(k, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } for (HWND o : others) ShowWindow(o, SW_SHOWNA); printf("%d failed\n", bad); return bad;
 }
 // Three windows of one program: this one's. All of them are one stack, in the middle of the column and of the grid.
 static int Groups(VDesk& v, const std::wstring& part) {   // part: tilt, mouse, pins, grid, back or many; empty: all of them, one after the other
@@ -358,6 +381,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"quick")) return Quick(v);
     if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
     if (argc > 1 && !wcscmp(argv[1], L"grid")) return Grid(v);
+    if (argc > 1 && !wcscmp(argv[1], L"place")) return Place(v);
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"groups")) return Groups(v, argc > 2 ? argv[2] : L"");
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);

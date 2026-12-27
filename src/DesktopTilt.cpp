@@ -7,6 +7,7 @@
 #include "cards.h"
 #include "lang.h"
 #include "shaders.h"
+#include "spread.h"
 #include <array>
 #include <avrt.h>
 #include <condition_variable>
@@ -78,7 +79,7 @@ struct Tune {
     float eye, aS, aX, aY, aYaw, bS, bX, bY, bYaw;
     float pinX, pinW, colX, colW, colH, colGap, colYaw, rowY, rowW, rowGap, rowPitch, fakeN;
     float radius, shadow, back, cardAlpha, hdrGain; bool live, exclude; int idleFps, cardMs, blockFs; bool ownPtr;
-    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef;   // the grid layout; gridDef: the view opens in it
+    float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
     void Load(const Config& c) {
         enter = c.F("enter_ms", 520, 60, 5000); exit = c.F("exit_ms", 420, 60, 5000); damping = c.F("damping", 1, .4f, 1);
         stagger = c.F("stagger_ms", 38, 0, 500); card = c.F("card_ms", 460, 60, 5000); slide = c.F("card_slide", 200, -2000, 2000);
@@ -91,7 +92,7 @@ struct Tune {
         rowY = c.F("row_y", .885f, 0, 1.2f); rowW = c.F("row_tile_width", 224, 60, 600); rowGap = c.F("row_gap", 28, 0, 200); rowPitch = c.F("row_tilt", 14, -60, 60);
         radius = c.F("corner_radius", 18, 0, 200); shadow = c.F("shadow", .5f, 0, 1); back = c.F("backdrop", .30f, 0, 1); cardAlpha = c.F("card_opacity", .96f, .1f, 1);
         hdrGain = c.F("hdr_card_gain", 1, .1f, 10); live = c.F("live", 1) != 0; exclude = c.F("exclude_from_capture", 1) != 0;
-        gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid";
+        gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place";
         group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
     }
@@ -138,6 +139,12 @@ struct Renderer {
     // as it is, or they would blur with it first. gscroll: more rows than there is room for, and how far down the view is in
     // them (0..gMax); gTop, gBot: the room, screen px from the centre.
     Spring joinS, gscroll; bool joined = false; float gMax = 0, gTop = 0, gBot = 0;
+    // The grid is arranged in one of two ways, chosen in the settings: in rows, or by place, each window about where it is on the
+    // desktop (spread.h). That is worked out only when something about the windows has changed: spotKey is what it was
+    // worked out for, spots what came of it, empty if they had to go in rows after all; spotted: the windows are arranged by it now.
+    std::atomic<bool> place{false};
+    struct Spot { HWND h; bool pin, home, many; RECT r; float ga; bool operator==(const Spot& o) const { return h == o.h && pin == o.pin && home == o.home && many == o.many && EqualRect(&r, &o.r) && ga == o.ga; } };
+    std::vector<Spot> spotKey; std::vector<SpreadBox> spots; int spotDesk = -1; bool spotted = false;
     // Stacks: the windows of one program lie on one another (Card::gn, si). In the column the stack under the mouse, or with the
     // chosen window in it, is spread out towards the middle of the screen: fan is its program, fanNext and fanAt the next one and
     // since when. In the grid a click on a stack opens the second level: level is its program, lv how far that is there, lscroll
@@ -397,7 +404,7 @@ struct Renderer {
     void LayoutGrid() {   // setM held
         if (levelDesk != curDesk) level.clear(); if (!level.empty() && std::none_of(sets[curDesk].begin(), sets[curDesk].end(), [&](const std::shared_ptr<Card>& c) { return !c->pinned && c->app == level; })) level.clear();
         for (auto& c : sets[curDesk]) { const bool up = !level.empty() && c->hwnd && !c->pinned && c->app == level; if (up != c->up) { c->gy.x += up ? lscroll.x - gscroll.x : gscroll.x - lscroll.x; c->up = up; if (up) c->high = true; } }   // each level scrolls by itself: it stays where it is seen
-        Rows(Cells(true), gMax, gscroll, true);
+        { const auto v = Cells(true); spotted = place && Spots(v); if (!spotted) Rows(v, gMax, gscroll, true); }
         for (auto& l : sets[curDesk]) {
             if (!l->hwnd || l->pinned || l->gn < 2 || l->si) continue; const auto f = FrontOf(l->app); if (!f) continue; const float cw = l->gw.target, ch = cw / Shape(*l), cx = l->gx.target, cy = l->gy.target;
             auto fit = [&](const Card& c, float w, float h) { const float real = c.minimized ? 300 * S * Shape(c) : std::max(60.f * S, float(c.rect.right - c.rect.left)); return std::min({w, h * Shape(c), real}); }; const float fw = fit(*f, cw, ch), fh = fw / Shape(*f); int k = 0;
@@ -408,9 +415,26 @@ struct Renderer {
         }
         if (level.empty()) lMax = 0; else Rows(Cells(), lMax, lscroll, false);
     }
+    // Arranged by place. False: that is not to be had for these windows. While the view is up the windows on show stay about where they are
+    // when one comes or goes, and on the way back nothing is moved any more: the chosen one may just be getting its size back.
+    bool Spots(const std::vector<std::shared_ptr<Card>>& v) {   // setM held
+        const int n = (int)v.size(); if (!n) return false; std::vector<Spot> key(n); for (int i = 0; i < n; ++i) { const Card& c = *v[i]; key[i] = {c.hwnd, c.pin, Homed(c, c.pin ? (int)kSetPin : curDesk), c.gn > 1 && !c.pin, c.rect, Shape(c)}; }
+        const bool here = spotDesk == curDesk, known = here && key.size() == spotKey.size() && std::equal(key.begin(), key.end(), spotKey.begin(), [&](const Spot& a, const Spot& b) { return closing ? a.h == b.h && a.pin == b.pin : a == b; });
+        if (!known) {
+            const Room k = GridRoom(); const float side = 44 * S; const SpreadRoom room{side - W * .5f, k.top, W - 2 * side, k.h, t.gGap * .6f * S, t.gGap * .3f * S, LabH(), S}; std::vector<SpreadWin> w(n);
+            for (int i = 0; i < n; ++i) { const RECT& r = key[i].r; const float a = key[i].ga; const bool home = key[i].home; SpreadWin& o = w[i]; o = SpreadWin{.5f, .5f, home ? std::max(60.f * S, float(r.right - r.left)) : 300 * S * a, 0, key[i].many ? 18 * S : 0, home, false, 0, 0, 1}; o.h = o.w / a;
+                if (home) { o.fx = std::clamp((r.left + r.right) * .5f / W, 0.f, 1.f); o.fy = std::clamp((r.top + r.bottom) * .5f / std::max(1L, work.bottom), 0.f, 1.f); }
+                if (here && home && !spots.empty()) for (size_t j = 0; j < spotKey.size(); ++j) if (spotKey[j].h == key[i].h && spotKey[j].home) { o.held = true; o.x = spots[j].x; o.y = spots[j].y; o.k = spots[j].w / std::max(1.f, o.w); } }
+            std::vector<SpreadBox> o; const double at = NowMs(); if (!Spread(w, room, o)) o.clear(); Log(L"grid by place: %d windows, %ls, %.2f ms", n, o.empty() ? L"in rows instead" : L"placed", NowMs() - at); spots = std::move(o); spotKey = std::move(key); spotDesk = curDesk;
+        }
+        if (spots.empty()) return false; gMax = 0; gscroll.target = 0; const Room k = GridRoom(); gTop = k.top; gBot = k.top + k.h;
+        for (int i = 0; i < n; ++i) { Card& c = *v[i]; c.gi = i; c.gx.target = spots[i].x; c.gy.target = spots[i].y; c.gw.target = spots[i].w; if (!c.gplaced) { c.gx.Snap(); c.gy.Snap(); c.gw.Snap(); c.gplaced = true; } }
+        return true;
+    }
+    struct Room { float w, top, h; }; Room GridRoom() const { const float top = -H * .5f + 56 * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S); return {W - 180 * S, top, std::max(bot - top, 200 * S)}; }   // between the top of the screen and the desktops
     void Rows(const std::vector<std::shared_ptr<Card>>& v, float& gMax, Spring& gscroll, bool first) {   // setM held. gMax, gscroll: of these rows
         const int n = (int)v.size(); if (!n) { gMax = 0; gscroll.target = 0; return; } std::vector<float> a(n); float sum = 0; for (int i = 0; i < n; ++i) sum += a[i] = Shape(*v[i]);
-        const float lh = LabH(), gx = t.gGap * S, gy = t.gGap * .6f * S, aw = W - 180 * S, top = -H * .5f + 56 * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S), ah = std::max(bot - top, 200 * S);
+        const float lh = LabH(), gx = t.gGap * S, gy = t.gGap * .6f * S; const Room room = GridRoom(); const float aw = room.w, top = room.top, ah = room.h, bot = top + ah;
         auto rowOf = [&](int R, int i, float before) { return std::min(R - 1, (int)(R * (before + a[i] * .5f) / sum)); };
         auto wide = [&](int k) { std::vector<float> w(k, 0.f); std::vector<int> m(k, 0); float cum = 0, x = .5f * H; for (int i = 0; i < n; ++i) { const int r = rowOf(k, i, cum); w[r] += a[i]; ++m[r]; cum += a[i]; }   // the height at which k rows are as wide as the screen
             for (int r = 0; r < k; ++r) if (m[r]) x = std::min(x, (aw - (m[r] - 1) * gx) / w[r]); return x; };
@@ -694,11 +718,11 @@ struct Renderer {
         const bool two = lv.x > .01f; if (u > .0005f) DrawGrid(ps, u, two ? 0 : 2); Bar(gMax, gscroll, u);
         if (two && u > .0005f) { Veil(bb.Get(), r, std::clamp(lv.x, 0.f, 1.f)); DrawGrid(ps, u, 1); Bar(lMax, lscroll, u * lv.x); }
     }
+    struct Btn { float x, y, h; };   // centre, relative to the card, and half size
     void Bar(float gMax, const Spring& gscroll, float u) {
         if (gMax > 0 && u > .5f) { const float ah = gBot - gTop, th = std::max(40 * S, ah * ah / (ah + gMax)); CB k = Base(MakePlane(Pose{}, (float)W, (float)H, D), W * .5f - 24 * S, gTop + (ah - th) * std::clamp(gscroll.x / gMax, 0.f, 1.f) + th * .5f, 2.5f * S, th * .5f, 2.5f * S, 2, 5); k.col[3] = .3f * Smooth(.5f, 1, u); Quad(k, nullptr); }   // where the view is in the rows
     }
     // ---- input
-    struct Btn { float x, y, h; };   // centre, relative to the card, and half size
     Btn Button(const Card& c, int i) const { const float m = c.pin ? 17.f : 25.f, step = c.pin ? 26.f : 36.f; return {(c.si && c.vis > 0 ? c.vis - c.w * .5f : c.w * .5f) - (m + (i - 1) * step) * S, -c.h * .5f + (c.pin ? 17 : Low(c) ? 68 : 22) * S, (c.pin ? 12 : 16) * S}; }
     // The cards of a stack that is spread out always lie in the same order: none comes to the front for being under the mouse or chosen.
     // Low: too little is to be seen of it for its title and the buttons side by side, so they are below the title.
@@ -771,6 +795,7 @@ struct Renderer {
     void NavGrid(int dx, int dy) {   // setM held
         const auto v = Cells(); const int n = (int)v.size(); if (!n) return; int i = -1; for (int k = 0; k < n; ++k) if (v[k]->hwnd == navWin && v[k]->pin == navPin) i = k;
         if (i < 0) i = navWin ? std::clamp(navAt, 0, n - 1) : dx + dy > 0 ? 0 : n - 1;
+        else if (spotted && level.empty()) { std::vector<SpreadBox> o; for (auto& c : v) o.push_back({c->gx.target, c->gy.target, c->gw.target, c->gw.target / Shape(*c)}); const int s = dx + dy > 0 ? 1 : -1; for (int k = std::abs(dx + dy); k > 0; --k) { const int to = SpreadGo(o, i, dx ? s : 0, dx ? 0 : s); if (to < 0) break; i = to; } }   // no rows: the nearest one that way, and no further than the last
         else if (dx) i = (i + dx + n) % n;
         else { std::vector<float> rows; for (auto& c : v) if (rows.empty() || std::fabs(rows.back() - c->gy.target) > 1) rows.push_back(c->gy.target);
             const int R = (int)rows.size(); int r = 0; for (int k = 0; k < R; ++k) if (std::fabs(rows[k] - v[i]->gy.target) <= 1) r = k; r = (r + dy + R) % R; const float x0 = v[i]->gx.target; float best = 1e9f;
@@ -873,12 +898,12 @@ struct Renderer {
     std::function<void()> askWindows, dropWindows;
     void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
     bool Open(const Cmd& c) {
-        sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; Log(L"settings reloaded"); }
+        sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; place = t.placeDef; Log(L"settings reloaded"); }
         if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
-        gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0;
+        gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0; spotDesk = -1; spotKey.clear(); spots.clear(); spotted = false;
         main = Spring{}; deskS = Spring{}; layoutS.x = layoutS.target = (float)layout; layoutS.v = 0; curDesk = live = backDesk = 0; deskN = 1; desks.clear(); closing = false; open = true; selCard = nullptr; g_desks.one = !t.live;
         { CURSORINFO c{sizeof c}; g_ownPtr = t.ownPtr && ptr[0].srv && !g_testPlain; g_over = GetCursorInfo(&c) && PtInRect(&od.DesktopCoordinates, c.ptScreenPos); }
         for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
