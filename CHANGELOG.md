@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Added
+
+- The grid layout can arrange the windows by place instead of in rows: they spread out over the screen, each about where it is on the desktop, and none covers another. "Arrangement in the grid layout" in Settings, Appearance, changes between the two; rows are the default. Minimized windows have a row of their own at the bottom. With so many windows that they would become too small, they are in rows all the same (#13).
+
 ### Changed
 
 - With several displays the overview opens on the one with the mouse pointer, and lists the windows of that display, as Task View does. Pinned windows are listed on every display. "Show the overview on" in Settings, Advanced keeps it on the main display (#5).

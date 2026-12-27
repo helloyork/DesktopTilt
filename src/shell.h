@@ -254,7 +254,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     // which display drivers are, may load. If a driver is not, start again without this.
     bool sealed = false; { Config c; c.Reload(); if (c.F("block_injected", 1) != 0 && !has(L"--unsealed")) { PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sp{}; sp.MicrosoftSignedOnly = 1; sealed = SetProcessMitigationPolicy(ProcessSignaturePolicy, &sp, sizeof sp) != 0; } }
     g_capSealed = sealed; winrt::init_apartment(winrt::apartment_type::single_threaded); MoveFileExW((ExeDir() + L"DesktopTilt.log").c_str(), (ExeDir() + L"DesktopTilt.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
-    g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_r.grid = g_r.t.gridDef; g_zh = ZhFor(g_r.cfg.S("language", "auto")); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_r.grid = g_r.t.gridDef; g_r.place = g_r.t.placeDef; g_zh = ZhFor(g_r.cfg.S("language", "auto")); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kOverlayClass; RegisterClassW(&wc);
     // Never activated: taking the focus would grey out the title bar of the active window, which
     // would be visible in the picture at both ends. Keys come in as hotkeys while it is up.
