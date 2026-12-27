@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - The grid layout can arrange the windows by place instead of in rows: they spread out over the screen, each about where it is on the desktop, and none covers another. "Arrangement in the grid layout" in Settings, Appearance, changes between the two; rows are the default. Minimized windows have a row of their own at the bottom. With so many windows that they would become too small, they are in rows all the same (#13).
+- Drag a window from the overview onto another desktop in the row below to move it there, in both layouts; you stay on the desktop you are on. Dropped on the plus, it gets a new desktop of its own. In the grid layout a closed stack moves as a whole; click it first to move one of its windows. Letting go anywhere else, Esc or the right mouse button puts the window back (#12).
 
 ### Changed
 

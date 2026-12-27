@@ -129,6 +129,7 @@ static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
 static void CheckSettings();
+static bool Inside(HWND h, LPARAM l) { RECT r; const POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; return GetClientRect(h, &r) && PtInRect(&r, p); }   // with a button down the mouse is followed onto other monitors, too
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     if (m == g_shellMsg && m) { if ((w & 0x7FFF) == HSHELL_WINDOWACTIVATED) g_recent.Look(); return 0; }
@@ -150,9 +151,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SETCURSOR: g_over = true; SetCursor(g_ownPtr ? nullptr : LoadCursorW(nullptr, g_hand ? IDC_HAND : IDC_ARROW)); return TRUE;
-    case WM_MOUSEMOVE: { g_over = true; g_mx = GET_X_LPARAM(l); g_my = GET_Y_LPARAM(l); TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
+    case WM_MOUSEMOVE: { const bool in = Inside(h, l); g_over = in; g_mx = in ? GET_X_LPARAM(l) : -1; g_my = GET_Y_LPARAM(l); if (GetCapture() == h) { SetCursor(in && g_ownPtr ? nullptr : LoadCursorW(nullptr, IDC_ARROW)); if (!(w & MK_LBUTTON)) ReleaseCapture(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); SetEvent(g_wake); return 0; }
     case WM_MOUSELEAVE: g_mx = -1; g_over = false; SetEvent(g_wake); return 0;
-    case WM_LBUTTONUP: Post(CMD_CLICK, GET_X_LPARAM(l), GET_Y_LPARAM(l)); return 0;
+    case WM_LBUTTONDOWN: if (g_visible) { Post(CMD_DOWN, GET_X_LPARAM(l), GET_Y_LPARAM(l)); SetCapture(h); } return 0;   // a card can be dragged from here on; everything else acts when the button is let go of
+    case WM_LBUTTONUP: if (Inside(h, l)) Post(CMD_CLICK, GET_X_LPARAM(l), GET_Y_LPARAM(l)); ReleaseCapture(); return 0;
+    case WM_CAPTURECHANGED: Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
     case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
     case WM_DISPLAYCHANGE: if (g_visible) Post(CMD_ABORT); return 0;
@@ -270,7 +273,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_uiCfg.Reload(); SetupKeys(g_uiCfg);
     IF_RECORDING(g_rec.done = RecordingEnded;)
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
-    g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks");
+    g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
     if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
     // Which windows were used last. The event alone is not enough: for a window that opens behind the others, because the user is busy in
