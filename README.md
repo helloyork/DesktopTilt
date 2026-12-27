@@ -51,7 +51,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 
 ## Good to know
 
-- The overview is shown on the main display only.
+- With several displays the overview is on one of them: the one with the mouse pointer, or always the main one if you choose so in Settings. The other displays stay as they are, and change desktops without an animation.
 - A game in exclusive full screen keeps Windows' own Win+Tab, because nothing can be shown over it.
 - Screenshots and screen recordings by other programs don't show the overview. It hides itself from them, or it would see itself in the live picture.
 - Windows has no public way to switch virtual desktops, or to add and remove them, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.

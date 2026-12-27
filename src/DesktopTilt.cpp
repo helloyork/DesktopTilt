@@ -15,6 +15,7 @@
 #include <functional>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <shellscalingapi.h>
 #include <thread>
 #include <windowsx.h>
 #pragma comment(lib, "avrt.lib")
@@ -27,6 +28,7 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "shcore.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "windowsapp.lib")
@@ -49,6 +51,9 @@ static std::atomic<int> g_mx{-1}, g_my{-1}; static std::atomic<bool> g_hand{fals
 static std::atomic<bool> g_over{false}, g_ownPtr{false};   // the mouse is over the view; the view draws the pointer itself
 static std::atomic<int> g_testHangRender{0}, g_testHangUi{0};
 static std::atomic<double> g_injectAt{0}; static bool g_testPlain = false;   // --align: nothing but the desktop
+// Which monitor the view opens on: the one with the mouse pointer, or always the primary one (open_on).
+static std::atomic<bool> g_atPointer{true};
+static POINT OpenAt() { POINT p{}; if (!g_atPointer || !GetCursorPos(&p)) p = {}; return p; }   // the corner of the primary one is 0, 0
 static std::atomic<int> g_hold{0};   // tests: 1 stay on the first frame, 2 stay on the last one
 struct Cmd { int id; int a, b; double t; };
 static std::mutex g_cmdM; static std::deque<Cmd> g_cmds;
@@ -92,7 +97,7 @@ struct Tune {
         radius = c.F("corner_radius", 18, 0, 200); shadow = c.F("shadow", .5f, 0, 1); back = c.F("backdrop", .30f, 0, 1); cardAlpha = c.F("card_opacity", .96f, .1f, 1);
         hdrGain = c.F("hdr_card_gain", 1, .1f, 10); live = c.F("live", 1) != 0; exclude = c.F("exclude_from_capture", 1) != 0;
         gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid";
-        group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
+        g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
@@ -181,15 +186,19 @@ struct Renderer {
         }
         return {};
     }
-    bool FindOutput() {   // the primary monitor
+    // The view is on one monitor, and stays there while it is up. at: a point on it. mon: where it lies, as of the last opening; the worker
+    // reads it (setM), and what it tells of the windows is counted from its corner, as everything in the scene.
+    POINT at{}; RECT mon{}; UINT ptrDpi = 0; std::wstring onLast;
+    bool FindOutput() { return FindOutput(at) || FindOutput(POINT{}); }   // it may have gone since: the primary one
+    bool FindOutput(POINT p) {
         ComPtr<IDXGIFactory1> f; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false; ComPtr<IDXGIAdapter1> a;
         for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) { ComPtr<IDXGIOutput> o;
             for (UINT j = 0; a->EnumOutputs(j, &o) == S_OK; ++j) { ComPtr<IDXGIOutput6> o6; if (FAILED(o.As(&o6))) continue; DXGI_OUTPUT_DESC1 d; o6->GetDesc1(&d);
-                if (d.AttachedToDesktop && !d.DesktopCoordinates.left && !d.DesktopCoordinates.top) { adapter = a; o.As(&out); od = d; return true; } } }
+                if (d.AttachedToDesktop && PtInRect(&d.DesktopCoordinates, p)) { adapter = a; o.As(&out); od = d; return true; } } }
         return false;
     }
     bool Init() {
-        if (!FindOutput()) { Log(L"no primary output"); return false; }
+        if (!dev) at = OpenAt(); if (!FindOutput()) { Log(L"no output"); return false; } mon = od.DesktopCoordinates;
         HRESULT hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
         if (FAILED(hr)) { Log(L"D3D11CreateDevice 0x%08X", hr); return false; }
         { DXGI_ADAPTER_DESC1 ad{}; adapter->GetDesc1(&ad); devOn = ad.AdapterLuid; Log(L"device on %ls", ad.Description); }
@@ -205,12 +214,14 @@ struct Renderer {
         CD3D11_RASTERIZER_DESC rd(D3D11_DEFAULT); rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = FALSE; dev->CreateRasterizerState(&rd, &rast);
         for (int i = 0; i < 8; ++i) { D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT}; dev->CreateQuery(&q, &qd[i]); q.Query = D3D11_QUERY_TIMESTAMP; dev->CreateQuery(&q, &q0[i]); dev->CreateQuery(&q, &q1[i]); }
         for (int i = 0; i < 2; ++i) { CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R16G16B16A16_FLOAT, 160, 90, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); dev->CreateTexture2D(&td, nullptr, &blurT[i]); dev->CreateShaderResourceView(blurT[i].Get(), nullptr, &blurS[i]); dev->CreateRenderTargetView(blurT[i].Get(), nullptr, &blurR[i]); }
-        const UINT dpi = GetDpiForWindow(g_hwnd); if (!LoadPointer(dev.Get(), L"Arrow", IDC_ARROW, dpi, ptr[0]) || !LoadPointer(dev.Get(), L"Hand", IDC_HAND, dpi, ptr[1])) { Log(L"pointer pictures unavailable: using the system pointer"); ptr[0] = Pointer{}; }
-        return true;
+        Pointers(); return true;
     }
-    // ---- another graphics adapter. The desktop can only be captured with a device on the adapter the primary monitor
-    // is plugged into, and that changes while the program runs: a laptop hands its screen from one adapter to the
-    // other, a dock comes or goes, another monitor is made the primary one. Everything made with the old device goes
+    void Pointers() {   // as large as the system draws it on this monitor
+        UINT dpi = 96, y = 96; GetDpiForMonitor(od.Monitor, MDT_EFFECTIVE_DPI, &dpi, &y); if (dpi == ptrDpi && ptr[0].srv) return; ptrDpi = dpi; if (!LoadPointer(dev.Get(), L"Arrow", IDC_ARROW, dpi, ptr[0]) || !LoadPointer(dev.Get(), L"Hand", IDC_HAND, dpi, ptr[1])) { Log(L"pointer pictures unavailable: using the system pointer"); ptr[0] = Pointer{}; }
+    }
+    // ---- another graphics adapter. A monitor can only be captured with a device on the adapter it is plugged
+    // into, and that changes while the program runs: the view opens on another monitor, a laptop hands its screen from one
+    // adapter to the other, a dock comes or goes. Everything made with the old device goes
     // with it. The worker sees the new one on its next round and draws its part again (worker.h).
     bool OnAdapter() const { DXGI_ADAPTER_DESC1 d{}; return SUCCEEDED(adapter->GetDesc1(&d)) && d.AdapterLuid.LowPart == devOn.LowPart && d.AdapterLuid.HighPart == devOn.HighPart; }
     void DropDevice() {   // setM held
@@ -221,7 +232,7 @@ struct Renderer {
         if (ctx) { ctx->ClearState(); ctx->Flush(); } ctx.Reset(); dev.Reset();   // the window can have one swap chain only: the old one has to be gone before the next is made
     }
     bool NewDevice() {   // render thread, the view not up
-        Log(L"making the device again: %ls", !dev ? L"there is none" : OnAdapter() ? L"asked for by a test" : L"the primary monitor is on another graphics adapter"); bool ok;
+        Log(L"making the device again: %ls", !dev ? L"there is none" : OnAdapter() ? L"asked for by a test" : L"this monitor is on another graphics adapter"); bool ok;
         { std::lock_guard<std::mutex> l(setM); DropDevice(); ok = Init(); if (!ok) DropDevice(); }   // without one, the next opening tries again
         if (dropWindows) dropWindows(); return ok;
     }
@@ -243,11 +254,11 @@ struct Renderer {
     }
     // ---- capture
     bool OpenDup() {
-        dup.Reset(); ComPtr<IDXGIFactory1> f; adapter->GetParent(IID_PPV_ARGS(&f)); if (!f->IsCurrent()) FindOutput();
-        // Not while the view is up or a recording runs: both end, and the next opening makes the device.
-        const bool busy = open IF_RECORDING(|| g_rec.Busy());
+        // Not while the view is up or a recording runs: both stay on their monitor, and end if that needs another device; the next opening makes it.
+        const bool busy = open IF_RECORDING(|| g_rec.Busy()); if (!busy) at = OpenAt();
+        dup.Reset(); ComPtr<IDXGIFactory1> f; adapter->GetParent(IID_PPV_ARGS(&f)); if (!f->IsCurrent() || !PtInRect(&od.DesktopCoordinates, at)) FindOutput();
         if (!dev || !OnAdapter() || (!busy && cfg.F("test_new_device", 0) != 0)) {   // tests: a new device on every opening
-            if (busy) { Log(L"the primary monitor is on another graphics adapter"); IF_RECORDING(g_rec.Stop();) if (open) Post(CMD_ABORT); return false; }
+            if (busy) { Log(L"this monitor is on another graphics adapter"); IF_RECORDING(g_rec.Stop();) if (open) Post(CMD_ABORT); return false; }
             if (!NewDevice()) return false;
         }
         ComPtr<IDXGIOutput6> o6; out.As(&o6); if (o6) o6->GetDesc1(&od);
@@ -885,12 +896,13 @@ struct Renderer {
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
         gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0;
+        Pointers(); if (onLast != od.DeviceName) { onLast = od.DeviceName; Log(L"on %ls: %dx%d at %ld,%ld, %u dpi, turned %d", od.DeviceName, W, H, od.DesktopCoordinates.left, od.DesktopCoordinates.top, ptrDpi, (int)od.Rotation - 1); }
         main = Spring{}; deskS = Spring{}; layoutS.x = layoutS.target = (float)layout; layoutS.v = 0; curDesk = live = backDesk = 0; deskN = 1; desks.clear(); closing = false; open = true; selCard = nullptr; g_desks.one = !t.live;
         { CURSORINFO c{sizeof c}; g_ownPtr = t.ownPtr && ptr[0].srv && !g_testPlain; g_over = GetCursorInfo(&c) && PtInRect(&od.DesktopCoordinates, c.ptScreenPos); }
         for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
         plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow();
         navWin = nullptr; navQ.clear(); pinPend = 0; pickPend = false; navAt = -1; ByKey(); byKey = holdNav = took = false;
-        { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
+        { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } mon = od.DesktopCoordinates; DropSets(); for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
         askWindows(); Backdrop(); g_visible = true; g_closing = false; g_openedAt = NowMs(); g_renderBeat = NowMs();
         Frame(false);   // identical to the screen, and already in the window when it appears
         if (t.live && t.exclude && !Windows11()) { SetWindowDisplayAffinity(g_hwnd, WDA_NONE); SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE); }   // Windows 10 forgets it when the window is hidden, and the desktop would come out black from the second opening on

@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+### Changed
+
+- With several displays the overview opens on the one with the mouse pointer, and lists the windows of that display, as Task View does. Pinned windows are listed on every display. "Show the overview on" in Settings, Advanced keeps it on the main display (#5).
+
 ### Fixed
 
 - The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).

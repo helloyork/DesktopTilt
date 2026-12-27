@@ -15,6 +15,7 @@ rem as telling it where to load DLLs from: any file that lands in the Downloads 
 set M=/MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'"
 if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
+if "%1"=="monprobe" goto monprobe
 if "%1"=="settings" goto settings
 if "%1"=="setup" goto setup
 if "%1"=="recording" goto recording
@@ -37,6 +38,9 @@ cl %F% test\probe.cpp /Fe:obj\probe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0
 :vdprobe
 cl %F% test\vdprobe.cpp /Fe:obj\vdprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
+exit /b 0
+:monprobe
+cl %F% test\monprobe.cpp /Fe:obj\monprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0
 :recording
 rem The special build that can record, in a folder of its own. Its settings files are the ordinary ones and four entries more.
