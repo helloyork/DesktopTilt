@@ -168,8 +168,8 @@ struct Renderer {
     std::wstring fan, fanNext, level; double fanAt = 0, levelAt = 0, backAt = -1e9; int backN[2] = {}, backDone = 0; int levelDesk = -1; Spring lv, lscroll; float lMax = 0; Pic under;
     // The desktop under the windows, wallpaper and icons, as Windows draws it: what is left where a window has gone. iconAt: where
     // that picture lies on this screen. Until there is one, or if it cannot be had, the wallpaper alone stands in. setM
-    std::shared_ptr<WinCap> screen; std::atomic<bool> wantScreen{false};
     std::shared_ptr<WinCap> iconCap; bool iconTried = false; RECT iconAt{}; Spring iconS;
+    std::shared_ptr<WinCap> screen; std::atomic<bool> wantScreen{false};   // the whole monitor, captured by the helper: from the first slide on in place of dup (Windows 11). wantScreen: the worker is to start it
     struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
     Tex icon[4], num[11];   // close, pin, unpin, add; the digits and a multiplication sign
     HWND navWin = nullptr; bool navPin = false, pickPend = false, pickKey = false; int navAt = -1, pinPend = 0; struct NavKey { int d, kind; }; std::deque<NavKey> navQ; bool byKey = false, holdNav = false, took = false; POINT keyAt{};   // byKey: see Hover. kind: 0 up and down, 1 Tab with Win kept down, 2 left and right
@@ -279,13 +279,17 @@ struct Renderer {
         CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
         if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&bb))) || FAILED(dev->CreateRenderTargetView(bb.Get(), &rd, &rtv))) return false;
         swap->SetColorSpace1(f16 ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-        swap->SetMaximumFrameLatency(1); frameWait = swap->GetFrameLatencyWaitableObject(); mustWait = true;
+        swap->SetMaximumFrameLatency(queued = 1); frameWait = swap->GetFrameLatencyWaitableObject(); mustWait = true;
         CD3D11_TEXTURE2D_DESC td(f16 ? f : DXGI_FORMAT_B8G8R8A8_TYPELESS, W, H, 1, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
         desk.Reset(); deskSrv.Reset(); dev->CreateTexture2D(&td, nullptr, &desk);
         CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, f16 ? f : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, (UINT)-1); hr = dev->CreateShaderResourceView(desk.Get(), &vd, &deskSrv);
         softW = std::max(1, W / 4); softH = std::max(1, H / 4); for (int i = 0; i < 2; ++i) { softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); CD3D11_TEXTURE2D_DESC st(DXGI_FORMAT_R16G16B16A16_FLOAT, softW, softH, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); dev->CreateTexture2D(&st, nullptr, &softT[i]); dev->CreateShaderResourceView(softT[i].Get(), nullptr, &softS[i]); dev->CreateRenderTargetView(softT[i].Get(), nullptr, &softR[i]); }
         Log(L"output %dx%d desktop format %d hdr %d", W, H, (int)f, od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020); return SUCCEEDED(hr);
     }
+    // How many frames may wait to be seen: two while the shell is busy with a switch or a restore, so that one late frame is not noticed.
+    // One otherwise, or everything, the mouse pointer too, would be seen a refresh later.
+    UINT queued = 1;
+    void Queue(UINT n) { if (n != queued && swap) swap->SetMaximumFrameLatency(queued = n); }
     // ---- capture
     bool OpenDup() {
         // Not while the view is up or a recording runs: both stay on their monitor, and end if that needs another device; the next opening makes it.
@@ -316,7 +320,6 @@ struct Renderer {
             auto cap = Monitor();
             if (cap && cap->MonitorActive(g_wake, timeout)) {
                 if (cap->Update(dev.Get(), ctx.Get(), after)) {
-                    if (cap->frames == 1) swap->SetMaximumFrameLatency(2);   // one extra frame while the shell animates
                     if (g_keepSessions) sess.grabs.push_back(NowMs());
                     return CAP_NEW;
                 }
@@ -676,7 +679,7 @@ struct Renderer {
         if (live >= 0) { Freeze(live); backDesk = live; } live = -1; curDesk = i; level.clear(); findNew = !needle.empty(); taskbarMs = 0; swT = NowMs();
         slide = pic[i].valid IF_RECORDING(&& !g_rec.Busy());
         if (!slide) { SendSwitch(); return; }
-        swSeq = 0;
+        swSeq = 0; Queue(2);
         if (dup) { dup.Reset(); wantScreen = true; WorkSoon(); }
         else if (auto cap = Monitor()) cap->Pause();
     }
@@ -698,7 +701,7 @@ struct Renderer {
             if (now < after || (slide && now < animNext - period)) return false;
             if (slide) {
                 const int frame = Capture(0, false, after);
-                if (frame != CAP_NEW && frame != CAP_ECHO) { if (now - swT > 1500) Post(CMD_ABORT); return false; }
+                if (frame != CAP_NEW && frame != CAP_ECHO) { if (now - after > 1500) Post(CMD_ABORT); return false; }
                 if (!closing) taskbarMs = kTaskbarFade + std::max(kTaskbarFade, kShellSettle - float(now - r.at));
             }
             if (g_keepSessions) sess.switches.push_back({curDesk, swT, r.at, NowMs(), sess.f.size()});
@@ -1048,7 +1051,7 @@ struct Renderer {
     void Choose(const Card& k) {
         if (!IsWindow(k.hwnd)) { WorkSoon(); if (g_altView) SetClosing(true); return; }
         if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk);
-        if (k.minimized) swap->SetMaximumFrameLatency(2);
+        if (k.minimized) Queue(2);
         chosen = k.hwnd; chosenAt = NowMs(); if (slide && !swSeq) SendSwitch(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
     }
     void Pick(bool leave, bool key) {   // leave: with nothing chosen, go back. key: a key of its own, not Win let go of: that one opens a stack first, and also takes what the mouse is on, once it has been moved there; Tab only if it took over from the keys
@@ -1182,7 +1185,7 @@ struct Renderer {
         if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
-        swap->SetMaximumFrameLatency(1);
+        Queue(1);
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         animNext = 0;
         if (g_altView.exchange(false)) grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
@@ -1349,13 +1352,13 @@ struct Renderer {
                 if (closing && Landed() && g_hold != 2) Hide();
                 continue;
             }
-            animNext = 0;
-            if (slide) { WaitForSingleObject(g_wake, 4); continue; }
+            animNext = 0; if (!slide) Queue(1);
             // settled: draw only for new content, at most idle_max_fps
             rested = true; if (PointerDue()) { Frame(false); if (dirty) last = NowMs(); continue; }   // follows the mouse at full rate
-            const bool quick = g_ownPtr && NowMs() - ptrMoved < 200; if (quick) WaitForSingleObject(g_wake, 8);
-            bool fresh = false; if (t.live) { const int r = Capture(quick ? 0 : 8, false); fresh = r == CAP_NEW; if (r == CAP_LOST) Sleep(8); } else WaitForSingleObject(g_wake, 8);
-            fresh |= Pictures(99);
+            const bool quick = !slide && g_ownPtr && NowMs() - ptrMoved < 200; if (quick) WaitForSingleObject(g_wake, 8);
+            bool fresh = false; if (slide) WaitForSingleObject(g_wake, 4);   // the slide is over before the shell: CheckSwitch looks for the picture of the screen
+            else if (t.live) { const int r = Capture(quick ? 0 : 8, false); fresh = r == CAP_NEW; if (r == CAP_LOST) Sleep(8); } else WaitForSingleObject(g_wake, 8);
+            fresh |= Pictures(slide ? 1 : 99);
             pending |= fresh; if (pending && NowMs() - lastRender >= 1000.0 / t.idleFps - .5 * period) { pending = false; Frame(false, true); }
             if (dirty) last = NowMs();
         }
