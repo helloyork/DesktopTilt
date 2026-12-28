@@ -15,7 +15,7 @@ struct Places {
     // The row with n desktops, and with the button that adds one (kPlus wide) if plus: the gap between two, how wide one is, and what its
     // name may take. On a narrow screen they first move together, then they get smaller, and a name reaches into the gap.
     static constexpr float kPlus = 112;
-    float Gap(float U, int n, bool plus, float gap) const { return U >= kWide ? gap : std::clamp((rowSpan - (plus ? kPlus : 0) - n * rowW) / std::max(1, plus ? n + 1 : n - 1), std::min(6.f, gap), gap); }
+    float Gap(float U, int n, bool plus, float gap) const { return U >= kWide ? gap : std::clamp((rowSpan - (plus ? kPlus : 0) - n * rowW) / std::max(1, plus ? n + 1 : n - 1), std::min(.012f * U, gap), gap); }
     float Tile(float U, int n, bool plus, float gap) const { return std::max(24.f, std::min(rowW, (rowSpan - Gap(U, n, plus, gap) * (plus ? n + 1 : n - 1) - (plus ? kPlus : 0)) / n)); }
     float Name(float U, int n, bool plus, float gap) const { return Tile(U, n, plus, gap) + (U >= kWide ? 0 : std::max(0.f, Gap(U, n, plus, gap) - 4)); }
     // U: how wide the screen is. roof: what is kept free at the top. The settings are the most that anything gets.
