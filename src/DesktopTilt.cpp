@@ -89,7 +89,7 @@ struct Tune {
     float enter, exit, damping, stagger, card, slide, desk, layout;
     float eye, aS, aX, aY, aYaw, bS, bX, bY, bYaw;
     float pinX, pinW, colX, colW, colH, colGap, colYaw, rowY, rowW, rowGap, rowPitch, fakeN;
-    float radius, shadow, back, cardAlpha, hdrGain, capScale; bool live, exclude; int idleFps, animFps, cardMs, blockFs; bool ownPtr;
+    float radius, shadow, back, cardAlpha, hdrGain; bool live, exclude; int idleFps, animFps, cardMs, blockFs; bool ownPtr;
     float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef, altIn, altBack;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
     void Load(const Config& c) {
         enter = c.F("enter_ms", 520, 60, 5000); exit = c.F("exit_ms", 420, 60, 5000); damping = c.F("damping", 1, .4f, 1);
@@ -104,7 +104,7 @@ struct Tune {
         radius = c.F("corner_radius", 18, 0, 200); shadow = c.F("shadow", .5f, 0, 1); back = c.F("backdrop", .30f, 0, 1); cardAlpha = c.F("card_opacity", .96f, .1f, 1);
         hdrGain = c.F("hdr_card_gain", 1, .1f, 10); live = c.F("live", 1) != 0; exclude = c.F("exclude_from_capture", 1) != 0;
         gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place"; altIn = c.F("alt_tab_entrance", 1) != 0; altBack = c.F("alt_tab_backdrop", 1) != 0;
-        g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0; capScale = c.F("capture_scale", 1, .125f, 1);
+        g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); animFps = (int)c.F("anim_max_fps", 0, 0, 360); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
@@ -577,6 +577,7 @@ struct Renderer {
     // other desktops. True when something visible changed.
     bool Pictures(int most) {
         std::lock_guard<std::mutex> l(setM); const double now = NowMs(); bool fresh = false; int n = 0;
+        for (int q = 0; q < kSets; ++q) for (auto& c : sets[q]) if (c->next && n < most) { if (!c->next->srv) n += c->next->Update(dev.Get(), ctx.Get()); if (c->next->srv) { c->cap = std::move(c->next); c->next = nullptr; dirty = true; if (q < kMaxDesks) pic[q].stale = true; } }
         for (int q = 0; q < deskN; ++q) for (auto& c : sets[q]) {
             if (!c->cap || n >= most) continue; const bool shown = q == curDesk && !layout && c->want && !c->pinned; if (!shown && ((layout && q == curDesk) || (c->cap->srv && now - c->capT < 500))) continue;
             if (!c->cap->Update(dev.Get(), ctx.Get())) continue; ++n; c->capT = now; pic[q].stale = true; if (c->fade.x < 1 || c->rdy.x < 1) dirty = true; fresh |= shown;
@@ -1101,7 +1102,7 @@ struct Renderer {
             if (grid && !closing && !level.empty()) { std::lock_guard<std::mutex> l(setM); level.clear(); g_escUsed = NowMs(); } else close(true); break; }   // the second level first
         case CMD_PIN: if (!closing && !layout && t.pinDigits) { pinPend = c.a; PinDue(); } break;
         case CMD_ABORT: main = Spring{}; deskS = Spring{}; curDesk = live = 0; Hide(); return;
-        case CMD_LAYOUT: if (closing) break; if (kWidgets) layout ^= 1; else { level.clear(); fan.clear(); grid = !grid; g_layoutSave = grid ? 1 : 0; } break;   // kept for the next time, in the settings file
+        case CMD_LAYOUT: if (closing) break; if (kWidgets) layout ^= 1; else { level.clear(); fan.clear(); grid = !grid; g_layoutSave = grid ? 1 : 0; dropWindows(); } break;   // kept for the next time, in the settings file
         case CMD_DESK: if (!closing && !layout) SwitchTo(c.a); break;
         case CMD_STEP: if (!closing && !layout) SwitchTo(curDesk + c.a); break;
         case CMD_SIDE: if (!closing && !layout) { navQ.push_back({c.a, 2}); NavDue(); } break;   // left and right among the windows; the desktops have keys of their own (CMD_STEP)

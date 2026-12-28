@@ -35,6 +35,7 @@ struct CardPainter {
     // A card has the shape of its window, so all of the window is to be seen and nothing is cut off. One that is taller than an ordinary
     // wide window is shown smaller in a card as high as that one's, or a few tall windows would fill the column.
     float High(const WinInfo& w) const { return 56 + std::round((W - 20) / std::max(Aspect(w), 16 / 9.f)); }
+    float Seen(const WinInfo& w) const { const float a = Aspect(w); return std::min(W - 20, (High(w) - 56) * a); }   // how wide the window is in it
     std::shared_ptr<Card> Window(const WinInfo& w, float h, bool bare = false) {
         ComPtr<IWICBitmap> icon; if (!bare) icon = WindowIcon(p, w.h); IWICBitmap* ic = icon.Get();
         auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
@@ -189,17 +190,14 @@ static void WorkerMain() {
         if (alt) g_recent.Sort(ws);
         // As in Task View, the windows of this monitor; the pinned ones wherever they are. Places are counted from its corner.
         { const HMONITOR here = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST); for (auto& w : ws) { w.here = alt || MonitorFromWindow(w.h, MONITOR_DEFAULTTONEAREST) == here; OffsetRect(&w.r, -mon.left, -mon.top); } }
-        // How large a window's picture has to be to fill the card it is drawn in: no larger. In the column a window is shown
-        // as wide as the column is, in the grid as wide as it gets there; capture_scale is the most that is ever asked for,
-        // and the picture comes down to it in halvings, so that a level of the frame's own would be exactly that size.
-        auto wantScale = [&](const WinInfo& w) {
-            float want = g_r.t.capScale;
-            if (!g_r.grid) { const float ww = float(w.r.right - w.r.left); if (ww > 40) want = std::min(want, g_r.t.colW * 1.15f / ww); }
-            want = std::clamp(want, .125f, 1.f);
-            const int k = std::clamp((int)std::lround(std::log2(1.f / want)), 0, 3);   // the halving nearest to it
-            return 1.f / float(1 << k);
+        // How often the picture of a window can be halved and still be as sharp as its card can show it. In the grid, and in Alt+Tab, a
+        // window leaves its place on the desktop as it is there: not at all. A window on another desktop is also seen in the picture of
+        // that desktop, which comes in large when one goes there: once.
+        auto halves = [&](const WinInfo& w) {
+            if (g_r.grid || alt) return 0; const float wide = (float)(w.r.right - w.r.left); int k = 0; if (wide > 0) for (const float need = cp.Seen(w) * S * 1.08f; k < 3 && wide / float(2 << k) >= need; ) ++k;   // a card under the mouse is a little larger, and so is the side of the column that comes closer
+            return w.desk == dl.current || w.desk < 0 || isPin(w.h) ? k : std::min(k, 1);
         };
-        auto scaleFor = [&](HWND h) { for (auto& w : ws) if (w.h == h) return wantScale(w); return g_r.t.capScale; };
+        auto halvesOf = [&](HWND h) { for (auto& w : ws) if (w.h == h) return halves(w); return 0; };
         if (stacks) { bool hurry; { std::lock_guard<std::mutex> l(g_r.setM); hurry = !g_r.setReady[std::clamp(dl.current, 0, n - 1)]; } name(ws, hurry); }
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
@@ -212,7 +210,7 @@ static void WorkerMain() {
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;
             for (auto& o : old) {
                 size_t i = 0; while (i < mine.size() && mine[i]->h != o->hwnd) ++i;
-                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->hot[0] = o->hot[0]; c->hot[1] = o->hot[1]; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; c->gx = o->gx; c->gy = o->gy; c->gw = o->gw; c->gplaced = o->gplaced; c->gi = o->gi; c->rdy = o->rdy; c->Follow(*o); if (c->minimized == o->minimized) { c->cap = o->cap; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
+                if (i < mine.size()) { auto& c = now[i]; used[i] = true; c->missing = 0; if (c != o) { change = true; c->in = o->in; c->hover = o->hover; c->hot[0] = o->hot[0]; c->hot[1] = o->hot[1]; c->pos = o->pos; c->placed = o->placed; c->delay = o->delay; c->want = o->want; c->dim = o->dim; c->closeAt = o->closeAt; c->stuck = o->stuck; c->pinned = o->pinned; c->gx = o->gx; c->gy = o->gy; c->gw = o->gw; c->gplaced = o->gplaced; c->gi = o->gi; c->rdy = o->rdy; c->Follow(*o); if (c->minimized == o->minimized) { c->cap = o->cap; c->next = o->next; c->capT = o->capT; c->capTried = o->capTried; c->fade = o->fade; } } v.push_back(c); continue; }
                 // Gone from the list. A window may drop out for a moment while desktops are being switched.
                 if (!known(o->hwnd) && IsWindow(o->hwnd) && IsWindowVisible(o->hwnd)) { if (!o->missing) o->missing = NowMs(); if (NowMs() - o->missing < 600) { v.push_back(o); continue; } }
                 change = true; if (o->want && o->in.x > .05f) { o->want = false; o->pos.x -= g_r.scroll[q].x; o->pos.v = 0; o->pos.target = o->pos.x; g_r.sets[kSetGone].push_back(o); }
@@ -236,7 +234,7 @@ static void WorkerMain() {
             // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
             if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}; auto cap = std::make_shared<WinCap>();
                 if (GetWindowRect(pm, &pr) && cap->Start(host, pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -mon.left, -mon.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
-            if (first) for (auto& w : ws) if ((w.here || isPin(w.h)) && (w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, wantScale(w))) continue;
+            if (first) for (auto& w : ws) if ((w.here || isPin(w.h)) && (w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, halves(w))) continue;
                 early[w.h] = cap; std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; for (int q : {cur, (int)kSetPin}) for (auto& c : g_r.sets[q]) if (c->hwnd == w.h && !c->minimized && !c->cap) c->cap = cap; } }   // each is seen as soon as it is there
         for (int k = 0; k < n && ok; ++k) {   // the current desktop first, its cards are on show
             const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
@@ -245,16 +243,19 @@ static void WorkerMain() {
         if (!ok) continue; wp.Prune();
         // Live pictures: one capture a window, shared by all its cards.
         std::vector<HWND> need; bool got = false; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
-        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue;
-          // A picture larger than the card needs is memory and time spent for nothing, a smaller one is a blurry card: when a
-          // window has changed size a lot, its picture is asked for again at the size its card now needs.
-          each([&](Card& c) { if (!c.cap) return; const float want = scaleFor(c.hwnd), got = c.cap->Scale(); if (want < got * .85f || want > got * 1.3f) { c.cap = nullptr; c.capTried = false; } });
-          std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop
-          each([&](Card& c) { if (c.minimized) c.cap = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
+        { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop
+          each([&](Card& c) { if (c.minimized) c.cap = c.next = nullptr; else if (c.cap) have[c.hwnd] = c.cap; });
           each([&](Card& c) { if (c.minimized || c.cap || !c.hwnd) return; auto i = have.find(c.hwnd); if (i != have.end()) { c.cap = i->second; got |= c.cap->srv != nullptr; } else if (!c.capTried && std::find(need.begin(), need.end(), c.hwnd) == need.end()) need.push_back(c.hwnd); }); if (got) for (int q = 0; q < n; ++q) g_r.pic[q].stale = true; }   // no new picture may come of a window that stands still
         for (HWND h : need) {
-            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, scaleFor(h));
+            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); const bool good = cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, halvesOf(h));
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && !c.minimized && !c.cap) { c.capTried = true; if (good) c.cap = cap; } });
+        }
+        // One that is too small by now, as after a change to the grid, is asked for again, and so is one as large as its window that need not
+        // be. The picture there is stays until the new one is there. One that is a little too large stays: it does no harm.
+        std::map<HWND, int> other; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; each([&](Card& c) { if (!c.cap || !c.cap->srv || c.minimized || c.next || !known(c.hwnd)) return; const int is = c.cap->Half(), be = halvesOf(c.hwnd); if (be < is || (!is && be)) other[c.hwnd] = be; }); }
+        for (auto& [h, half] : other) {
+            { std::lock_guard<std::mutex> l(g_workM); if (g_quit || g_workGen != seen) break; } auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, half)) continue;
+            std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; each([&](Card& c) { if (c.hwnd == h && c.cap && !c.minimized) c.next = cap; });
         }
     }
 }

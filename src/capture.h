@@ -26,7 +26,7 @@ static const int kCapSlots = 256;
 enum : LONG { SLOT_FREE, SLOT_ASKED, SLOT_ON, SLOT_FAILED, SLOT_STOP };
 // gen: odd while the helper writes tex, w and h, and another number for every new texture (the window changed its size).
 // frames: counts the frames copied into the texture.
-struct CapSlot { volatile LONG state; LONG hdr, interval, err; UINT64 hwnd, tex; volatile LONG gen; LONG w, h; volatile LONG frames; float scale; };   // scale: how much smaller than the window the picture is asked for
+struct CapSlot { volatile LONG state; LONG hdr, interval, err; UINT64 hwnd, tex; volatile LONG gen; LONG w, h; volatile LONG frames; LONG half; };   // half: how many times the picture is halved before it is handed over
 struct CapShare { volatile LONG ready; LONG err, sealed, pad; LUID adapter; CapSlot slot[kCapSlots]; };   // ready: 1 the helper has its device, -1 it could not make one
 inline bool g_capSealed = false;   // this process loads signed files only (shell.h), and so shall the helper
 
@@ -65,18 +65,17 @@ struct WinCap {
     ComPtr<ID3D11Texture2D> from, tex; ComPtr<IDXGIKeyedMutex> lock; ComPtr<ID3D11ShaderResourceView> srv; int fw = 0, fh = 0, tw = 0, th = 0; int frames = 0;   // from: the helper's texture. tex: a copy with smaller versions of itself, to draw from
 
     // Worker thread. Waits for the helper's answer, which takes as long as starting the capture did here.
-    bool Start(const std::shared_ptr<CapHost>& to, HWND h, bool hdr, int minIntervalMs, float scale = 1.f) {
+    bool Start(const std::shared_ptr<CapHost>& to, HWND h, bool hdr, int minIntervalMs, int half = 0) {
         if (!to || !to->Ready(3000)) return false; hwnd = h; f16 = hdr; int at = -1;
         for (int i = 0; i < kCapSlots && at < 0; ++i) if (to->sh->slot[i].state == SLOT_FREE) at = i;
         if (at < 0) return false; CapSlot& s = to->sh->slot[at];
-        s.hwnd = (UINT64)(UINT_PTR)h; s.hdr = hdr; s.interval = minIntervalMs; s.err = 0; s.scale = scale > 0 && scale <= 1 ? scale : 1.f; gen = s.gen; seen = s.frames; s.state = SLOT_ASKED; SetEvent(to->wake);
+        s.hwnd = (UINT64)(UINT_PTR)h; s.hdr = hdr; s.interval = minIntervalMs; s.err = 0; s.half = half; gen = s.gen; seen = s.frames; s.state = SLOT_ASKED; SetEvent(to->wake);
         for (const double t0 = NowMs(); s.state == SLOT_ASKED; ) { if (to->Gone() || NowMs() - t0 > 1500) break; WaitForSingleObject(to->done, 5); }
         if (InterlockedCompareExchange(&s.state, SLOT_STOP, SLOT_ASKED) == SLOT_ASKED) { SetEvent(to->wake); Log(L"window capture: no answer from the helper"); return false; }   // it clears up when it gets there
         if (s.state != SLOT_ON) { Log(L"window capture failed 0x%08X", (unsigned)s.err); s.state = SLOT_FREE; return false; }
         host = to; slot = at; to->used = true; return true;
     }
-    // How much smaller than the window the picture in it was asked for (worker thread, after Start).
-    float Scale() const { return slot >= 0 ? host->sh->slot[slot].scale : 1.f; }
+    int Half() const { return slot >= 0 ? (int)host->sh->slot[slot].half : 0; }
     // Render thread. True when there is a new picture.
     bool Update(ID3D11Device* d, ID3D11DeviceContext* c) {
         if (slot < 0) return false; CapSlot& s = host->sh->slot[slot];
@@ -146,17 +145,46 @@ struct CapSame {   // Windows 10: is a new picture any different from the last o
         UINT64 n = 0; for (const double t0 = NowMs(); NowMs() - t0 < 60; Sleep(NowMs() - t0 < 2 ? 0 : 1)) if (const HRESULT hr = c->GetData(q, &n, sizeof n, 0); hr != S_FALSE) return FAILED(hr) || n > 0; return true;
     }
 };
+// A card shows its window much smaller than it is, so the program is handed a smaller picture and keeps no large one. (The frames Windows
+// sends stay as large as the window: a smaller pool cuts them off.) One halving after the other, each pixel the mean of four and in linear
+// light, as the smaller versions of a texture are made: that way no thin line and no stroke of a letter is left out.
+struct CapHalf {
+    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps[2]; ComPtr<ID3D11Texture2D> mid[2][2]; bool ok = false;   // ps, mid: [1] for HDR. mid: between two halvings, for all windows
+    bool Init(ID3D11Device* d) {
+        static const char code[] = "Texture2D<float4> t : register(t0);"
+            "float4 V(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }"
+            "float3 L(float3 c) { return c <= .04045 ? c / 12.92 : pow((c + .055) / 1.055, 2.4); } float3 G(float3 c) { return c <= .0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - .055; }"
+            "float4 M(float4 p, bool g) { float4 s = 0; for (int i = 0; i < 4; ++i) { float4 c = t.Load(int3(int2(p.xy) * 2 + int2(i & 1, i >> 1), 0)); if (g) c.rgb = L(saturate(c.rgb)); s += c * .25; } if (g) s.rgb = G(s.rgb); return s; }"
+            "float4 P(float4 p : SV_Position) : SV_Target { return M(p, true); } float4 H(float4 p : SV_Position) : SV_Target { return M(p, false); }";
+        auto comp = [&](const char* e, const char* m) { ComPtr<ID3DBlob> b; D3DCompile(code, sizeof code - 1, nullptr, nullptr, nullptr, e, m, 0, 0, &b, nullptr); return b; }; const auto v = comp("V", "vs_4_0"), p = comp("P", "ps_4_0"), h = comp("H", "ps_4_0");
+        return ok = v && p && h && SUCCEEDED(d->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vs)) && SUCCEEDED(d->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps[0])) && SUCCEEDED(d->CreatePixelShader(h->GetBufferPointer(), h->GetBufferSize(), nullptr, &ps[1]));
+    }
+    static bool Need(ID3D11Device* d, ComPtr<ID3D11Texture2D>& t, DXGI_FORMAT f, UINT w, UINT h, bool exact) {
+        if (t) { D3D11_TEXTURE2D_DESC o; t->GetDesc(&o); if (exact ? o.Width == w && o.Height == h && o.Format == f : o.Width >= w && o.Height >= h) return true; if (!exact) { w = std::max(w, o.Width); h = std::max(h, o.Height); } }
+        t.Reset(); CD3D11_TEXTURE2D_DESC td(f, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); return SUCCEEDED(d->CreateTexture2D(&td, nullptr, &t));
+    }
+    // src, w and h become those of the small picture, which is in out. False: they are as they were.
+    bool Make(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT f, int half, ComPtr<ID3D11Texture2D>& src, int& w, int& h, ComPtr<ID3D11Texture2D>& out) {
+        if (!ok || half < 1 || (w >> half) < 1 || (h >> half) < 1) return false; const int k = f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 1 : 0; ComPtr<ID3D11Texture2D> from = src;
+        for (int i = 1; i <= half; ++i) {
+            const int nw = w >> i, nh = h >> i; auto& to = i == half ? out : mid[k][i - 1]; if (!Need(d, to, f, nw, nh, i == half)) return false; ComPtr<ID3D11ShaderResourceView> sv; ComPtr<ID3D11RenderTargetView> rt; if (FAILED(d->CreateShaderResourceView(from.Get(), nullptr, &sv)) || FAILED(d->CreateRenderTargetView(to.Get(), nullptr, &rt))) return false;
+            ID3D11ShaderResourceView *s = sv.Get(), *none = nullptr; ID3D11RenderTargetView *r = rt.Get(), *off = nullptr; CD3D11_VIEWPORT vp(0.f, 0.f, (float)nw, (float)nh);
+            c->OMSetRenderTargets(1, &r, nullptr); c->RSSetViewports(1, &vp); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->VSSetShader(vs.Get(), nullptr, 0); c->PSSetShader(ps[k].Get(), nullptr, 0); c->PSSetShaderResources(0, 1, &s); c->Draw(3, 0); c->PSSetShaderResources(0, 1, &none); c->OMSetRenderTargets(1, &off, nullptr); from = to;
+        }
+        src = out; w >>= half; h >>= half; return true;
+    }
+};
 struct CapShot {   // one capture
     CapStage stage; ComPtr<ID3D11Query> same; double last = -1e9;   // last: when a picture was taken
     CapSlot* s = nullptr; wgc::GraphicsCaptureItem item{nullptr}; wgc::Direct3D11CaptureFramePool pool{nullptr}; wgc::GraphicsCaptureSession session{nullptr};
-    winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{}; ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11RenderTargetView> rtv; ComPtr<IDXGIKeyedMutex> lock; int tw = 0, th = 0, sc = 0; float scale = 1;   // sc: 1, 2 or 3 halvings of the picture handed to the program
+    winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{}; ComPtr<ID3D11Texture2D> tex, low; ComPtr<IDXGIKeyedMutex> lock; int tw = 0, th = 0;   // tex: what the program reads. low: the halved picture, before it goes there
     // Without the lock: on Windows 10 closing waits for a frame that is just being handed over, and that one waits for the lock.
     // So what is to be closed is taken out with it first. A frame that comes after that finds no pool and leaves.
     void Halt(std::mutex& m) {
         wgc::Direct3D11CaptureFramePool p{nullptr}; wgc::GraphicsCaptureSession c{nullptr}; { std::lock_guard<std::mutex> l(m); std::swap(p, pool); std::swap(c, session); item = nullptr; }
         try { if (c) c.Close(); } catch (...) {} try { if (p) p.Close(); } catch (...) {}
     }
-    void Close(std::mutex& m) { Halt(m); { std::lock_guard<std::mutex> l(m); tex.Reset(); rtv.Reset(); lock.Reset(); } stage.Close(); }
+    void Close(std::mutex& m) { Halt(m); { std::lock_guard<std::mutex> l(m); tex.Reset(); low.Reset(); lock.Reset(); } stage.Close(); }
 };
 inline int CaptureMain(const std::wstring& args) {
     HANDLE hs[4] = {}; { const wchar_t* p = args.c_str() + 9; for (HANDLE& h : hs) { wchar_t* e = nullptr; h = (HANDLE)(UINT_PTR)wcstoull(p, &e, 16); p = e; } }
@@ -175,60 +203,31 @@ inline int CaptureMain(const std::wstring& args) {
         ComPtr<ID3D11Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
         try { ComPtr<IDXGIDevice> dx; dev.As(&dx); winrt::com_ptr<::IInspectable> insp; winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dx.Get(), insp.put())); wdev = insp.as<wgd::Direct3D11::IDirect3DDevice>(); } catch (winrt::hresult_error const& e) { return fail(e.code()); }
     }
-    // The picture the program draws is smaller than the window, and Windows will not make the frame pool smaller for it: a
-    // smaller pool does not shrink the window, it cuts a corner off it. So the whole frame is drawn once into the smaller
-    // texture, with a linear sampler.
-    ComPtr<ID3D11VertexShader> shrinkVs; ComPtr<ID3D11PixelShader> shrinkPs; ComPtr<ID3D11SamplerState> shrinkSmp;
-    {
-        static const char kSrc[] =
-            "struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
-            "O vs(uint id : SV_VertexID) { O o; o.uv = float2((id << 1) & 2, id & 2); o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
-            "Texture2D tx : register(t0); SamplerState sm : register(s0);\n"
-            "float4 ps(O i) : SV_Target { return tx.Sample(sm, i.uv); }\n";
-        auto comp = [&](const char* e, const char* p) { ComPtr<ID3DBlob> b, m; return SUCCEEDED(D3DCompile(kSrc, sizeof kSrc - 1, "capture", nullptr, nullptr, e, p, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &m)) ? b : nullptr; };
-        if (auto b = comp("vs", "vs_4_0")) dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &shrinkVs);
-        if (auto b = comp("ps", "ps_4_0")) dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &shrinkPs);
-        D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        dev->CreateSamplerState(&sd, &shrinkSmp);
-        if (!shrinkVs || !shrinkPs || !shrinkSmp) Log(L"window picture: no shrinking shader, the pictures are handed over whole");
-    }
-    const bool canShrink = shrinkVs && shrinkPs && shrinkSmp;    std::mutex m; std::shared_ptr<CapShot> shots[kCapSlots];   // m: the frames come in on threads of their own
+    std::mutex m; std::shared_ptr<CapShot> shots[kCapSlots];   // m: the frames come in on threads of their own
     using winrt::Windows::Foundation::Metadata::ApiInformation;
     const bool stages = CapStage::Needed(), paced = !ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval");   // paced: the shortest time between two pictures is kept here
     const HANDLE come = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // paced: there is a frame
     CapSame same; if (stages && !same.Init(dev.Get())) Log(L"capture helper: pictures that have not changed are not left out");
+    CapHalf halves; if (!halves.Init(dev.Get())) Log(L"capture helper: the pictures are handed over as large as the windows");
     struct Got { std::shared_ptr<CapShot> k; wgc::Direct3D11CaptureFrame f{nullptr}; ComPtr<ID3D11Texture2D> src; int w = 0, h = 0; bool asked = false; };
     auto fetch = [&](CapShot& k, Got& g) {   // the newest frame there is
         wgc::Direct3D11CaptureFrame n{nullptr}; while ((n = k.pool.TryGetNextFrame())) { if (g.f) g.f.Close(); g.f = n; } if (!g.f) return false; k.last = NowMs();
         const auto cs = g.f.ContentSize(); winrt::check_hresult(g.f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(&g.src)));
-        D3D11_TEXTURE2D_DESC sd; g.src->GetDesc(&sd); g.w = std::min<int>(cs.Width, sd.Width); g.h = std::min<int>(cs.Height, sd.Height); return true;
+        D3D11_TEXTURE2D_DESC sd; g.src->GetDesc(&sd); g.w = std::min<int>(cs.Width, sd.Width); g.h = std::min<int>(cs.Height, sd.Height); halves.Make(dev.Get(), ctx.Get(), k.fmt, k.s->half, g.src, g.w, g.h, k.low); return true;
     };
     // Into the texture the program reads, and a new one of those when the window has another size.
     auto publish = [&](CapShot& k, Got& g) {
         const int w = g.w, h = g.h; bool fresh = false; HANDLE share = nullptr; if (w < 1 || h < 1) return;
-        // The frame is the size of the window, and the picture handed on is that much smaller: a halving a level, so that
-        // the sizes stay exact and the card's picture is sharp all the way out.
-        const int lvl = canShrink ? std::clamp(k.sc, 0, 3) : 0, lw = std::max(1, w >> lvl), lh = std::max(1, h >> lvl);
-        if (!k.tex || k.tw != lw || k.th != lh) {
-            CD3D11_TEXTURE2D_DESC td(k.fmt, lw, lh, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        if (!k.tex || k.tw != w || k.th != h) {
+            CD3D11_TEXTURE2D_DESC td(k.fmt, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
             ComPtr<ID3D11Texture2D> t; ComPtr<IDXGIResource> r; ComPtr<IDXGIKeyedMutex> l; winrt::check_hresult(dev->CreateTexture2D(&td, nullptr, &t)); winrt::check_hresult(t.As(&r)); winrt::check_hresult(t.As(&l)); winrt::check_hresult(r->GetSharedHandle(&share));
-            k.tex = t; k.lock = l; k.tw = lw; k.th = lh; k.rtv.Reset(); fresh = true;
+            k.tex = t; k.lock = l; k.tw = w; k.th = h; fresh = true;
         }
         if (const HRESULT hr = k.lock->AcquireSync(0, 250); hr == S_OK || hr == (HRESULT)WAIT_ABANDONED) {
-            if (lvl) {   // the whole frame, once, into the smaller texture
-                ComPtr<ID3D11ShaderResourceView> srv; bool ok = SUCCEEDED(dev->CreateShaderResourceView(g.src.Get(), nullptr, &srv));
-                if (ok && !k.rtv) ok = SUCCEEDED(dev->CreateRenderTargetView(k.tex.Get(), nullptr, &k.rtv));
-                if (ok) {
-                    D3D11_VIEWPORT vp{0, 0, (float)lw, (float)lh, 0, 1}; ID3D11RenderTargetView* rt = k.rtv.Get(); ID3D11ShaderResourceView* sv = srv.Get(); ID3D11SamplerState* sm = shrinkSmp.Get();
-                    ctx->OMSetRenderTargets(1, &rt, nullptr); ctx->RSSetViewports(1, &vp); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                    ctx->VSSetShader(shrinkVs.Get(), nullptr, 0); ctx->PSSetShader(shrinkPs.Get(), nullptr, 0); ctx->PSSetShaderResources(0, 1, &sv); ctx->PSSetSamplers(0, 1, &sm);
-                    ctx->Draw(3, 0); rt = nullptr; sv = nullptr; ctx->OMSetRenderTargets(1, &rt, nullptr); ctx->PSSetShaderResources(0, 1, &sv);
-                }
-            } else { D3D11_BOX b{0, 0, 0, (UINT)lw, (UINT)lh, 1}; ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, g.src.Get(), 0, &b); }
-            k.lock->ReleaseSync(0); ctx->Flush();
-            if (fresh) { InterlockedIncrement(&k.s->gen); k.s->tex = (UINT64)(UINT_PTR)share; k.s->w = lw; k.s->h = lh; InterlockedIncrement(&k.s->gen); }
+            D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1}; ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, g.src.Get(), 0, &b); k.lock->ReleaseSync(0); ctx->Flush();
+            if (fresh) { InterlockedIncrement(&k.s->gen); k.s->tex = (UINT64)(UINT_PTR)share; k.s->w = w; k.s->h = h; InterlockedIncrement(&k.s->gen); }
             InterlockedIncrement(&k.s->frames);
-        } else if (fresh) { k.tex.Reset(); k.rtv.Reset(); k.lock.Reset(); k.tw = k.th = 0; }   // made again with the next frame
+        } else if (fresh) { k.tex.Reset(); k.lock.Reset(); k.tw = k.th = 0; }   // made again with the next frame
     };
     auto finish = [&](CapShot& k, Got& g) {
         const auto cs = g.f.ContentSize(); g.f.Close(); if ((cs.Width != k.size.Width || cs.Height != k.size.Height) && cs.Width > 0 && cs.Height > 0) { k.size = cs; k.pool.Recreate(wdev, (wgd::DirectXPixelFormat)k.fmt, 2, k.size); }
@@ -241,9 +240,6 @@ inline int CaptureMain(const std::wstring& args) {
         HRESULT got = E_FAIL; const double t0 = NowMs(); do { if (got != E_FAIL) Sleep(3); got = interop->CreateForWindow(from, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item)); } while (FAILED(got) && stages && NowMs() - t0 < 1000);   // a window made a moment ago may not be known yet: some 20 ms, and more on a busy computer
         if (stages) k->stage.Plain(false); winrt::check_hresult(got);
         k->size = k->item.Size(); winrt::check_hresult(k->size.Width < 1 || k->size.Height < 1 ? E_INVALIDARG : S_OK);
-        // How much smaller the picture handed to the program is: a halving a level, so the sizes are exact.
-        const float want = s.scale > 0 ? s.scale : 1.f; k->scale = want; k->sc = 0;
-        for (float r = want; r <= .5f && k->sc < 3; r *= 2) ++k->sc;
         k->fmt = s.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
         k->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(wdev, (wgd::DirectXPixelFormat)k->fmt, 2, k->size);
         // Paced: only a call to the thread below. Were the frame taken here, the two could wait for each other, this one in Windows 10's lock of the pool.

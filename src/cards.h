@@ -45,7 +45,7 @@ struct Carry {   // of one card, or of the cards of one stack
 };
 
 struct Card {
-    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
+    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap, next; double capT = 0;   // cap: shared when a window is on every desktop. next: one with a picture of another size, which takes its place once it has one
     RECT rect{}; bool minimized = false, maximized = false;
     float y = 0, w = 0, h = 0;               // plane px, y = centre
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
