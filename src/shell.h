@@ -268,7 +268,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     BOOL off = TRUE; DwmSetWindowAttribute(g_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); SetPropW(g_hwnd, L"NonRudeHWND", (HANDLE)1);
     if (g_r.t.exclude && !has(L"--align ")) { if (!SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE)) { Log(L"cannot hide from capture (%lu): using a still picture", GetLastError()); g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); } } else { g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); }
     g_testPlain = has(L"--align ");
-    if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
+    // Right after sign-in a display driver may still be coming up and Direct3D is not there yet: try again for a while before
+    // giving up. If this start still fails, the sign-in task starts the program again (RestartOnFailure).
+    bool ready = g_r.Init(); const double readyFrom = NowMs();
+    while (!ready && !(sealed && has(L"--test-seal-fails")) && NowMs() - readyFrom < 20000) { Sleep(500); ready = g_r.Init(); }
+    if (!ready || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
     g_uiCfg.Reload(); SetupKeys(g_uiCfg);
