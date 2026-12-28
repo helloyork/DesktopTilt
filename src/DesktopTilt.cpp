@@ -851,21 +851,24 @@ struct Renderer {
         if (drag) return; if (!findNew) { if (!navWin) return; for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) return; } findNew = false; const auto k = Best(); if (!k) { navWin = nullptr; navAt = -1; return; }
         if (grid) LayoutGrid(); const auto v = Cells(); Take(*k, int(std::find(v.begin(), v.end(), k) - v.begin()));
     }
-    void BuildBar() {   // the field: a magnifier, what is typed, and how many windows have it
+    // The field: a magnifier, what is typed, and how many windows have it. Nearly solid, as what is behind it may be
+    // anything from black to a light grey: on the dark its edge tells it from the background, on the light its ground does. The texts have
+    // 4.5 : 1 and more on it.
+    void BuildBar() {
         barDirty = false; if (!dev) return;
         if (!barP.d2d) { if (!barP.Init(dev.Get())) return; } else barP.dev = dev.Get();
         const float bw = 720, bh = 52; Painter::Canvas k; if (!barP.Begin(k, bw, bh, 2)) return;
-        k.Box(0, 0, bw, bh, bh * .5f, 0xffffff, .09f);   // its edge
-        k.Box(1, 1, bw - 2, bh - 2, (bh - 2) * .5f, 0x0c0e12, .72f);   // the ground
+        k.Box(0, 0, bw, bh, bh * .5f, 0x868b94, 1);   // its edge
+        k.Box(1.5f, 1.5f, bw - 3, bh - 3, (bh - 3) * .5f, 0x2b2e35, 1);   // the ground
         ComPtr<IDWriteFontCollection> fc; UINT32 at = 0; BOOL has = FALSE; if (barP.dw) barP.dw->GetSystemFontCollection(&fc); if (fc) fc->FindFamilyName(L"Segoe Fluent Icons", &at, &has);
-        k.Text(L"\uE721", 18, 10, 26, 32, 15, 0xffffff, .5f, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
-        if (query.empty()) k.Text(TR(L"输入以搜索窗口", L"Type to find a window"), 52, 10, 540, 32, 15, 0xffffff, .6f);
+        k.Text(L"\uE721", 18, 10, 26, 32, 15, 0xffffff, .75f, 1, 400, has ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
+        if (query.empty()) k.Text(TR(L"输入以搜索窗口", L"Type to find a window"), 52, 10, 540, 32, 15, 0xffffff, .72f);
         else {
             std::wstring s = query; if (s.size() > 26) s = L"…" + s.substr(s.size() - 26);   // the end is what is being typed
             k.Text(s, 52, 10, 560, 32, 16, 0xffffff, .95f);
             k.Box(52 + k.Measure(s, 16) + 2, 16, 2, 20, 1, 0xffffff, .7f);   // the caret, after what has been typed
-            if (needle.empty()) {} else if (barHits <= 0) k.Text(TR(L"没有匹配", L"no match"), 610, 10, 92, 32, 13, 0xff9d8d, .85f, 2);
-            else k.Text(std::to_wstring(barHits) + L" / " + std::to_wstring(barAll), 610, 10, 92, 32, 13, 0xffffff, .42f, 2);
+            if (needle.empty()) {} else if (barHits <= 0) k.Text(TR(L"没有匹配", L"no match"), 610, 10, 92, 32, 13, 0xff9d8d, 1, 2);
+            else k.Text(std::to_wstring(barHits) + L" / " + std::to_wstring(barAll), 610, 10, 92, 32, 13, 0xffffff, .72f, 2);
         }
         findBar = barP.End(k);
     }
@@ -876,7 +879,7 @@ struct Renderer {
     bool OnBar(float mx, float my) const { return Seeking() && !layout && std::fabs(mx - W * .5f) < kBarW * S && std::fabs(my - kBarY * S) < kBarH * S; }   // a click there does nothing
     void DrawFind() {   // over all but the pointer
         if (findS.x <= .002f || Landed()) return; if (barDirty) BuildBar(); if (!findBar.srv) return;
-        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = BarIn() * (1 - .3f * (1 - findA.x));   // dimmed until something is typed
+        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = BarIn() * .97f;
         Shadow(sp, 0, y0 + 3 * S, hw0, hh0, hh0, 34 * S, 12 * S, .30f * a0);
         CB k = Base(sp, 0, y0, hw0, hh0, 0, 0, 8); k.col[3] = a0; Quad(k, findBar.srv.Get());
     }
