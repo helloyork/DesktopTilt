@@ -24,7 +24,7 @@ inline Renderer::Held Renderer::Hold(const Card& c, const Pose& rest, float x, f
 }
 // Its size with the mouse there: small enough to see where it goes, and next to the row smaller than a desktop in it.
 inline float Renderer::CarrySize(const Carry& k) const {
-    const float away = std::min({.9f, 520 * S / k.w, 340 * S / k.h}), near_ = std::min({away, .8f * t.TileW(deskN) * S / k.w, 1.6f * TileH() / k.h}), d = (t.rowY * H - TileH() - k.m.y) / (.4f * H); return near_ + (away - near_) * Smooth(0, 1, d);
+    const float away = std::min({.9f, 520 * S / k.w, 340 * S / k.h}), near_ = std::min({away, .8f * t.TileW(deskN, (float)W) * S / k.w, 1.6f * TileH() / k.h}), d = (t.rowY * H - TileH() - k.m.y) / (.4f * H); return near_ + (away - near_) * Smooth(0, 1, d);
 }
 // ---- taking it
 inline void Renderer::PressAt(int x, int y) {
@@ -66,7 +66,7 @@ inline bool Renderer::DropHere(int x, int y) {   // the button was let go of the
 }
 inline void Renderer::AimCarry(Carry& k) const {   // where it lands. The row can change meanwhile, and a new desktop is there only after a moment
     int i = -1; if (k.job->state == 1 || !k.job->make) for (int d = 0; d < deskN && d < (int)desks.size(); ++d) if (desks[d].id == k.job->to) i = d;
-    if (i >= 0) { k.lx.target = tileX[i].target; k.lq.target = t.TileW(deskN) * S / W; } else if (k.job->make && k.job->state != 1) { k.lx.target = plusX.target; k.lq.target = 2 * PlusH() / W; }
+    if (i >= 0) { k.lx.target = tileX[i].target; k.lq.target = t.TileW(deskN, (float)W) * S / W; } else if (k.job->make && k.job->state != 1) { k.lx.target = plusX.target; k.lq.target = 2 * PlusH() / W; }
 }
 inline void Renderer::SendMoves(bool all) { for (auto& k : carries) if (k->job && !k->sent && (all || !k->job->make || (live >= 0 && live == curDesk && deskS.x == (float)curDesk))) { k->sent = true; k->t = NowMs(); g_desks.Move(k->job); } }   // a new desktop, as with the plus, not while they slide
 

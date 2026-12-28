@@ -109,7 +109,7 @@ struct Tune {
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
     // under the window cards; the desktops are centred, so the same is free on the left.
-    float TileW(int n) const { const bool plus = n < kMaxDesks; return std::max(24.f, std::min(rowW, (1900 - rowGap * (plus ? n + 1 : n - 1) - (plus ? 4 * kPlusHalf : 0)) / n)); }
+    float TileW(int n, float W) const { const bool plus = n < kMaxDesks; const float span = std::min(1900.f, W * .92f); return std::max(24.f, std::min(rowW, (span - rowGap * (plus ? n + 1 : n - 1) - (plus ? 4 * kPlusHalf : 0)) / n)); }   // the row keeps inside the screen, also one that is taller than it is wide
 };
 
 // ---------------------------------------------------------------- per-frame statistics
@@ -366,20 +366,29 @@ struct Renderer {
         for (int i = 0; i < 4; ++i) { CB k{}; const float st = i < 2 ? 1.f : 2.2f; k.uvx[i & 1] = st / (i & 1 ? 90.f : 160.f); k.prm[0] = i ? 0 : std::log2(W / 160.f); k.scr[0] = white; SetCB(k);
             ctx->PSSetShaderResources(0, 1, &none); ID3D11RenderTargetView* r = blurR[(i & 1) ? 0 : 1].Get(); ctx->OMSetRenderTargets(1, &r, nullptr); Bind(vsFull.Get(), psBlur.Get(), i ? blurS[(i & 1) ? 1 : 0].Get() : deskSrv.Get()); ctx->Draw(3, 0); }
     }
-    Pose PoseA() const { return MakePose(t.aX, t.aY, t.aS, t.aYaw, 0, (float)W, (float)H, D); }
+    // A screen that is taller than it is wide -- a monitor on its side, or one that is turned -- has no room beside the
+    // desktop for cards as wide as on a wide one. Then the column, the pinned column and the desktop are fitted in,
+    // so that nothing is cut off at the right and the desktop keeps its own room on the left.
+    float ColW() const { return std::min(t.colW, W * .36f); }   // the cards: at most a third of the width
+    float ColX() const { return std::min(t.colX, 1 - (ColW() * .5f + 16 * S) / W); }
+    float PinW() const { return std::min(t.pinW, W * .16f); }
+    float PinX() const { const float at = ColX() * W - ColW() * .5f - 10 * S - PinW() * .5f, least = PinW() * .5f + 10 * S; return std::min(t.pinX, std::max(least, at) / W); }   // beside the column, or at the very left
+    float AreaS() const { const float l = 14 * S, r = ColX() * W - ColW() * .5f - 14 * S; return std::min(t.aS, std::max(W * .2f, r - l) / W); }
+    float AreaX() const { const float l = 14 * S, r = ColX() * W - ColW() * .5f - 14 * S; return std::min(t.aX, (l + std::max(W * .2f, r - l) * .5f) / W); }
+    Pose PoseA() const { return MakePose(AreaX(), t.aY, AreaS(), t.aYaw, 0, (float)W, (float)H, D); }
     Pose PoseB() const { return MakePose(t.bX, t.bY, t.bS, t.bYaw, 0, (float)W, (float)H, D); }
-    Pose ColPose() const { return MakePose(t.colX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
-    Pose PinPose() const { return MakePose(t.pinX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
+    Pose ColPose() const { return MakePose(ColX(), .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
+    Pose PinPose() const { return MakePose(PinX(), .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
     Plane ColPlane() const { return MakePlane(ColPose(), (float)W, (float)H, D); }
     Plane PinPlane() const { return MakePlane(PinPose(), (float)W, (float)H, D); }
     Pose PoseG() const { return MakePose(.5f, .5f, g_altView ? 1.f : t.gScale, 0, 0, (float)W, (float)H, D); }   // the grid layout: straight back
     Pose DeskPose() const { return Lerp(Lerp(PoseA(), PoseB(), layoutS.x), PoseG(), gridS.x); }   // where the desktop stands while the view is up
-    Pose RowPose() const { return Lerp(MakePose(t.aX, t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
+    Pose RowPose() const { return Lerp(MakePose(AreaX(), t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
     Plane RowPlane() const { return MakePlane(RowPose(), (float)W, (float)H, D); }   // under the desktop; in the grid layout in the middle and upright
-    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (t.TileW(deskN) + t.rowGap) * S; }
-    float TileH() const { return t.TileW(deskN) * S * .5f * H / W; }   // half the height of a tile
+    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (t.TileW(deskN, (float)W) + t.rowGap) * S; }
+    float TileH() const { return t.TileW(deskN, (float)W) * S * .5f * H / W; }   // half the height of a tile
     float PlusH() const { return std::min(kPlusHalf * S, TileH() * .8f); }
-    float PlusX() const { return TileX(deskN - 1) + (t.TileW(deskN) * .5f + t.rowGap) * S + PlusH(); }
+    float PlusX() const { return TileX(deskN - 1) + (t.TileW(deskN, (float)W) * .5f + t.rowGap) * S + PlusH(); }
     bool CanAdd() const { return canEdit && deskN < kMaxDesks; }
     void AimRow() { for (int i = 0; i < kMaxDesks; ++i) tileX[i].target = TileX(i); plusX.target = PlusX(); }
     void SnapRow() { AimRow(); for (auto& s : tileX) s.Snap(); plusX.Snap(); }
@@ -708,7 +717,7 @@ struct Renderer {
         // the desktop
         const float p = main.x, pc = std::clamp(p, 0.f, 1.f); const Pose ps = Lerp(Pose{}, DeskPose(), p); const Plane pl = MakePlane(ps, (float)W, (float)H, D);
         const bool plain = g_altView && !t.altBack;   // the desktop stays as it is
-        const float size = t.aS + (t.gScale - t.aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
+        const float size = AreaS() + (t.gScale - AreaS()) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
         const float hw = W * .5f, hh = H * .5f, rad = plain ? 0.f : t.radius * S * Smooth(0, .5f, pc) / std::max(.3f, size);
         Shadow(pl, 0, 0, hw, hh, rad, 120 * S, 34 * S * pc, t.shadow * Smooth(0, .4f, pc));
         if (soft < .999f) for (int i = 0; i < deskN; ++i) {
@@ -719,7 +728,7 @@ struct Renderer {
         if (soft > .001f) { CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.col[0] = k.col[1] = k.col[2] = lum; k.col[3] = soft; Quad(k, softS[0].Get()); }
 
         const float vis = Smooth(.02f, .35f, pc);   // nothing extra is left on screen when the desktop lands
-        const Plane rp = RowPlane(); const float tw = t.TileW(deskN) * S * .5f, th = tw * H / W;
+        const Plane rp = RowPlane(); const float tw = t.TileW(deskN, (float)W) * S * .5f, th = tw * H / W;
         for (int i = 0; i < deskN; ++i) {
             const float in = tile[i].x, a = std::clamp(in * 1.4f, 0.f, 1.f) * vis * (Going(i) ? .4f : 1.f); if (a <= .001f) continue;
             const float x = tileX[i].x, y = (1 - in) * 90 * S, h = tileHover[i].x, g = 1 + .035f * h, w = tw * g, he = th * g, rr = 10 * S; const float act = std::clamp(1 - std::fabs(deskS.x - i), 0.f, 1.f);
@@ -893,7 +902,7 @@ struct Renderer {
     Btn TileButton(float tw, float th) const { const float h = std::min(12 * S, th * .45f), m = h * 17 / 12; return {tw - m, -th + m, h}; }   // the cross of a tile, relative to its centre: as on a pinned card
     // The row: a desktop, or deskN for the button that adds one. part: 1 = the cross that removes it.
     int HitTile(float mx, float my, int* part = nullptr) {
-        if (part) *part = 0; if (g_altView || layout) return -1; float x, y; if (!Unproject(RowPlane(), mx, my, (float)W, (float)H, x, y)) return -1; const float tw = t.TileW(deskN) * S * .5f, th = TileH();
+        if (part) *part = 0; if (g_altView || layout) return -1; float x, y; if (!Unproject(RowPlane(), mx, my, (float)W, (float)H, x, y)) return -1; const float tw = t.TileW(deskN, (float)W) * S * .5f, th = TileH();
         for (int i = 0; i < deskN; ++i) if (tile[i].x > .5f && std::fabs(x - tileX[i].x) < tw && y > -th && y < th + 40 * S) { const Btn b = TileButton(tw, th); if (part && canEdit && deskN > 1 && !Going(i) && std::fabs(x - tileX[i].x - b.x) < b.h + 2 * S && std::fabs(y - b.y) < b.h + 2 * S) *part = 1; return i; }
         return CanAdd() && plus.x > .5f && std::fabs(x - plusX.x) < PlusH() + 2 * S && std::fabs(y) < PlusH() + 2 * S ? deskN : -1; }
     // Where the cards of the column lie sideways. A stack is spread out towards the middle of the screen, in what room there is
