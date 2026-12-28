@@ -293,8 +293,13 @@ struct Renderer {
     }
     // How many frames may wait to be seen: two while the shell is busy with a switch or a restore, so that one late frame is not noticed.
     // One otherwise, or everything, the mouse pointer too, would be seen a refresh later.
+    // Asking for one more lets one more wait begin at once; asking for less does not take that back, so it is waited for here. If not, every
+    // time would add a frame, for as long as the program runs.
     UINT queued = 1;
-    void Queue(UINT n) { if (n != queued && swap) swap->SetMaximumFrameLatency(queued = n); }
+    void Queue(UINT n) {
+        if (n == queued || !swap) return; if (n < queued && frameWait && WaitForSingleObject(frameWait, 100) != WAIT_OBJECT_0) return;   // the next time
+        swap->SetMaximumFrameLatency(queued = n);
+    }
     // ---- capture
     bool OpenDup() {
         // Not while the view is up or a recording runs: both stay on their monitor, and end if that needs another device; the next opening makes it.
@@ -323,7 +328,7 @@ struct Renderer {
         // After a slide, get the composited desktop without forcing duplication on each Present.
         if (!dup && open IF_RECORDING(&& !g_rec.Busy())) {
             auto cap = Monitor();
-            if (cap && cap->MonitorActive(g_wake, timeout)) {
+            if (cap && cap->MonitorActive(g_wake, timeout, rested)) {
                 if (cap->Update(dev.Get(), ctx.Get(), after)) {
                     if (g_keepSessions) sess.grabs.push_back(NowMs());
                     return CAP_NEW;
