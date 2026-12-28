@@ -18,7 +18,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 - **Number keys for pinned windows**: pinned windows keep their order, and the first ten show their key, 1 to 9 and 0. Press it in the overview, or straight after Win+Tab with Win still down.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
 - **Alt+Tab, if you like**: turned on in Settings, Alt+Tab switches between the windows of the current desktop, on all displays and in the order they were last used, with live pictures. It is off at first, and Alt+Tab stays the one of Windows.
-- **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed.
+- **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed. Or set it to search, and type to find a window.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, and the maximum frame rate of the animations, with a preview button beside them. Changes save themselves and need no restart.
 
 ## Keys
@@ -39,6 +39,22 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | A window dragged onto a desktop below, or onto the plus | Moves it to that desktop, or to a new one; Esc or the right mouse button while dragging puts it back |
 | Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
 | Mouse wheel | Scrolls the windows when there are many; in the grid layout, through the rows that do not fit |
+
+### Search
+
+In **Settings**, **Shortcuts**, **Keyboard** can be changed from **Navigate** (as shipped, the table above) to **Search**. Then you type in the open overview to find a window, and a field at the top of the screen shows what you have typed. The single keys do this instead, and everything else stays as above:
+
+| Key | What it does |
+|---|---|
+| Letters, digits, Space, signs | Type the name of a window, in capitals or not. The first letters of its words are enough, and for a Chinese name those of its pinyin: jdbb for 季度报表 |
+| Arrow keys | Choose among the windows that were found, or among all of them while nothing is typed |
+| Enter | Switches to the chosen window |
+| Backspace | Takes the last character back |
+| [ and ] | Switch to the desktop on the left or right; what was typed stays |
+| Esc | Clears what was typed; once more goes back |
+| Win kept down, then 1 to 9, 0 | Switches to the pinned window with that number |
+
+Keys you have changed for **Navigate** are kept for when you change back.
 
 The single keys belong to DesktopTilt only while the overview is open. To have Windows' own Task View back on Win+Tab, turn off **Open the overview with Win+Tab** in Settings. Alt+Tab is left to Windows unless you turn on **Switch windows with Alt+Tab** there; its entrance animation, and the blurred and dimmed desktop behind it, can be turned off separately.
 

@@ -24,6 +24,9 @@
 // vdprobe drag [tilt | cases | stack | grid | place | refuse | none | hang]   dragging windows onto other desktops with the real mouse; 2560x1440, default settings
 //                    with the stacks (Deploy -Keys -Groups), layout = tilt. "refuse", "none" and "hang" want DesktopTilt started with --test-refuse-moves,
 //                    --test-no-moves and --test-hang-desks, and only run when named; as administrator (admin.ps1) the windows are an administrator's
+// vdprobe search     keyboard = search, which it writes to the settings file and takes back: typing finds a window, in both layouts, nothing of it gets
+//                    to the window in front, and the keys that are left for the view; 2560x1440, default settings with the stacks (Deploy -Keys
+//                    -Groups), layout = tilt, two desktops or more, no window pinned. As administrator (admin.ps1) the hook does not get the keys, only the hotkeys do
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second; "child R own" says it is of
 //                    a program of its own, so it does not lie in one stack with the others; "child R 1200" opens it that many ms later
@@ -48,6 +51,7 @@ static bool g_red, g_stubborn, g_full; static int g_tick;
 static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) { ++g_tick; InvalidateRect(h, nullptr, FALSE); return 0; }
     if (m == WM_PAINT) { PAINTSTRUCT p; HDC d = BeginPaint(h, &p); RECT r; GetClientRect(h, &r); const int lo = (g_tick % 10) * 10; HBRUSH b = CreateSolidBrush(g_red ? RGB(200, 0, lo) : RGB(0, 200, lo)); FillRect(d, &r, b); DeleteObject(b); EndPaint(h, &p); return 0; }
+    if (m == WM_CHAR || (m == WM_KEYDOWN && w != VK_LWIN && w != VK_SHIFT && w != VK_CONTROL && w != 0xE8)) SetPropW(h, L"VdKeys", (HANDLE)((INT_PTR)GetPropW(h, L"VdKeys") + 1));   // for Search; not the keys of Win+Tab itself, nor the empty one that keeps Start closed
     if (m == WM_CLOSE && g_stubborn) return 0;
     if (m == WM_DESTROY) PostQuitMessage(0);
     return DefWindowProcW(h, m, w, l);
@@ -445,6 +449,41 @@ static int Drag(VDesk& v, const std::wstring& part) {
     if (want(L"none")) { G = spawn(L"G own", L"VdGreen"); open(); take(card(0, 1), tile(2, 3)); Sleep(300); hold("none"); check("the interface is missing: nothing is dragged", Up() && on(G) == 1); drop(1300); check("it is a click where the button was let go of, as it was", Up() && on(G) == 1 && now() == 2); v.Switch(home); Sleep(900); close(); kill(G); shown.clear(); }
     close(); for (HWND o : others) ShowWindow(o, SW_SHOWNA); printf("%d failed\n", bad); return bad;
 }
+// keyboard = search. Three windows of one program, so they lie in a stack until something is typed.
+static int Search(VDesk& v) {
+    if (GetSystemMetrics(SM_CXSCREEN) != 2560 || GetSystemMetrics(SM_CYSCREEN) != 1440) { printf("FAIL: the screen is %d x %d, not 2560 x 1440: the mouse would miss (VMware changes it with its window)\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); return 1; }
+    DeskList l; v.List(l); v.Switch(l.d[0].id); Sleep(700); Spawn(L"S"); Sleep(700); Spawn(L"G"); Sleep(700); Spawn(L"R"); Sleep(900); const HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), S = FindWindowW(L"VdStubborn", nullptr);
+    std::vector<HWND> others; for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (w.h != R && w.h != G && w.h != S && !Cloak(w.h)) { others.push_back(w.h); ShowWindow(w.h, SW_HIDE); }
+    SetWindowTextW(R, L"\u5B63\u5EA6\u62A5\u8868 alpha 2024"); SetWindowTextW(G, L"Budget Review"); SetWindowTextW(S, L"Quick Excel notes"); auto got = [&] { return (int)((INT_PTR)GetPropW(R, L"VdKeys") + (INT_PTR)GetPropW(G, L"VdKeys") + (INT_PTR)GetPropW(S, L"VdKeys")); };
+    int bad = 0; auto check = [&](const char* n, bool ok) { printf("%s: %s (view %s, foreground %ls, layout %s)\n", ok ? "ok  " : "FAIL", n, Up() ? "up" : "down", Cls(GetForegroundWindow()), LayoutInFile().c_str()); bad += !ok; fflush(stdout); };
+    auto order = [&] { Front(S); Front(G); Front(R); SetCursorPos(300, 60); }; auto tap = [](WORD k) { Keys({k}); Sleep(90); }; auto toggle = [] { Keys({VK_LWIN, VK_TAB}); }; auto open = [&] { toggle(); const bool u = Until(true, 2000); Sleep(1200); return u; }; auto done = [&](HWND w) { const bool d = Until(false, 2500); Sleep(400); return d && GetForegroundWindow() == w; };
+    auto type = [&](const char* t) { for (; *t; ++t) { const SHORT k = VkKeyScanA(*t); if (k & 0x100) Keys({VK_SHIFT, (WORD)(k & 255)}); else Keys({(WORD)(k & 255)}); Sleep(60); } }; auto desk = [&] { DeskList n; return v.List(n) ? n.current : -1; };
+    auto shot = [&](const char* n) { if (GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) { const std::string f = std::string("hold.") + n; FILE* o = nullptr; Sleep(700); if (!fopen_s(&o, f.c_str(), "w") && o) fclose(o); for (int i = 0; i < 150 && GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(100); DeleteFileA(f.c_str()); } };
+    auto find = [&](const char* what, const char* t, HWND w) { order(); open(); type(t); shot(what); tap(VK_RETURN); check(what, done(w)); };
+    check("search, in the file", ToFile("keyboard", "search")); Sleep(1300);
+    for (int g = 0; g < 2; ++g) {
+        if (g) { order(); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); check("Win+Shift: the grid layout", Up() && LayoutInFile() == "grid"); tap(VK_ESCAPE); check("Esc with nothing typed: back", done(R)); }
+        find("budget, Enter", "budget", G); find("BUD, with Shift", "BUD", G); find("quick ex, a space in it", "quick ex", S); find("qe, two keys that change the desktop otherwise", "qe", S); find("rev, a word in the middle", "rev", G);
+        order(); Front(G); open(); type("2024"); tap(VK_RETURN); check("2024, digits", done(R)); order(); Front(G); open(); type("jdbb"); tap(VK_RETURN); check("jdbb, the first letters of a Chinese name", done(R));
+        order(); open(); type("budx"); tap(VK_BACK); tap(VK_RETURN); check("budx, Backspace", done(G)); order(); open(); type("zzz"); shot(g ? "grid-none" : "tilt-none"); tap(VK_RETURN); Sleep(500); check("zzz, Enter: nothing has it, the view stays", Up()); tap(VK_ESCAPE); Sleep(700); check("Esc: what was typed is gone, the view stays", Up()); Sleep(2800); check("and the program is still there", Up()); Click(1280, 50); Sleep(600); check("a click on the field: the view stays", Up()); SetCursorPos(300, 60); type("bud"); tap(VK_ESCAPE); Sleep(300); tap(VK_ESCAPE); check("Esc twice: back where it was", done(R));
+        order(); open(); type("ex"); tap(VK_ESCAPE); Sleep(300); type("e"); shot(g ? "grid-e" : "tilt-e"); tap(VK_DOWN); tap(VK_DOWN); tap(VK_DOWN); if (g) { tap(VK_LEFT); tap(VK_RIGHT); } tap(VK_RETURN); { const bool d = Until(false, 2500); Sleep(400); const HWND f = GetForegroundWindow(); check("e, then the arrows: only among the two that have it", d && (f == G || f == S)); }
+        order(); open(); type("bud"); tap(VK_TAB); check("bud, Tab", done(G)); order(); toggle(); Sleep(40); for (char c : {'B', 'U', 'D'}) Keys({(WORD)c}); Keys({VK_RETURN}); check("bud, Enter in a hurry", done(G));
+        if (l.d.size() > 1) { order(); open(); tap(VK_OEM_6); Sleep(1200); const int e = desk(); const bool u = Up(); tap(VK_OEM_4); Sleep(1200); check("] and [: the desktops, the view stays", u && Up() && e == 1 && desk() == 0); type("bud"); tap(VK_OEM_6); Sleep(1200); tap(VK_OEM_4); Sleep(1200); tap(VK_RETURN); check("bud, there and back, Enter: it is still looked for", done(G)); }
+        { order(); open(); type("bud"); INPUT i{INPUT_KEYBOARD}; i.ki.wVk = VK_RETURN; const double s = NowMs(); while (NowMs() - s < 1800) { SendInput(1, &i, sizeof i); Sleep(NowMs() - s < 400 ? 400 : 40); } i.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &i, sizeof i); check("Enter kept down", done(G)); }
+        order(); open(); type("bud"); { const POINT a = g ? POINT{1280, 560} : OnScreen(false, 0, 0); Glide(a.x, a.y, 200); Sleep(250); Button(MOUSEEVENTF_LEFTDOWN); Sleep(60); Glide(900, 700, 400); type("zz"); shot(g ? "grid-drag" : "tilt-drag"); tap(VK_ESCAPE); Sleep(700); Button(MOUSEEVENTF_LEFTUP); Sleep(300); } check("typing while a window is dragged, Esc: it goes back, the view stays", Up()); SetCursorPos(300, 60); Sleep(200); tap(VK_RETURN); check("Enter: what was typed before is still looked for", done(G));
+        order(); open(); type("bud"); SetWindowTextW(G, L"Something else"); Sleep(1000); tap(VK_RETURN); Sleep(400); check("its title changes: it is no longer found", Up()); SetWindowTextW(G, L"Budget Review"); Sleep(1000); tap(VK_RETURN); check("and is again", done(G));
+    }
+    { int no = 0; for (int i = 0; i < 40; ++i) { Front(R); SetCursorPos(300, 60); toggle(); Until(true, 2000); Sleep(250); type("bud"); tap(VK_RETURN); no += !done(G); } printf("      %d of 40 did not get to the window\n", no); check("bud, Enter, 40 times", !no); }
+    {   // Alt+Tab has its own keys, and no search
+        auto key = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); }; ToFile("take_alt_tab", "1"); Sleep(1300); order(); key(VK_MENU, false); key(VK_TAB, false); key(VK_TAB, true); const bool u = Until(true, 2000); Sleep(900); key('Q', false); key('Q', true); Sleep(300); shot("alt"); const bool u2 = Up(); key(VK_MENU, true); check("Alt+Tab, Q: nothing is looked for, the window used before", u && u2 && done(G));
+        order(); open(); type("quick"); tap(VK_RETURN); check("and the search is there again after that", done(S)); ToFile("take_alt_tab", "0"); Sleep(1300);
+    }
+    order(); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); type("bud"); Sleep(900); { const POINT q = OnScreen(false, 440 / 2 - 61, -262 / 2 + 22), m = OnScreen(false, 0, 0); Glide(m.x, m.y, 100); Sleep(500); Click(q.x, q.y); Sleep(1000); } shot("pinned"); tap(VK_ESCAPE); Sleep(300); tap(VK_ESCAPE); check("tilt: the window that was found is pinned", done(R));
+    open(); tap('1'); Sleep(700); check("1: typed", Up()); tap(VK_BACK); { INPUT i{INPUT_KEYBOARD}; auto k = [&](WORD c, bool up) { i.ki.wVk = c; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); }; k(VK_LWIN, false); k('1', false); k('1', true); k(VK_LWIN, true); } check("1 with Win kept down: the pinned window", done(G));
+    printf("      %d keys got to the windows\n", got()); check("none of the keys got to a window", !got());
+    check("navigate, in the file", ToFile("keyboard", "navigate")); Sleep(1300); order(); open(); tap('X'); check("navigate: X is for the window, not for the view", Up() && got() > 0); tap('1'); check("navigate: 1, the pinned window", done(G));
+    for (HWND k : {R, G, S}) if (IsWindow(k)) { DWORD pid; GetWindowThreadProcessId(k, &pid); HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid); TerminateProcess(p, 0); CloseHandle(p); } for (HWND o : others) ShowWindow(o, SW_SHOWNA); printf("%d failed\n", bad); return bad;
+}
 static int Demo(VDesk& v) {
     auto view = [] { Keys({VK_LWIN, VK_TAB}); }; auto card = [&](const wchar_t* c) { int y = 720; HWND h; if (!FindCard(v, c, y, h)) printf("no card of %ls\n", c); Glide(2230, y, 800); Sleep(350); Press(); Until(false, 3000); };
     Glide(1500, 800, 10); Sleep(1200); view(); Sleep(1700); Glide(998, 1270, 900); Sleep(300); Press(); Sleep(1500); Glide(1250, 1270, 500); Sleep(200); Press(); Sleep(1500); Glide(746, 1270, 700); Sleep(200); Press(); Sleep(1300);
@@ -505,6 +544,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"groups")) return Groups(v, argc > 2 ? argv[2] : L"");
     if (argc > 1 && !wcscmp(argv[1], L"drag")) return Drag(v, argc > 2 ? argv[2] : L"");
+    if (argc > 1 && !wcscmp(argv[1], L"search")) return Search(v);
     if (argc > 1 && !wcscmp(argv[1], L"manage")) return Manage(v);
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
     if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();

@@ -41,8 +41,8 @@ static bool BringToFront(HWND h) {
     const double t0 = NowMs(); auto wait = [&](auto f, int ms) { const double s = NowMs(); while (!f()) { if (NowMs() - s > ms) return false; Sleep(5); } return true; };
     const bool was = IsIconic(h) != 0; if (was) { if (ShowWindowAsync(h, SW_RESTORE)) wait([&] { return !IsIconic(h); }, 400); if (IsIconic(h)) { SwitchToThisWindow(h, TRUE); wait([&] { return !IsIconic(h); }, 400); } }   // back to maximised if it was. The second way is for windows run as administrator
     HWND t = GetLastActivePopup(h); if (!t || !IsWindowVisible(t)) t = h;   // a dialog that blocks its window
-    INPUT none{INPUT_MOUSE}; SendInput(1, &none, sizeof none);
-    bool ok = false; for (int i = 0; i < 3 && !ok; ++i) { SetForegroundWindow(t); ok = wait([&] { HWND f = GetForegroundWindow(); return f == t || (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)); }, 100); }
+    INPUT none{INPUT_MOUSE};
+    bool ok = false; for (int i = 0; i < 3 && !ok; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(t); ok = wait([&] { HWND f = GetForegroundWindow(); return f == t || (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)); }, 100); }
     ok = ok && !IsIconic(h); Log(L"window to the front: %ls after %.0f ms%ls", ok ? L"done" : L"REFUSED", NowMs() - t0, was ? L" (was minimised)" : L""); return ok;
 }
 // After a switch the shell hands the focus to a window there, a little later. Switching on before that

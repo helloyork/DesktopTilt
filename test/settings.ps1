@@ -23,6 +23,7 @@ function Close-It { $null = [N]::PostMessage([N]::Win(), 0x10, 0, 0); for ($i = 
 function Item($name, $n = 0) { $all = @($w.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $name))) | ? { $_.Current.ControlType.ProgrammaticName -notmatch 'Text|Group' }); $all[$n] }
 function Press($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -m 250 }
 function Flip($e) { $e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
+function Pick-One($e) { $e.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep 1 }
 function Slide($e, $v) { $e.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).SetValue($v) }
 function Names { @($w.FindAll($T::Descendants, [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name } | ? { $_ }) }
 function Pick($e, $down) { Press $e; Start-Sleep -m 300; for ($i = 0; $i -lt 3; $i++) { [N]::Keys(0x26) }; for ($i = 0; $i -lt $down; $i++) { [N]::Keys(0x28) }; [N]::Keys(0x0D); Start-Sleep 2 }   # opens the list, up to its top, down, Enter
@@ -55,9 +56,13 @@ try {
   Check 'keys for Win kept down are greyed' (!(Item '选择下一个窗口' 1).Current.IsEnabled)
   Press (Item '清除：打开或关闭概览'); Start-Sleep -m 700; Check 'the last way in cannot be removed' ((Ini hotkey) -eq 'Ctrl+Alt+G') (Ini hotkey)
   Flip (Item '使用 Win+Tab 打开概览'); Start-Sleep 1; [N]::Keys(0x5B, 0x09); Start-Sleep 1; Check 'Win+Tab on again' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1
+  # ---- the two ways to use the keyboard: the keys chosen above stay as they are
+  Pick-One (Item '搜索优先'); Check 'search: saved, the keys are kept' ((Ini keyboard) -eq 'search' -and (Ini key_up) -eq 'Up') "$(Ini keyboard) $(Ini key_up)"; Check 'and greyed, but not those of Win kept down' (!(Item '选择上一个窗口').Current.IsEnabled -and (Item '选择下一个窗口' 1).Current.IsEnabled)
+  [N]::Keys(0x5B, 0x09); Start-Sleep 1; [N]::Keys(0x51); Start-Sleep -m 500; [N]::Keys(0x1B); Start-Sleep 1; Check 'Q is typed, Esc clears it' ([N]::Up()); [N]::Keys(0x1B); Start-Sleep 1; Check 'and goes back after that' (!([N]::Up()))
+  Pick-One (Item '导航优先'); Check 'navigate again' ((Ini keyboard) -eq 'navigate' -and (Item '选择上一个窗口').Current.IsEnabled) (Ini keyboard); Pick-One (Item '搜索优先')   # the reset below takes it back
   # ---- written by somebody else meanwhile
   $new = (gc DesktopTilt.ini -raw -Encoding UTF8) -replace '(?m)^key_down = S', 'key_down = J'; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', $new); Start-Sleep 2; Check 'a change made in Notepad shows' ((Says (Item '选择下一个窗口')) -eq 'J')
-  Press (Item '恢复默认设置'); Start-Sleep -m 500; Press (Item '恢复'); Start-Sleep 1; Check 'page back to the defaults' ("$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)" -eq 'Win+Shift+Q Ctrl+Alt+D W S') "$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)"
+  Press (Item '恢复默认设置'); Start-Sleep -m 500; Press (Item '恢复'); Start-Sleep 1; Check 'page back to the defaults' ("$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down) $(Ini keyboard)" -eq 'Win+Shift+Q Ctrl+Alt+D W S navigate') "$(Ini hotkey) $(Ini hotkey_spare) $(Ini key_up) $(Ini key_down)"
   Close-It; Check 'closes' (!(gps DesktopTiltSettings -ea 0))
   # ---- looks: sizes that used to need a restart
   Open 1; Slide (Item '宽度') 600; Slide (Item '缩放比例') 0.5; Close-It; Check 'closing right after a change still saves it' ((Ini column_width) -eq '600' -and (Ini a_scale) -eq '0.5') "$(Ini column_width) $(Ini a_scale)"

@@ -17,6 +17,7 @@ if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
 if "%1"=="monprobe" goto monprobe
 if "%1"=="spread" goto spread
+if "%1"=="find" goto find
 if "%1"=="settings" goto settings
 if "%1"=="setup" goto setup
 if "%1"=="recording" goto recording
@@ -47,6 +48,11 @@ rem What src\spread.h works out, checked by itself. It shows nothing, so it can 
 :spread
 cl %F% test\spread.cpp /Fe:obj\spread.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 obj\spread.exe
+exit /b %errorlevel%
+rem The same for src\find.h.
+:find
+cl %F% test\find.cpp /Fe:obj\find.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
+obj\find.exe
 exit /b %errorlevel%
 :recording
 rem The special build that can record, in a folder of its own. Its settings files are the ordinary ones and four entries more.

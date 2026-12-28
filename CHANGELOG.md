@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Type to find a window, if you want the keyboard for that: "Keyboard" in Settings, Shortcuts, has two ways to use it. **Navigate** is as before and stays the default. With **Search**, what you type in the open overview goes into a field at the top of the screen and is looked for in the titles of the windows, also by the first letters of their words and by the pinyin initials of Chinese names (jdbb for 季度报表). The windows that have it stay and close up, each by itself also where they were stacked, and the best one is chosen: Enter switches to it, the arrow keys choose another one, Backspace takes a character back, Esc clears first and goes back after that. [ and ] change the desktop, and the digits go to pinned windows while Win is kept down (`keyboard`, #16).
 - A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
 - Alt+Tab can switch windows with live pictures, as an option: it is off, and Alt+Tab stays with Windows, until you turn on "Switch windows with Alt+Tab" in Settings, Shortcuts. It shows the windows of the current desktop on all displays, the one used last first. Letting go of Alt switches to the chosen window; Shift goes backwards, the arrow keys or the mouse choose, too, and Esc leaves everything as it was. Two more switches there take away its entrance animation, and the blurred and dimmed desktop behind it. Win+Tab is as before (#9).
 
