@@ -6,6 +6,7 @@ static std::wstring g_hkName IF_RECORDING(, g_recName); static bool g_escOk = fa
 #include "environment.h"
 #include "launch.h"
 #include "inifile.h"
+#include "tray_menu.h"
 static Key g_layKey;
 static std::wstring Exe(HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return L"?"; wchar_t b[MAX_PATH] = {}; DWORD n = MAX_PATH; QueryFullProcessImageNameW(p, 0, b, &n); CloseHandle(p); std::wstring s = b; return s.substr(s.find_last_of(L'\\') + 1); }
 // block_fullscreen: 1 = only a game that owns the screen, nothing can be shown over it; 2 = any full-screen window. The first is one state for
@@ -194,6 +195,7 @@ static void ViewKeys(bool on) {
     NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0); WatchOrder(on);
 }
 static void Toggle() {
+    traymenu::Close(true);
     if (!g_visible) { std::wstring w; if (g_r.t.blockFs && FullscreenForeground(w)) { Log(L"ignored: full screen (%ls)", w.c_str()); return; } g_uiBeat = NowMs(); ViewKeys(true); } Post(CMD_TOGGLE);
 }
 static std::wstring WithKey(std::wstring text, const std::wstring& key) { return key.empty() ? text : text + TR(L"（", L" (") + key + TR(L"）", L")"); }
@@ -220,7 +222,25 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 #endif
     case WM_APP_CMD: if (w != CMD_TOGGLE && w != CMD_QUIT && w != CMD_LAYOUT IF_RECORDING(&& w != CMD_REC)) return 0;   // any program with the rights of this one may send this; with fewer, Windows keeps it from arriving
         if (w == CMD_TOGGLE) Toggle(); else if (w == CMD_QUIT) { g_quit = true; Post(CMD_QUIT); PostQuitMessage(0); } else Post((int)w, (int)l); return 0;
-    case WM_APP_TRAY: if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) { POINT p; GetCursorPos(&p); HMENU u = CreatePopupMenu(); IF_RECORDING(AppendMenuW(u, MF_STRING, 3, WithKey(g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName).c_str());) AppendMenuW(u, MF_STRING, 1, TR(L"设置", L"Settings")); AppendMenuW(u, MF_STRING, 2, TR(L"退出", L"Exit")); SetForegroundWindow(h); const int r = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(u); if (r == 1 && !Launch(ExeDir() + L"DesktopTiltSettings.exe", L"", ExeDir())) Launch(SystemFolder() + L"notepad.exe", L"\"" + g_r.cfg.path + L"\""); if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0); IF_RECORDING(if (r == 3) Post(CMD_REC);) } return 0;
+    case traymenu::kPickMessage: {
+        const int r = static_cast<int>(w);
+        if (r == 1 && !Launch(ExeDir() + L"DesktopTiltSettings.exe", L"", ExeDir())) Launch(SystemFolder() + L"notepad.exe", L"\"" + g_r.cfg.path + L"\"");
+        if (r == 2) SendMessageW(h, WM_APP_CMD, CMD_QUIT, 0);
+        IF_RECORDING(if (r == 3) Post(CMD_REC);)
+        return 0;
+    }
+    case WM_APP_TRAY:
+        if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) {
+            POINT p; GetCursorPos(&p);
+            if (traymenu::IsOpen()) { traymenu::Close(true); return 0; }
+            std::vector<traymenu::Item> items;
+            IF_RECORDING(items.push_back({3, g_rec.Busy() ? TR(L"停止录制", L"Stop recording") : TR(L"开始录制", L"Start recording"), g_recName, false}); items.push_back({0, L"", L"", true});)
+            items.push_back({1, TR(L"设置", L"Settings"), L"", false});
+            items.push_back({0, L"", L"", true});
+            items.push_back({2, TR(L"退出", L"Exit"), L"", false});
+            traymenu::Open(h, items, p);
+        }
+        return 0;
     case WM_TIMER: g_uiBeat = NowMs(); CheckSettings();
         if (const int lay = g_layoutSave.exchange(-1); lay >= 0) { IniFile f; f.path = g_r.cfg.path; const char* v = lay ? "grid" : "tilt"; if (f.Load() && f.Get("layout") != v) { f.Set("layout", v); if (!f.Save()) Log(L"the layout could not be kept in the settings file"); } }   // the layout chosen in the view: the next time opens in it
         if (g_testHangUi && g_visible) Sleep(INFINITE); return 0;
@@ -233,7 +253,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED: g_held = false; Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
     case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
-    case WM_DISPLAYCHANGE: if (g_visible) Post(CMD_ABORT); return 0;
+    case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); return 0;
     case WM_ERASEBKGND: return 1; case WM_PAINT: ValidateRect(h, nullptr); return 0; case WM_CLOSE: Post(CMD_CLOSE); return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -336,8 +356,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_capSealed = sealed; winrt::init_apartment(winrt::apartment_type::single_threaded); MoveFileExW((ExeDir() + L"DesktopTilt.log").c_str(), (ExeDir() + L"DesktopTilt.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
     g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_r.grid = g_r.t.gridDef; g_r.place = g_r.t.placeDef; g_zh = ZhFor(g_r.cfg.S("language", "auto")); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kOverlayClass; RegisterClassW(&wc);
-    // Never activated: taking the focus would grey out the title bar of the active window, which
-    // would be visible in the picture at both ends. Keys come in as hotkeys while it is up.
+    // Not activated: taking the focus would grey out the title bar of the active window, which
+    // would be visible in the picture at both ends. Keys come in as hotkeys while it is up. The one
+    // exception is Renderer::Late.
     g_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"DesktopTilt", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, inst, nullptr);
     ChangeWindowMessageFilterEx(g_hwnd, g_taskbarMsg, MSGFLT_ALLOW, nullptr);   // as administrator: still hear explorer coming back. WM_APP_CMD is not let through: commands then come from administrators only (GiveWay)
     BOOL off = TRUE; DwmSetWindowAttribute(g_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); SetPropW(g_hwnd, L"NonRudeHWND", (HANDLE)1);
@@ -349,7 +370,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     g_uiCfg.Reload(); if (has(L"--find")) { g_uiCfg.kv["keyboard"] = "search"; g_r.t.search = true; } SetupKeys(g_uiCfg);
     IF_RECORDING(g_rec.done = RecordingEnded;)
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
-    g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
+    if (has(L"--test-hold ")) g_testHold = _wtoi(ArgAfter(args, L"--test-hold ").c_str()); g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
     if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer") || has(L"--find")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
     // Which windows were used last. The event alone is not enough: for a window that opens behind the others, because the user is busy in

@@ -19,7 +19,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
 - **Alt+Tab, if you like**: turned on in Settings, Alt+Tab switches between the windows of the current desktop, on all displays and in the order they were last used, with live pictures. It is off at first, and Alt+Tab stays the one of Windows.
 - **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed. Or set it to search, and type to find a window.
-- **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
+- **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, and the maximum frame rate of the animations, with a preview button beside them. Changes save themselves and need no restart.
 
 ## Keys
 
