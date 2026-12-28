@@ -634,22 +634,24 @@ struct Renderer {
         } else ctx->CopyResource(p.tex.Get(), desk.Get());
         p.valid = p.frozen = true;
     }
+    bool Covered(int q) const {   // setM held. A full-screen window is there, and no taskbar
+        for (auto& c : sets[q]) if (!c->minimized && !c->maximized && c->rect.left <= 0 && c->rect.top <= 0 && c->rect.right >= W && c->rect.bottom >= H) return true;
+        return false;
+    }
     void Compose(int q) {   // setM held
         Pic& p = pic[q]; p.stale = false; p.t = NowMs(); if (!EnsurePic(p)) return;
         const Plane flat = BeginPic(p);
         const float bg[4] = {.02f * white, .02f * white, .025f * white, 1}; ctx->ClearRenderTargetView(p.rtv.Get(), bg);
         if (wall[q].srv) Picture(flat, 0, 0, W * .5f, H * .5f, 0, 1, wall[q].srv.Get(), true);
         std::vector<Card*> zs; for (auto& c : sets[q]) zs.push_back(c.get()); std::stable_sort(zs.begin(), zs.end(), [](Card* a, Card* b) { return a->z > b->z; });
-        bool covered = false;
         for (Card* cz : zs) {   // back to front
-            Card& c = *cz; if (c.minimized) continue; const RECT& k = c.rect;
-            if (!c.maximized && k.left <= 0 && k.top <= 0 && k.right >= W && k.bottom >= H) covered = true;
-            if (!c.cap || !c.cap->srv) continue;
+            Card& c = *cz; if (c.minimized || !c.cap || !c.cap->srv) continue; const RECT& k = c.rect;
             const float hw = (k.right - k.left) * .5f, hh = (k.bottom - k.top) * .5f, x = k.left + hw - W * .5f, y = k.top + hh - H * .5f, rr = c.maximized ? 0 : WinR();
             if (!c.maximized) Shadow(flat, x, y, hw, hh, rr, 36 * S, 12 * S, .35f); Picture(flat, x, y, hw, hh, rr, 1, c.cap->srv.Get(), false, 0, hdr ? t.hdrGain : 1);
         }
-        const bool common = live >= 0 && !taskbarMs && setReady[live] && sets[live].empty();   // no buttons specific to that desktop
-        if (!covered) PaintTaskbar(flat, common ? deskSrv.Get() : nullptr);
+        // The taskbar is the same everywhere but for the buttons of the windows, and those are faded in after the switch: take it from
+        // the desktop on screen. If that has none to be seen, a plain one.
+        if (!Covered(q)) PaintTaskbar(flat, live >= 0 && !Covered(live) ? deskSrv.Get() : nullptr);
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
         ctx->GenerateMips(p.srv.Get()); p.valid = true;
     }
@@ -669,7 +671,7 @@ struct Renderer {
         if (!layout) for (auto& c : sets[kSetPin]) if (c->want && update(*c, t.cardMs)) { fresh = true; for (int q = 0; q < deskN; ++q) if (c->desk < 0 || c->desk == q) pic[q].stale = true; }
         if (slide) return fresh;   // leave both snapshots intact
         if (n < most && iconCap && iconCap->Update(dev.Get(), ctx.Get())) dirty = true;
-        for (int q = 0; q < deskN; ++q) if (pic[q].stale && !pic[q].frozen && q != live && setReady[q] && setGen[q] == instGen && (!pic[q].valid || now - pic[q].t > 250)) { Compose(q); fresh |= !layout; break; }   // one a frame, once its wallpaper and windows are known
+        for (int q = 0; q < deskN; ++q) if (pic[q].stale && !pic[q].frozen && q != live && setReady[q] && setGen[q] == instGen && (!pic[q].valid || (!taskbarMs && now - pic[q].t > 250))) { Compose(q); fresh |= !layout; break; }   // one a frame, once its wallpaper and windows are known
         return fresh;
     }
     // ---- switching
@@ -707,7 +709,8 @@ struct Renderer {
             if (slide) {
                 const int frame = Capture(0, false, after);
                 if (frame != CAP_NEW && frame != CAP_ECHO) { if (now - after > 1500) Post(CMD_ABORT); return false; }
-                if (!closing) taskbarMs = kTaskbarFade + std::max(kTaskbarFade, kShellSettle - float(now - r.at));
+                std::lock_guard<std::mutex> l(setM);
+                if (!closing && !Covered(curDesk)) taskbarMs = kTaskbarFade + std::max(kTaskbarFade, kShellSettle - float(now - r.at));   // a full-screen window goes on down there at once
             }
             if (g_keepSessions) sess.switches.push_back({curDesk, swT, r.at, NowMs(), sess.f.size()});
         } else {
@@ -1131,7 +1134,7 @@ struct Renderer {
         if (taskbarMs) {
             const float limit = std::max(kTaskbarFade / 10, t.animFps ? (float)Gap() : 0.f);
             taskbarMs = std::max(0.f, taskbarMs - std::min(limit, ms)); mv |= taskbarMs > 0;
-            if (!taskbarMs && sets[live].empty()) for (int q = 0; q < deskN; ++q) if (sets[q].empty()) pic[q].stale = true;
+            if (!taskbarMs) for (int q = 0; q < deskN; ++q) pic[q].stale = true;   // their taskbar is that of this desktop: Compose
         }
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else if (!(grid && closing && Homed(*c, q)) && !(q == kSetGone && Flying(*c))) c->in.target = 0;   // a window of the grid stays to be seen until it has landed
             if (cut) { c->in.Snap(); if (c->cap && c->cap->srv) { c->fade.target = 1; c->fade.Snap(); } } ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
