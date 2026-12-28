@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
 - No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
 - The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
+- In virtual machines whose display driver ends most new captures of the screen at once, as seen with QEMU/KVM and a virtual display driver, Win+Tab opens the overview every time. Without a live picture of the desktop it opens on a still one and turns live as soon as a capture lasts; that capture is then kept while the overview is closed, so that the next opening is live at once. PCs on which captures work are not affected. `vm_standby` in the settings file turns this off, or on for every PC (#24).
 
 ## 0.4.0 - 2026-12-26
 

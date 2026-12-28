@@ -177,7 +177,7 @@ static const SwitchItem kSwitches[] = {
     { "block_injected", {L"阻止第三方组件注入", L"Block third-party components"}, {L"避免 NVIDIA 等软件的叠加层干扰显示；更改后程序将自动重启", L"Keeps overlays such as NVIDIA's out. DesktopTilt restarts after a change"} },
 };
 static const char *kLanguages[] = { "auto", "zh", "en" };
-static const char *kOther[] = { "language", "keyboard", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on" };
+static const char *kOther[] = { "language", "keyboard", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on", "vm_standby" };   // the last one is in the file only: it finds out by itself
 
 static std::string NumText(float v, float step) {   // as short as the step allows: 0.66, 0.435, 520
     char b[32]; const int d = step >= 1 ? 0 : step >= .05f ? 2 : 3; sprintf_s(b, "%.*f", d, v); std::string s = b; if (s.find('.') != std::string::npos) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s;
