@@ -31,6 +31,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | W / S | Chooses the window above or below; a stack counts as one |
 | A / D | Chooses the window on the left or right; in the tilt layout, also within a stack that is spread out |
 | Q / E | Switches to the desktop on the left or right, in both layouts |
+| Ctrl + Win + ← / → | Slide to the next or previous desktop in the overview. Windows handles the shortcut outside the overview. |
 | 1 to 9, 0 | Switches to the pinned window with that number, with or without Win kept down |
 | Space | Switches to the chosen window; in the grid layout, opens a stack |
 | Tab | Switches to the chosen window, or goes back if none is chosen |

@@ -185,6 +185,16 @@ static void WorkerMain() {
         { RECT m; { std::lock_guard<std::mutex> l(g_r.setM); m = g_r.mon; } if (!EqualRect(&m, &mon)) { mon = m; wp.On(m); if (const float s = (m.bottom - m.top) / 1440.f; s != S) { S = cp.S = sp.S = s; layoutB(); } } }   // on another monitor than the last time, or it has changed
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
         auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get() || !EqualRect(&g_r.mon, &mon)) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device, the same monitor and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
+        // Start off the render thread. Use the existing desktop texture, including its mip chain.
+        if (g_r.wantScreen.exchange(false) && !CapStage::Needed()) {
+            auto cap = std::make_shared<WinCap>();
+            if (cap->Start(host, nullptr, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 20, 0, MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST))) {
+                std::lock_guard<std::mutex> l(g_r.setM);
+                if (!valid()) continue;
+                cap->tex = g_r.desk; cap->srv = g_r.deskSrv; cap->tw = g_r.W; cap->th = g_r.H;
+                g_r.screen = std::move(cap);
+            }
+        }
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
         const bool alt = g_altView; if (alt) pins.clear();
@@ -244,6 +254,7 @@ static void WorkerMain() {
             if (k == 0 && ok) ok = sync(kSetPin, pinned());
         }
         if (!ok) continue; wp.Prune();
+        if (g_closing) continue;   // no new window captures on the way out
         // Live pictures: one capture a window, shared by all its cards.
         std::vector<HWND> need; bool got = false; auto each = [&](auto f) { for (int k = 0; k <= n; ++k) for (auto& c : g_r.sets[k == 0 ? cur : k == 1 ? (int)kSetPin : k - 1 <= cur ? k - 2 : k - 1]) f(*c); };
         { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; std::map<HWND, std::shared_ptr<WinCap>> have = early; for (auto& c : g_r.sets[kSetGone]) if (c->cap && !c->minimized) have[c->hwnd] = c->cap;   // also of a window that has just been moved to another desktop

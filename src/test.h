@@ -20,7 +20,7 @@ struct Pdh { PDH_HQUERY q{}; PDH_HCOUNTER c{}; Pdh() { PdhOpenQueryW(nullptr, 0,
 static double CpuMs() { FILETIME a, b, k, u; GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u); return ((double(k.dwHighDateTime) * 4294967296.0 + k.dwLowDateTime) + (double(u.dwHighDateTime) * 4294967296.0 + u.dwLowDateTime)) / 1e4; }
 
 static void Bench(FILE* o) {
-    g_keepSessions = true; auto cycle = [&](int openMs, int backMs) { Press(g_hkMod, g_hkKey); if (!WaitVis(true, 2000)) { fprintf(o, "did not open\n"); return; } Sleep(openMs); if (backMs) { Press(g_hkMod, g_hkKey); Sleep(backMs); Press(g_hkMod, g_hkKey); Sleep(900); } Press(g_hkMod, g_hkKey); WaitVis(false, 4000); Sleep(350); };
+    auto cycle = [&](int openMs, int backMs) { Press(g_hkMod, g_hkKey); if (!WaitVis(true, 2000)) { fprintf(o, "did not open\n"); return; } Sleep(openMs); if (backMs) { Press(g_hkMod, g_hkKey); Sleep(backMs); Press(g_hkMod, g_hkKey); Sleep(900); } Press(g_hkMod, g_hkKey); WaitVis(false, 4000); Sleep(350); };
     for (int i = 0; i < 6; ++i) cycle(1000, 0); const size_t plain = g_sessions.size(); for (int i = 0; i < 4; ++i) cycle(120 + 50 * i, 90 + 40 * i); Press(g_hkMod, g_hkKey); WaitVis(true, 2000); Sleep(700); for (int i = 0; i < 6; ++i) { Post(CMD_DESK, (i + 1) % g_r.deskN); Sleep(i < 3 ? 600 : 170); } if (kWidgets) { Post(CMD_LAYOUT); Sleep(700); Post(CMD_LAYOUT); Sleep(200); Post(CMD_LAYOUT); Sleep(700); Post(CMD_LAYOUT); Sleep(500); } Press(g_hkMod, g_hkKey); WaitVis(false, 4000); Sleep(300);
     std::vector<double> lat, disp, iv, cpu, gpu; long shown = 0, missed = 0, frames = 0; { std::lock_guard<std::mutex> l(g_sessM); size_t si = 0;
         for (auto& s : g_sessions) { ++si; if (s.inject > 0) { lat.push_back(s.firstPresent - s.inject); for (auto& r : s.s) if (r.id >= s.firstId) { disp.push_back(r.sync - s.inject); break; } }
@@ -82,13 +82,45 @@ static void PointerTest(FILE* o, const std::wstring& dir) {
     Post(CMD_CLOSE); WaitVis(false, 4000); Sleep(300); ci = {sizeof ci}; GetCursorInfo(&ci); fprintf(o, "%s: the system pointer is back afterwards (flags %lu, %d)\n", ci.hCursor ? "ok  " : "FAIL", ci.flags, ci.hCursor != nullptr); SetCursorPos(old.x, old.y);
 }
 static int RealDesk() { VDesk v; DeskList l; return v.List(l) ? l.current : -1; }   // asks the shell, not the renderer
-static void DeskTest(FILE* o, const std::wstring& dir) {
-    g_keepSessions = true; int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
+static void DeskTest(FILE* o, const std::wstring& dir, bool slidesOnly) {
+    int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
     auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
     auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
     const int home = RealDesk(); Post(CMD_TOGGLE); check("opens", WaitVis(true, 3000)); Sleep(1500); const int n = g_r.deskN; fprintf(o, "%d desktops, on %d\n", n, home + 1); check("starts on the real desktop", g_r.live == home); shot(L"1-open");
     if (n < 2) { Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); return; }
     if (g_testHangDesks) { Post(CMD_DESK, (home + 1) % n); Sleep(50); check("a hung shell: gives up and stays", g_r.live < 0 && until([&] { return g_r.live == home; }, 2500)); Post(CMD_CLOSE); check("closes", WaitVis(false, 4000)); return; }
+    if (slidesOnly) {   // exercise the two existing desktops without changing their contents
+        if (home < 0 || home >= n) { Post(CMD_CLOSE); return; }
+        const int other = (home + 1) % n;
+        for (int to : {other, home, other, home}) {
+            Post(CMD_DESK, to);
+            check("live on requested desktop", until([&] { return g_r.live == to; }, 2500) && RealDesk() == to);
+            Sleep(1450);
+        }
+        Post(CMD_DESK, other); Sleep(90); Post(CMD_DESK, home); Sleep(30); Post(CMD_CLOSE);
+        check("reversal and early close", WaitVis(false, 4000) && RealDesk() == home);
+        if (!until([] { std::lock_guard<std::mutex> l(g_sessM); return !g_sessions.empty(); }, 3000)) { check("session saved", false); return; }
+        std::lock_guard<std::mutex> l(g_sessM);
+        const auto& session = g_sessions.front(); const auto& f = session.f;
+        check("all switches recorded", session.switches.size() >= 4);
+        int nsw = 0;
+        for (const auto& s : session.switches) {
+            if (s.frame >= f.size()) { check("live frame presented", false); continue; }
+            const double at = f[s.frame].present; double active = 0, all = 0; std::vector<double> recovery;
+            for (size_t i = 1; i < f.size() && f[i - 1].present < at + 1300; ++i) {
+                const auto& a = f[i - 1]; const auto& b = f[i]; if (b.present <= s.start) continue;
+                const double dt = b.present - a.present;
+                if (i >= s.frame) all = std::max(all, dt);   // includes intentional rests
+                if (!a.anim || !b.anim || b.gap) continue;
+                active = std::max(active, dt);
+                if (i >= s.frame && a.present < at + 500) recovery.push_back(dt);
+            }
+            const auto grabs = std::count_if(session.grabs.begin(), session.grabs.end(), [&](double t) { return t > s.ready && t <= at + 500; });
+            fprintf(o, "recovery %d: live %.2f ms, first 500 ms p95 %.2f max %.2f ms, %zu further captures, active max %.2f ms, including idle %.2f ms\n",
+                ++nsw, at - s.start, Pct(recovery, .95), Pct(recovery, 1), (size_t)grabs, active, all);
+        }
+        return;
+    }
     std::vector<double> ms; for (int k = 1; k <= 2 * n; ++k) { const int to = (home + k) % n; const double t = NowMs(); Post(CMD_DESK, to); Sleep(3); const bool ok = until([&] { return g_r.live == to; }, 2000); ms.push_back(NowMs() - t); char b[64]; sprintf_s(b, "switch to %d", to + 1); check(b, ok && RealDesk() == to); if (k == 1) { Sleep(60); shot(L"2-sliding"); } Sleep(500); if (k == 1) { Sleep(500); shot(L"3-second"); } }
     fprintf(o, "click -> captured picture is the new desktop: median %.0f max %.0f ms\n", Pct(ms, .5), Pct(ms, 1));
     { bool all = true; for (int round = 0; round < 8; ++round) { const int end = round % n; for (int k = 0; k < 9; ++k) { Post(CMD_DESK, (end + k) % n); Sleep(10 + 7 * round); } Post(CMD_DESK, end); Sleep(30); const bool seen = until([&] { return g_r.live == end; }, 2500); const int r0 = RealDesk(); Sleep(400); const int r1 = RealDesk(), l1 = g_r.live; if (!seen || r0 != end || r1 != end || l1 != end) { all = all && seen && r1 == end && l1 == end; fprintf(o, "      round %d, wanted %d: seen %d, really on %d, 0.4 s later on %d, view says %d\n", round, end + 1, seen, r0 + 1, r1 + 1, l1 + 1); } }
@@ -191,7 +223,7 @@ static void TestMain(std::wstring args) {
     std::wstring f; if (!(f = ArgAfter(args, L"--shots")).empty()) Shots(f); FILE* o = nullptr;
     if (!(f = ArgAfter(args, L"--bench")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Bench(o); fclose(o); } if (!(f = ArgAfter(args, L"--align")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { Align(o); fclose(o); } if (!(f = ArgAfter(args, L"--livealign")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { AlignLive(o); fclose(o); }
     if (!(f = ArgAfter(args, L"--pointer")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { PointerTest(o, ArgAfter(args, L"--ptrshots")); fclose(o); }
-    if (!(f = ArgAfter(args, L"--desks")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { DeskTest(o, ArgAfter(args, L"--deskshots")); fclose(o); }
+    if (!(f = ArgAfter(args, L"--desks")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { DeskTest(o, ArgAfter(args, L"--deskshots"), args.find(L"--test-slides") != std::wstring::npos); fclose(o); }
     if (!(f = ArgAfter(args, L"--find")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { FindTest(o, ArgAfter(args, L"--findshots")); fclose(o); }
     if (!(f = ArgAfter(args, L"--fit")).empty() && !_wfopen_s(&o, f.c_str(), L"w")) { FitTest(o, ArgAfter(args, L"--fitshots")); fclose(o); }
     PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0);

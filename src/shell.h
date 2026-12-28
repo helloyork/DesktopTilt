@@ -55,12 +55,18 @@ static bool SearchKey(UINT vk, UINT scan, bool shift, bool altGr, bool again) {
 }
 // Taken on the way to the window behind, as the view does not have the keyboard. A key that was taken as it went down is taken until it
 // is up again, also when the view has gone meanwhile: Enter kept down would go on in the window that was chosen. If its way up was
-// missed, that ends by itself (a key repeats after a second at the latest). Ctrl, Alt and Win keep what they do.
+// missed, that ends by itself (a key repeats after a second at the latest). Modified keys pass through except for Ctrl+Win+arrows in the desktop row.
 static bool Typed(const KBDLLHOOKSTRUCT& k, bool down) {
     static double mine[256] = {}; const UINT v = k.vkCode & 255; const double now = NowMs(); const bool again = mine[v] > 0 && now - mine[v] < 1100, up = g_visible && !g_closing && !g_altView;
-    if (!down) { mine[v] = 0; return again; } if (again && (!up || v == VK_RETURN)) { mine[v] = now; return true; } mine[v] = 0; if (!g_search || !up) return false;
+    const bool arrow = v == VK_LEFT || v == VK_RIGHT;
+    if (!down) { mine[v] = 0; return again; } if (again && (!up || arrow || v == VK_RETURN)) { mine[v] = now; return true; } mine[v] = 0; if (!up || (!arrow && !g_search)) return false;
     auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; }; const bool altGr = on(VK_RMENU) && on(VK_LCONTROL) && !on(VK_LMENU) && !on(VK_RCONTROL);
-    if (on(VK_LWIN) || on(VK_RWIN) || (!altGr && (on(VK_CONTROL) || on(VK_MENU)))) return false;
+    const bool win = on(VK_LWIN) || on(VK_RWIN);
+    if (arrow) {
+        if (!win || !g_slideKeys || !on(VK_CONTROL) || on(VK_MENU) || on(VK_SHIFT)) return false;
+        mine[v] = now; Filler(); Post(CMD_STEP, v == VK_LEFT ? -1 : 1); return true;
+    }
+    if (win || (!altGr && (on(VK_CONTROL) || on(VK_MENU)))) return false;
     if (v == VK_RETURN) Post(CMD_PICK, 0, 1); else if (v != VK_DELETE && v != VK_HOME && v != VK_END && !SearchKey(v, k.scanCode, on(VK_SHIFT), altGr, again)) return false;   // Delete, Home and End do nothing here, and nothing to the window behind either
     mine[v] = now; return true;
 }
@@ -363,7 +369,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     ChangeWindowMessageFilterEx(g_hwnd, g_taskbarMsg, MSGFLT_ALLOW, nullptr);   // as administrator: still hear explorer coming back. WM_APP_CMD is not let through: commands then come from administrators only (GiveWay)
     BOOL off = TRUE; DwmSetWindowAttribute(g_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); SetPropW(g_hwnd, L"NonRudeHWND", (HANDLE)1);
     if (g_r.t.exclude && !has(L"--align ")) { if (!SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE)) { Log(L"cannot hide from capture (%lu): using a still picture", GetLastError()); g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); } } else { g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); }
-    g_testPlain = has(L"--align ");
+    g_testPlain = has(L"--align "); g_bench = has(L"--bench"); g_keepSessions = g_bench || has(L"--desks");
     if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
