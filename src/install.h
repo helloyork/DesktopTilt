@@ -149,7 +149,7 @@ inline HRESULT MoveSelfAway() {
 }
 
 // ---- the whole thing. The steps are what the window shows while it waits, and what a failure is told by.
-enum class Step { None, Close, Files, Task, Menu, Entry, Start, Remove, Other };
+enum class Step { None, Close, Files, Task, Menu, Entry, Start, Remove, Scheduler, Other };   // Scheduler: the service does not answer; Task: it does, and refuses the task
 struct Outcome { Step failed = Step::None; HRESULT error = S_OK; bool restarted = false; bool Ok() const { return failed == Step::None; } };
 using Progress = std::function<void(Step)>;
 struct Request { bool uninstall = false, logon = true, start = false; std::wstring sid, lang; };   // start: at the end, also when it was not running; lang: put into the settings when given
@@ -165,7 +165,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
     at(Step::Files); std::string was; const bool have = IniFile::Read(ini, was, nullptr); std::string lang = "auto"; if (have) IniFile::Find(IniFile::Lines(was), "language", lang); const bool ask = !r.lang.empty(); if (ask) lang = r.lang == L"zh" ? "zh" : r.lang == L"en" ? "en" : "auto"; g_zh = ZhFor(lang);   // the settings are read after the settings window has saved
     std::string now = Resource(g_zh ? 1 : 2); if (have) now = IniFile::Merge(was, now); if (ask) now = IniFile::Merge("language = " + lang, now); if (now != was) { if (have && !CopyFileW(ini.c_str(), (ini + L".bak").c_str(), FALSE)) return fail(Step::Files, Last()); if (const HRESULT hr = Put(ini, now); FAILED(hr)) return fail(Step::Files, hr); }
     if (const HRESULT hr = Commit({d + L"\\" + kExe, d + L"\\" + kSet, d + L"\\" + kLicenses, d + L"\\" + kSetup, ini}); FAILED(hr)) return fail(Step::Files, hr);
-    at(Step::Task); if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
+    at(Step::Task); { ComPtr<ITaskFolder> f; if (const HRESULT hr = Root(f); FAILED(hr)) return fail(Step::Scheduler, hr); } if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
     at(Step::Menu); if (const HRESULT hr = MakeLinks(); FAILED(hr)) return fail(Step::Menu, hr);
     at(Step::Entry); if (const HRESULT hr = MakeEntry(exe.size() + set.size() + self.size() + now.size()); FAILED(hr)) return fail(Step::Entry, hr);
     if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
@@ -185,8 +185,11 @@ inline std::wstring Problem(const Outcome& o, bool uninstall) {
     const wchar_t* w = L""; switch (o.failed) {
     case Step::None: return L""; case Step::Close: w = TR(L"无法关闭正在运行的 DesktopTilt", L"DesktopTilt is running and could not be closed"); break; case Step::Files: w = TR(L"无法写入安装文件夹", L"The installation folder could not be written to"); break;
     case Step::Task: w = uninstall ? TR(L"无法删除计划任务", L"The scheduled task could not be removed") : TR(L"无法创建计划任务", L"The scheduled task could not be created"); break; case Step::Menu: w = TR(L"无法更改“开始”菜单", L"The Start menu could not be changed"); break; case Step::Entry: w = TR(L"无法更改已安装的应用列表", L"The list of installed apps could not be changed"); break;
+    case Step::Scheduler: w = TR(L"无法连接 Windows 的任务计划程序服务", L"The Task Scheduler service of Windows could not be reached"); break;
     case Step::Start: w = TR(L"已安装，但无法启动 DesktopTilt", L"DesktopTilt is installed but could not be started"); break; case Step::Remove: w = TR(L"无法删除部分文件", L"Some files could not be removed"); break; default: w = TR(L"安装程序意外终止", L"Setup ended unexpectedly"); }
-    std::wstring s = w; if (o.error == E_FAIL || o.error == E_UNEXPECTED) return s + TR(L"。", L".");
+    // Elsewhere these two are this program's own way of saying that there is no code. From Task Scheduler they are its answer, and all there is to go by (#11).
+    const bool theirs = o.failed == Step::Task || o.failed == Step::Scheduler;
+    std::wstring s = w; if (!theirs && (o.error == E_FAIL || o.error == E_UNEXPECTED)) return s + TR(L"。", L".");
     PWSTR t = nullptr; const DWORD lang = g_zh ? MAKELANGID(LANG_CHINESE_SIMPLIFIED, SUBLANG_CHINESE_SIMPLIFIED) : MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US); DWORD n = 0; for (DWORD l : {lang, (DWORD)0}) if (!n) n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)o.error, l, (PWSTR)&t, 0, nullptr);
     std::wstring why(t ? t : L"", n); LocalFree(t); while (!why.empty() && wcschr(L"\r\n .\u3002", why.back())) why.pop_back(); wchar_t hex[16]; swprintf_s(hex, L"0x%08X", (unsigned)o.error); return s + TR(L"：", L": ") + (why.empty() ? hex : why + L" (" + hex + L")") + TR(L"。", L".");
 }

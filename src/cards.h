@@ -33,6 +33,17 @@ static const float kLabW = 420, kLabH = 30, kLabText = 28;   // the title of a w
 
 #include "capture.h"   // WinCap: the live picture of one window
 
+struct MoveJob;   // desks.h
+// One that is on its way by the mouse, or the cards of one stack: drag.h.
+struct Carry {   // of one card, or of the cards of one stack
+    enum At { With, Land, Back, Fade } at = With;   // with the mouse; on its way to a desktop, or there; on its way back; its window has gone
+    Spring k, lift, s, land, lx, lq, out;           // k: 1 with the mouse, 0 in its place. lift: how far it has turned to face the screen. s: its size. land: 1 on the desktop. lx, lq: where that is in the row, and how large the screen is there. out: 1 not to be seen any more
+    POINT m{}; float w = 1, h = 1;                  // where the mouse has it, px of the screen; its size in its place
+    std::wstring level;                             // the second level of the grid it was taken from
+    std::shared_ptr<MoveJob> job; bool sent = false, told = false; double t = 0, there = 0;   // t: since when it is on its way there or back; there: when it had landed
+    size_t f0 = 0;                                  // the first frame of the drag, for the log
+};
+
 struct Card {
     HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
     RECT rect{}; bool minimized = false, maximized = false;
@@ -55,9 +66,12 @@ struct Card {
     // be seen there beside the card before it. up: on the second level of the grid; high: drawn above the blur, until that has gone.
     std::wstring app; int gn = 1, si = 0, gs = 0; Spring ox, stk, top; float vis = 0, ghm = 1e9f;   // ghm: under the first one of a stack in the grid, half as high at the most
      bool oplaced = false, up = false, high = false;
+    // On its way by the mouse (drag.h). rx, ry: where its centre is from the point it was taken at, at full size, on the plane it lies
+    // on. loose: taken out of a stack, which goes on without it; its place is there until it is let go of.
+    std::shared_ptr<Carry> carry; float rx = 0, ry = 0; bool loose = false;
     int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
     // What a card made anew, for another title or picture, takes over from the one it replaces.
-    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; }
+    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; carry = o.carry; rx = o.rx; ry = o.ry; loose = o.loose; }
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -143,7 +157,7 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 }
 
 // ---- window list, in Alt+Tab terms
-struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; };   // desk: -1 = on all of them. app: filled in by who needs it (AppOf)
+struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; bool here = true; };   // here: on the monitor the view is on (worker.h). desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();

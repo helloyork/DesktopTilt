@@ -8,6 +8,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Cards in the shape of their windows: a card is as wide as the column and as tall as the window it shows, in proportion, so a window is neither narrowed to a letterbox nor cut. Its picture is drawn whole, fitted inside the card, so what is seen of the window is the window.
 - "Window picture size" in Settings, Advanced: the largest a window picture is captured, a fraction of the window, 1 by default. A picture is never taken larger than its card needs, and never larger than this; smaller saves memory and time on the graphics card. When a window has changed size a lot, its picture is taken again at the size its card now needs.
+- A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
+- Alt+Tab can switch windows with live pictures, as an option: it is off, and Alt+Tab stays with Windows, until you turn on "Switch windows with Alt+Tab" in Settings, Shortcuts. It shows the windows of the current desktop on all displays, the one used last first. Letting go of Alt switches to the chosen window; Shift goes backwards, the arrow keys or the mouse choose, too, and Esc leaves everything as it was. Two more switches there take away its entrance animation, and the blurred and dimmed desktop behind it. Win+Tab is as before (#9).
+
+### Changed
+
+- The menu of the tray icon has a new, dark design.
+
+### Fixed
+
+- On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
+- No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
+- The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
+
+## 0.4.0 - 2026-12-26
+
+### Added
+
+- The grid layout can arrange the windows by place instead of in rows: they spread out over the screen, each about where it is on the desktop, and none covers another. "Arrangement in the grid layout" in Settings, Appearance, changes between the two; rows are the default. Minimized windows have a row of their own at the bottom. With so many windows that they would become too small, they are in rows all the same (#13).
+- Drag a window from the overview onto another desktop in the row below to move it there, in both layouts; you stay on the desktop you are on. Dropped on the plus, it gets a new desktop of its own. In the grid layout a closed stack moves as a whole; click it first to move one of its windows. Letting go anywhere else, Esc or the right mouse button puts the window back (#12).
+
+### Changed
+
+- With several displays the overview opens on the one with the mouse pointer, and lists the windows of that display, as Task View does. Pinned windows are listed on every display. "Show the overview on" in Settings, Advanced keeps it on the main display (#5).
+
+### Fixed
+
+- The overview is no longer too dark on displays where Windows manages colors by itself while HDR is off ("Automatically manage color for apps" in Settings, System, Display, Color profile). Turning HDR off on such a display made the overview dark, and turning it on again helped (#7).
+- The taskbar no longer comes back in front of the overview after switching away from a desktop with a full-screen window (#6).
+- The overview is no longer turned and out of place on a display that is set to portrait or upside down.
+- The animations are no longer too fast on a display that refreshes more slowly than another one connected to the PC.
+- Win+Tab, Tab goes to the window used before also when a window has opened behind the others, as that of a program that is slow to start while you go on in another window. Such a window counted as used when it opened, and not when you first went to it.
+- When Windows does not accept the scheduled task, Setup shows the error code it gave, also when that is the unspecific 0x80004005, and tells that apart from a Task Scheduler service that cannot be reached (#11).
 
 ## 0.3.0 - 2026-12-25
 
