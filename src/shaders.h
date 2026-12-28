@@ -6,11 +6,13 @@ cbuffer C : register(b0) {
     float4 uvx;             // uv = t * xy + zw, t in 0..1 across the rect
     float4 col;             // rgb, opacity
     float4 prm;             // radius, pad, mode, p3
-    float4 scr;             // white (scRGB of SDR white), W, H, p4
+    float4 scr;             // white (scRGB of SDR white), W, H, p4 (desktop: saved taskbar opacity)
     float4 clip;            // if its half size is not 0: nothing is drawn outside this rounded rect (centre xy, half size xy, plane px)
     float4 clr;             // its radius; how much is gone at the top of the screen, down to where (px), and from where on it is whole
+    float4 work;            // desktop work area in UV coordinates
 };
 Texture2D tex : register(t0);
+Texture2D saved : register(t1);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 l : L; float2 uv : UV; };
 
@@ -27,15 +29,22 @@ V vsFull(uint id : SV_VertexID) {
 }
 float sdf(float2 l, float2 h, float r) { float2 d = abs(l) - h + r; return length(max(d, 0)) + min(max(d.x, d.y), 0) - r; }
 
+bool taskbar(float2 uv) { return scr.w > 0 && (any(uv < work.xy) || any(uv > work.zw)); }
+float4 taps(Texture2D source, float2 uv, float2 dx, float2 dy, float k) {
+    return .25 * (source.SampleBias(smp, uv + dx * .125 + dy * .375, -k) + source.SampleBias(smp, uv - dx * .125 - dy * .375, -k)
+                + source.SampleBias(smp, uv + dx * .375 - dy * .125, -k) + source.SampleBias(smp, uv - dx * .375 + dy * .125, -k));
+}
+
 // Minified content: 4 rotated-grid taps one mip sharper than plain trilinear. The spread goes to
 // zero as the picture approaches 1:1, so nothing changes in sharpness when it lands.
-float4 fetch(float2 uv) {
+float4 fetch(float2 uv, bool blendTaskbar = false) {
     float2 sz; tex.GetDimensions(sz.x, sz.y);
     float2 dx = ddx(uv), dy = ddy(uv);
     float f = max(length(dx * sz), length(dy * sz)), k = saturate((f - 1) * 3);
     dx *= k; dy *= k;
-    return .25 * (tex.SampleBias(smp, uv + dx * .125 + dy * .375, -k) + tex.SampleBias(smp, uv - dx * .125 - dy * .375, -k)
-                + tex.SampleBias(smp, uv + dx * .375 - dy * .125, -k) + tex.SampleBias(smp, uv - dx * .375 + dy * .125, -k));
+    float4 c = taps(tex, uv, dx, dy, k);
+    if (blendTaskbar && taskbar(uv)) c = lerp(c, taps(saved, uv, dx, dy, k), scr.w);
+    return c;
 }
 float hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(.06711056, .00583715)))); }
 
@@ -46,7 +55,7 @@ float4 ps(V i) : SV_Target {
     if (clip.z > 0) { float dc = sdf(i.l + rect.xy - clip.xy, clip.zw, clr.x); in_ = saturate(.5 - dc / max(fwidth(dc), 1e-4)); cov *= in_; }
     if (mode == 0) {            // captured picture, already in output units; p3 = highlight 0..1
         if (any(i.uv < 0) || any(i.uv > 1)) { float2 o = max(-i.uv, i.uv - 1); if (max(o.x, o.y) > max(fwidth(i.uv.x), fwidth(i.uv.y))) discard; }
-        float3 c = max(fetch(saturate(i.uv)).rgb, -1e3) * col.rgb;
+        float3 c = max(fetch(saturate(i.uv), true).rgb, -1e3) * col.rgb;
         c += prm.w * scr.x * .06;
         return float4(c, 1) * (cov * a);
     }
@@ -66,6 +75,7 @@ float4 ps(V i) : SV_Target {
         float m = tex.SampleBias(smp, i.uv, -.5).a;
         return float4(col.rgb * scr.x, 1) * (m * a);
     }
+    if (mode == 10) return float4(tex.Load(int3(i.pos.xy, 0)).rgb, 1) * a;   // taskbar snapshot at native resolution
     if (mode == 6) {            // mouse pointer, one texel per pixel, straight alpha
         float4 c = tex.SampleLevel(smp, i.uv, 0);
         return float4(c.rgb * scr.x, 1) * (c.a * a);
@@ -99,7 +109,10 @@ R"(float4 psBlur(V i) : SV_Target {   // uvx.xy = step, prm.x = source mip
     return float4(c / n, 1);
 }
 float4 psCopy(V i) : SV_Target {   // part of a picture, at mip prm.x: uvx as in vs, col = gain and opacity
-    return float4(tex.SampleLevel(smp, i.uv * uvx.xy + uvx.zw, prm.x).rgb * col.rgb, 1) * col.a;
+    float2 uv = i.uv * uvx.xy + uvx.zw;
+    float3 c = tex.SampleLevel(smp, uv, prm.x).rgb;
+    if (taskbar(uv)) c = lerp(c, saved.SampleLevel(smp, uv, prm.x).rgb, scr.w);
+    return float4(c * col.rgb, 1) * col.a;
 }
 float4 psTurn(V i) : SV_Target {   // the picture of a monitor that stands on its side, or on its head, comes as the panel has it. prm.x: DXGI_MODE_ROTATION
     int2 p = i.pos.xy, s; tex.GetDimensions(s.x, s.y); int r = (int)prm.x;
