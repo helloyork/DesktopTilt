@@ -37,19 +37,42 @@ static HWND Program() { return FindWindowW(kOverlayClass, nullptr); }
 // ---------------------------------------------------------------- a row of a page
 
 // micula's card, which can also say in red why something was refused, in place of its second line, and
-// which greys out with its control.
+// which greys out with its control. Its texts are never cut off: what is too long for the room beside the control goes on in
+// the next line, and the card gets higher, as in Windows Settings.
 struct Row : Card {
-    using Card::Card;
-    std::wstring note; Timer noteOff;
+    struct Lines : CardLayout {
+        const Row &row() const { return *static_cast<const Row *>(host_); }
+        float Slot(float inner) const { return std::clamp(inner * .37f, 180.0f, spec.cardSlotW); }   // of a slider
+        float Wide(const Room &room, const Widget &c, float inner) const {
+            if (const auto *d = dynamic_cast<const DropDown *>(&c)) { float w = Slot(inner); for (auto &o : d->options) w = (std::max)(w, std::ceil(room.fonts->Measure(room.fonts->body, o)) + 46.0f); return w; }   // as wide as its longest choice
+            const micula::Want w = c.Measure(room); return w.w.how == Sizing::Fill ? Slot(inner) : w.w.size;
+        }
+        float Words(const Room &room, float width) const {   // what is left for the texts. The value keeps its room while it changes, or the lines would jump with the slider
+            const float inner = width - 2 * spec.cardPad; float w = inner; int n = 0; for (auto &c : host_->children) if (c->visible) w -= Wide(room, *c, inner) + (n++ ? spec.rowGap : 12.0f);
+            if (row().value) if (const std::wstring v = row().value(); !v.empty()) w -= (std::max)(72.0f, room.fonts->Measure(room.fonts->body, v)) + spec.cardGap;
+            return (std::max)(w, 80.0f);
+        }
+        micula::Want Measure(const Room &room) const override { const micula::Want w = CardLayout::Measure(room); const Row &r = row(); const float words = Words(room, room.width); return micula::Want(Axis::Fill(), Axis::Content((std::max)(w.h.size, std::ceil(r.High(*room.fonts, spec, words)) + 24.0f))); }
+        void Arrange(const Room &room, const D2D1_RECT_F &box) override {
+            row().words = Words(room, Width(box)); const float inner = Width(box) - 2 * spec.cardPad, mid = (box.top + box.bottom) / 2; float x = box.right - spec.cardPad;
+            for (auto i = host_->children.rbegin(); i != host_->children.rend(); ++i) if ((*i)->visible) { const float w = Wide(room, **i, inner), h = (*i)->Measure(room).h.size; (*i)->rect = { x - w, mid - h / 2, x, mid + h / 2 }; x -= w + spec.rowGap; }
+        }
+    };
+    Row(std::wstring line, std::wstring under) : Card(std::move(line), std::move(under)) { SetLayout(new Lines()); }
+    std::wstring note; Timer noteOff; mutable float words = 0;
+    const std::wstring &Under() const { return note.empty() ? detail : note; }
+    static float High(const Fonts &f, IDWriteTextFormat *t, const std::wstring &s, float w, float line) { return s.empty() ? 0 : f.Measure(t, s) <= w ? line : f.WrappedHeight(t, s, w) + 4; }   // one line has the height of micula's, and more of them as much room around them
+    float High(const Fonts &f, const Spec &sp, float w) const { return High(f, f.body, text, w, sp.labelH) + High(f, f.caption, Under(), w, sp.labelH); }
     void Say(std::wstring s) { note = std::move(s); if (surface()) noteOff.Start(surface(), 6000, [this] { noteOff.Stop(); note.clear(); InvalidateLayout(); Invalidate(); }); InvalidateLayout(); Invalidate(); }
     void Quiet() { if (note.empty()) return; noteOff.Stop(); note.clear(); InvalidateLayout(); Invalidate(); }
     void Paint(const Painter &p) override {
-        const Palette &c = *p.pal; const Spec &sp = layout->spec; const std::wstring was = detail; if (!note.empty()) detail = note;
+        const Palette &c = *p.pal; const Spec &sp = layout->spec; const Fonts &f = *p.font;
         p.FillRound(rect, metric::kRadiusControl, c.cardBg); p.StrokeRound(rect, metric::kRadiusControl, c.cardStroke);
         const D2D1_COLOR_F ink = enabled ? c.textPrimary : c.textDisabled, dim = enabled ? c.textSecondary : c.textDisabled;
-        const Text t = Wording(*p.font, sp); if (t.hasValue) p.Text(t.said, t.value, p.font->body, dim); p.Text(text, t.title, p.font->body, ink);
-        if (t.hasUnder) p.Text(detail, t.under, p.font->caption, note.empty() ? dim : c.bad);
-        detail = was;
+        const Text t = Wording(f, sp); if (t.hasValue) p.Text(t.said, t.value, f.body, dim);
+        const float l = rect.left + sp.cardPad; float y = (rect.top + rect.bottom - High(f, sp, words)) / 2;
+        auto say = [&](const std::wstring &s, IDWriteTextFormat *font, const D2D1_COLOR_F &color) { if (s.empty()) return; const float h = High(f, font, s, words, sp.labelH); const D2D1_RECT_F r = { l, y, l + words, y + h }; if (f.Measure(font, s) <= words) p.Text(s, r, font, color); else p.TextWrapped(s, { l, y + 2, l + words, y + h }, font, color); y += h; };
+        say(text, f.body, ink); say(Under(), f.caption, note.empty() ? dim : c.bad);
     }
     void Enable(bool on) { enabled = on; for (auto &k : children) k->enabled = on; }
 };
@@ -366,6 +389,13 @@ static int Check(const std::wstring &out, HINSTANCE inst) {
       file("a = 1\n"); f.Set("pin_x", "0.5"); f.Save(); check(f.Get("pin_x") == "0.5" && now().compare(0, 6, "a = 1\n") == 0, "a new entry: " + now());
       file("hotkey = Win+Tab, Win+Shift+Q, Ctrl+Alt+D  # old\n"); check(f.Get("hotkey") == "Win+Shift+Q" && f.Get("hotkey_spare") == "Ctrl+Alt+D", "old list"); f.Set("hotkey_spare", "Ctrl+Alt+E"); f.Save(); check(f.Get("hotkey") == "Win+Shift+Q" && f.Get("hotkey_spare") == "Ctrl+Alt+E", "old list, edited: " + now()); DeleteFileW(f.path.c_str());
       f.path = out + L".none\\x.ini"; f.pending.clear(); f.Load(); check(f.Get("enter_ms") == f.Default("enter_ms"), "no file: defaults"); f.Set("enter_ms", "1"); check(!f.Save() && !f.pending.empty(), "a failed save is reported and kept"); }
+    // Every row in the smallest window and in wider ones, in both languages: the texts, the value and the controls beside one another, and all lines inside.
+    { IDWriteFactory *dw = nullptr; Fonts f; int rows = 0; const bool zh = g_zh; if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)&dw)) || !f.Create(dw)) check(false, "no fonts"); else for (const bool l : { true, false }) { g_zh = l; Settings w; w.Build();
+        std::function<void(Widget &)> each = [&](Widget &v) { if (auto *r = dynamic_cast<Row *>(&v)) for (const float width : { 520.0f, 560.0f, 688.0f, 900.0f }) { Room room; room.fonts = &f; room.spec = &r->layout->spec; room.width = width; const float h = r->layout->Measure(room).h.size; r->rect = { 0, 0, width, h }; r->layout->Arrange(room, r->rect); ++rows;
+                const Spec &sp = r->layout->spec; const Card::Text t = r->Wording(f, sp); float left = width - sp.cardPad + sp.cardGap; for (auto &c : r->children) if (c->visible) left = (std::min)(left, c->rect.left); const float end = sp.cardPad + r->words; const std::string who = U(r->text) + ", " + std::to_string((int)width) + " wide: ";
+                check(r->words >= 100, who + "no room for the text"); check(end <= (t.hasValue ? t.value.left : left - 11), who + "the text runs into the value or the control"); check(r->High(f, sp, r->words) <= h - 20, who + "a line is cut off"); }
+            for (auto &c : v.children) each(*c); };
+        each(*w.content); } check(rows > 300, "only " + std::to_string(rows) + " rows looked at"); g_zh = zh; }
     fwprintf(o, L"%d failed, %zu settings\n", bad, known.size()); fclose(o); return bad ? 1 : 0;
 }
 

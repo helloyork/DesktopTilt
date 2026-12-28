@@ -135,7 +135,7 @@
 - Esc 只关第二层时不会收起概览，看门狗要知道这一点（`g_escUsed`），否则会当成卡死、结束进程。热键和看门狗各报一次 Esc，按各自报到第几次来认同一次按键（`backN`），不看间隔：机器忙时间隔会变长，那样一次 Esc 会退两步。右键和单按 Win 只报一次，不参与计数。
 - 单按 Win 和单按 Win+Shift 靠键盘钩子认（`KeyHook` 的 `lone`）：概览开着时按下 Win，到松开之间没有别的键（Shift 除外）才算。松开时补一个没人用的键（`Filler`，0xE8），开始菜单就不会弹出来，输入法也不会被 Win+Shift 切换；这个键必须在松开的那一刻补，按下时补会排到 Win 前面，不起作用。打开概览的那一次 Win+Tab 不算。钩子因此一直装着，`take_win_tab = 0` 时也是，只是不截 Win+Tab。
 - 小组件布局（布局 B：时钟、音乐、音量）只有占位内容，第一版不带：`DesktopTilt.cpp` 里的 `kWidgets` 关着，按键、`--layout` 和卡片都不生效。重新启用时，还要把 `layout_key`、`layout_ms`、`b_scale`、`b_x`、`b_y`、`b_tilt` 加回 ini 和设置程序。它用单独按一下的 Shift 切换，靠键盘钩子（`LayoutTap`），按下后补一个没人用的键（0xE8），免得输入法切换中英文；这一点没在有中文输入法的机器上试过。它关着时，`CMD_LAYOUT`（`--layout`、单按 Win+Shift）切换的是阵列布局。
-- 设置程序（`src\settings.cpp`）用 micula 做界面，源码在 `vendor\micula`，多了一个还没发布的 `SetTextLocale`，见那里的 `PROVENANCE.txt`。界面上的项目写在几张表里，用词统一（概览、桌面预览、窗口列表、窗口卡片、固定窗口，见文件开头），默认值取自编译进去的 `bin\DesktopTilt.ini`；加参数时两边都要加，`DesktopTiltSettings.exe --check <结果.txt>` 会查漏。保存时先重读文件、只换改动的那一行，再整体替换。
+- 设置程序（`src\settings.cpp`）用 micula 做界面，源码在 `vendor\micula`，多了一个还没发布的 `SetTextLocale`，见那里的 `PROVENANCE.txt`。界面上的项目写在几张表里，用词统一（概览、桌面预览、窗口列表、窗口卡片、固定窗口，见文件开头），默认值取自编译进去的 `bin\DesktopTilt.ini`；加参数时两边都要加，`DesktopTiltSettings.exe --check <结果.txt>` 会查漏。保存时先重读文件、只换改动的那一行，再整体替换。一行里的名称和说明放不下时换行，这一行随之变高（`Row::Lines`），不截断；`--check` 会把每一行在最小的窗口和更宽的窗口里、用两种语言各排一遍，查有没有压到控件或被截断。
 - 主程序每 0.2 秒看一眼参数文件的修改时间（`CheckSettings`），后退期间不看。
 - 录新按键时设置程序用自己的键盘钩子吃掉所有按键，否则 Win+Tab 之类会先触发原来的功能。
 - 键盘钩子截下的键在 Windows 看来不算用户按过本程序，切窗口会被拒绝，所以 `BringToFront` 先发一个空的鼠标事件。
