@@ -6,13 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Cards in the shape of their windows: a card is as wide as the column and as tall as the window it shows, in proportion, so a window is neither narrowed to a letterbox nor cut. Its picture is drawn whole, fitted inside the card, so what is seen of the window is the window.
-- "Window picture size" in Settings, Advanced: the largest a window picture is captured, a fraction of the window, 1 by default. A picture is never taken larger than its card needs, and never larger than this; smaller saves memory and time on the graphics card. When a window has changed size a lot, its picture is taken again at the size its card now needs.
 - A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
 - Alt+Tab can switch windows with live pictures, as an option: it is off, and Alt+Tab stays with Windows, until you turn on "Switch windows with Alt+Tab" in Settings, Shortcuts. It shows the windows of the current desktop on all displays, the one used last first. Letting go of Alt switches to the chosen window; Shift goes backwards, the arrow keys or the mouse choose, too, and Esc leaves everything as it was. Two more switches there take away its entrance animation, and the blurred and dimmed desktop behind it. Win+Tab is as before (#9).
 
 ### Changed
 
+- In the tilt layout the cards have the shape of their windows and show all of them: nothing is cut off at the sides any more, and windows are larger to look at. A window that is taller than 16:9 is shown whole in a card of that shape, so that tall ones do not fill the column. There is room for about four cards; the mouse wheel shows the others (#18).
+- In the tilt layout the overview takes less graphics memory: pictures of windows are kept only as large as their cards need them (#18).
 - The menu of the tray icon has a new, dark design.
 
 ### Fixed
