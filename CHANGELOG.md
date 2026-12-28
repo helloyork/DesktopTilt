@@ -2,6 +2,26 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- Type to find a window, if you want the keyboard for that: "Keyboard" in Settings, Shortcuts, has two ways to use it. **Navigate** is as before and stays the default. With **Search**, what you type in the open overview goes into a field at the top of the screen and is looked for in the titles of the windows, also by the first letters of their words and by the pinyin initials of Chinese names (jdbb for 季度报表). The windows that have it stay and close up, each by itself also where they were stacked, and the best one is chosen: Enter switches to it, the arrow keys choose another one, Backspace takes a character back, Esc clears first and goes back after that. [ and ] change the desktop, and the digits go to pinned windows while Win is kept down (`keyboard`, #16).
+- A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
+- Alt+Tab can switch windows with live pictures, as an option: it is off, and Alt+Tab stays with Windows, until you turn on "Switch windows with Alt+Tab" in Settings, Shortcuts. It shows the windows of the current desktop on all displays, the one used last first. Letting go of Alt switches to the chosen window; Shift goes backwards, the arrow keys or the mouse choose, too, and Esc leaves everything as it was. Two more switches there take away its entrance animation, and the blurred and dimmed desktop behind it. Win+Tab is as before (#9).
+
+### Changed
+
+- In the tilt layout the cards have the shape of their windows and show all of them: nothing is cut off at the sides any more, and windows are larger to look at. A window that is taller than 16:9 is shown whole in a card of that shape, so that tall ones do not fill the column. There is room for about four cards; the mouse wheel shows the others (#18).
+- In the tilt layout the overview takes less graphics memory: pictures of windows are kept only as large as their cards need them (#18).
+- The menu of the tray icon has a new, dark design.
+
+### Fixed
+
+- On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
+- No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
+- The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
+
 ## 0.4.0 - 2026-12-26
 
 ### Added

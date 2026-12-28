@@ -8,7 +8,7 @@ cbuffer C : register(b0) {
     float4 prm;             // radius, pad, mode, p3
     float4 scr;             // white (scRGB of SDR white), W, H, p4
     float4 clip;            // if its half size is not 0: nothing is drawn outside this rounded rect (centre xy, half size xy, plane px)
-    float4 clr;             // its radius
+    float4 clr;             // its radius; how much is gone at the top of the screen, down to where (px), and from where on it is whole
 };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
@@ -42,6 +42,7 @@ float hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(.06711056, .0
 float4 ps(V i) : SV_Target {
     int mode = (int)prm.z;
     float d = sdf(i.l, rect.zw, prm.x), w = max(fwidth(d), 1e-4), cov = saturate(.5 - d / w), in_ = 1, a = col.a;
+    if (clr.y > 0) a *= 1 - clr.y * (1 - smoothstep(clr.z, clr.w, i.pos.y));
     if (clip.z > 0) { float dc = sdf(i.l + rect.xy - clip.xy, clip.zw, clr.x); in_ = saturate(.5 - dc / max(fwidth(dc), 1e-4)); cov *= in_; }
     if (mode == 0) {            // captured picture, already in output units; p3 = highlight 0..1
         if (any(i.uv < 0) || any(i.uv > 1)) { float2 o = max(-i.uv, i.uv - 1); if (max(o.x, o.y) > max(fwidth(i.uv.x), fwidth(i.uv.y))) discard; }

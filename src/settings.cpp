@@ -120,7 +120,7 @@ static const KeyItem kKeys[] = {
     { "record_key", {L"开始或停止录制", L"Start or stop recording"}, {L"全局快捷键；也可通过托盘菜单操作", L"Global shortcut. Also available from the tray icon menu"}, Role::Global },
 #endif
 };
-enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, Mbps, Rate };
+enum class Show { Percent, Ms, Px, Degree, Number, Bounce, Fps, FpsAuto, Mbps, Rate };
 struct NumItem { const char *key; Txt title, detail; float lo, hi, step; Show show; };
 static const NumItem kNums[] = {
     { "a_scale", {L"缩放比例", L"Size"}, {L"", L""}, .3f, 1, .01f, Show::Percent },
@@ -156,6 +156,7 @@ static const NumItem kNums[] = {
     { "stagger_ms", {L"进入间隔", L"Entrance interval"}, {L"相邻卡片依次进入的时间间隔", L"Time between one card and the next"}, 0, 200, 2, Show::Ms },
     { "card_slide", {L"滑动距离", L"Slide distance"}, {L"", L""}, 0, 1000, 10, Show::Px },
     { "desk_ms", {L"切换时长", L"Switching duration"}, {L"", L""}, 60, 1500, 20, Show::Ms },
+    { "anim_max_fps", {L"动画最高帧率", L"Maximum animation frame rate"}, {L"0 表示跟随显示器刷新率", L"0 follows the display's refresh rate"}, 0, 360, 1, Show::FpsAuto },
 #ifdef DESKTOPTILT_RECORDING
     { "record_mbps", {L"视频码率", L"Video bit rate"}, {L"码率越高，画质越好，文件越大", L"Higher bit rates give better quality and larger files"}, 5, 150, 5, Show::Mbps },
 #endif
@@ -165,6 +166,9 @@ static const NumItem kNums[] = {
 };
 struct SwitchItem { const char *key; Txt title, detail; };
 static const SwitchItem kSwitches[] = {
+    { "take_alt_tab", {L"使用 Alt+Tab 切换窗口", L"Switch windows with Alt+Tab"}, {L"在当前桌面快速切换窗口；关闭后保留系统 Alt+Tab", L"Switch windows on the current desktop; turn off for the Windows switcher"} },
+    { "alt_tab_entrance", {L"Alt+Tab 入场动画", L"Alt+Tab entrance animation"}, {L"关闭后，窗口直接显示；很快松开 Alt 时不显示界面", L"When this is off, the windows are there at once, and not at all if you let go of Alt quickly"} },
+    { "alt_tab_backdrop", {L"Alt+Tab 背景模糊和变暗", L"Blur and dim the desktop behind Alt+Tab"}, {L"关闭后，后面的桌面保持原样", L"When this is off, the desktop stays as it is"} },
     { "take_win_tab", {L"使用 Win+Tab 打开概览", L"Open the overview with Win+Tab"}, {L"关闭后，Win+Tab 将打开系统任务视图", L"When this is off, Win+Tab opens Task View in Windows"} },
     { "pin_digits", {L"用数字键切换到固定窗口", L"Switch to pinned windows with the number keys"}, {L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"} },
     { "group_windows", {L"聚合同一程序的窗口", L"Group windows of the same app"}, {L"倾斜布局中将鼠标移到卡片上展开，阵列布局中单击展开", L"Point at a group to spread it out in the tilt layout; select it in the grid layout"} },
@@ -173,7 +177,7 @@ static const SwitchItem kSwitches[] = {
     { "block_injected", {L"阻止第三方组件注入", L"Block third-party components"}, {L"避免 NVIDIA 等软件的叠加层干扰显示；更改后程序将自动重启", L"Keeps overlays such as NVIDIA's out. DesktopTilt restarts after a change"} },
 };
 static const char *kLanguages[] = { "auto", "zh", "en" };
-static const char *kOther[] = { "language", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on" };
+static const char *kOther[] = { "language", "keyboard", "layout", "grid_arrange", IF_RECORDING("record_fps", "record_folder",) "block_fullscreen", "open_on" };
 
 static std::string NumText(float v, float step) {   // as short as the step allows: 0.66, 0.435, 520
     char b[32]; const int d = step >= 1 ? 0 : step >= .05f ? 2 : 3; sprintf_s(b, "%.*f", d, v); std::string s = b; if (s.find('.') != std::string::npos) { while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); } return s == "-0" ? "0" : s;
@@ -183,6 +187,7 @@ static std::wstring Said(const NumItem &n, float v) {
     case Show::Percent: { const float p = v * 100; _snwprintf_s(b, _TRUNCATE, std::fabs(p - std::round(p)) < .02f ? L"%.0f%%" : L"%.1f%%", p); break; }
     case Show::Bounce: if (v > .995f) return TR(L"无", L"None"); _snwprintf_s(b, _TRUNCATE, L"%.0f%%", (1 - v) * 100); break;
     case Show::Ms: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 毫秒", L"%.0f ms"), v); break; case Show::Px: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 像素", L"%.0f px"), v); break; case Show::Degree: _snwprintf_s(b, _TRUNCATE, L"%.0f°", v); break;
+    case Show::FpsAuto: if (v < .5f) return TR(L"跟随显示器", L"Follow display"); [[fallthrough]];
     case Show::Fps: _snwprintf_s(b, _TRUNCATE, TR(L"%.0f 帧/秒", L"%.0f fps"), v); break; case Show::Mbps: _snwprintf_s(b, _TRUNCATE, L"%.0f Mbps", v); break; case Show::Rate: _snwprintf_s(b, _TRUNCATE, TR(L"%.2f 倍", L"%.2f\u00D7"), v); break; default: _snwprintf_s(b, _TRUNCATE, L"%.2f", v); } return b;
 }
 
@@ -239,6 +244,7 @@ struct Settings : Window {
     void Language() { if (ZhFor(g_ini.Get("language")) != g_zh) relabel.Start(this, 400, [this] { if (capture || g_cap.box) return; relabel.Stop(); const bool zh = ZhFor(g_ini.Get("language")); if (zh == g_zh) return; const int page = nav->Selected(); toast->wake.Stop(); syncs.clear(); content->Remove(nav); content->Remove(toast); g_zh = zh; SetTextLocale(zh ? L"zh-CN" : L""); SetWindowTextW(hwnd, Title()); Build(); nav->Select(page); if (!g_ini.pending.empty()) Save(); content->InvalidateLayout(); Invalidate(); }); }
     void Sync() { Language(); for (auto &f : syncs) f(); if (content) content->InvalidateLayout(); Invalidate(); }
     static bool On(const char *key) { return atof(g_ini.Get(key).c_str()) != 0; }
+    static bool Searching() { return g_ini.Get("keyboard") == "search"; }   // the keys for the open overview are fixed then
 
     // ---- rows
     ScrollView *Page(Glyph icon, const wchar_t *name) { auto *s = nav->AddPage({ icon, name }, new ScrollView()); s->Add(new PageTitle(name)); return s; }
@@ -264,7 +270,7 @@ struct Settings : Window {
         w->onKey = [this, it, r](Key k) { std::string t; const std::wstring no = Refuse(*it, k, hwnd, t); if (!no.empty()) { r->Say(no); return; } r->Quiet(); if (it->role == Role::Global) g_ours.insert(t); Set(it->key, t); };
         auto *x = r->Add(new Button(L"", ButtonStyle::Subtle, nullptr)); x->glyph = glyph::kCancel; x->accessibleName = std::wstring(TR(L"清除：", L"Clear: ")) + it->title.get(); x->tips = TR(L"清除快捷键", L"Clear shortcut");
         x->onClick = [this, key, r] { if ((!strcmp(key, "hotkey") && !CanOpen(On("take_win_tab"), "", g_ini.Get("hotkey_spare"))) || (!strcmp(key, "hotkey_spare") && !CanOpen(On("take_win_tab"), g_ini.Get("hotkey"), ""))) { r->Say(TR(L"请至少保留一种打开概览的方式", L"Keep at least one way to open the overview")); return; } r->Quiet(); Set(key, ""); };
-        Bind([w, x, r, it] { w->value = g_ini.Get(it->key); r->Enable(it->role != Role::Hold || On("take_win_tab")); x->enabled = r->enabled && !w->value.empty(); }); return r;
+        Bind([w, x, r, it] { w->value = g_ini.Get(it->key); r->Enable(it->role == Role::Hold ? On("take_win_tab") : it->role != Role::View || !Searching()); x->enabled = r->enabled && !w->value.empty(); }); return r;
     }
     void Try(ScrollView *s) {
         Row *r = Line(s, TR(L"预览效果", L"Try it out"), TR(L"打开概览以查看当前设置；单击桌面预览或按 Esc 返回", L"Opens the overview with these settings. Select the desktop preview or press Esc to return")); r->Set(new Button(TR(L"预览", L"Preview"), ButtonStyle::Accent, [this, r] { Save(); HWND h = Program(); if (!h) { Start(); r->Say(TR(L"DesktopTilt 未运行，正在启动，请稍后重试", L"DesktopTilt was not running and is starting now. Try again in a moment")); return; } PostMessageW(h, WM_APP_COMMAND, kCommandToggle, 0); }));
@@ -288,17 +294,21 @@ struct Settings : Window {
     // ---- pages
     void Build() {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
-        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
-          s->Add(new Heading(TR(L"概览中的操作", L"In the overview"))); for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k); Switch(s, "pin_digits");
+        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); Switch(s, "take_alt_tab"); Switch(s, "alt_tab_entrance"); Switch(s, "alt_tab_backdrop"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
+          s->Add(new Heading(TR(L"概览中的操作", L"In the overview")));
+          { Row *r = Line(s, TR(L"键盘操作方式", L"Keyboard"), L""); auto *w = r->Set(new Segmented({ TR(L"导航优先", L"Navigate"), TR(L"搜索优先", L"Search") }, 0, [this](int i) { Set("keyboard", i ? "search" : "navigate"); }));   // a setting of its own: the keys below stay as they are, for when it is changed back
+            Bind([w, r] { const bool q = Searching(); w->selected = q ? 1 : 0; r->detail = q ? TR(L"输入以查找窗口，方向键选择，[ 和 ] 切换桌面", L"Type to find a window; [ and ] change the desktop") : TR(L"使用下方的快捷键；选择“搜索优先”后可直接输入以查找窗口", L"Uses the shortcuts below; with Search, you type to find"); }); }
+          for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k);
+          { Row *r = Switch(s, "pin_digits"); Bind([r] { r->detail = Searching() ? TR(L"在概览中按住 Win 键，再按 1 到 9 和 0", L"Hold down Win in the overview and press 1 to 9 or 0") : TR(L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"); }); }
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
-          Reset(s, { "take_win_tab", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
+          Reset(s, { "take_win_tab", "take_alt_tab", "alt_tab_entrance", "alt_tab_backdrop", "keyboard", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
           { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); }
           { Row *r = Line(s, TR(L"阵列布局的排列方式", L"Arrangement in the grid layout"), TR(L"按位置：窗口散开，大致留在桌面上原来的地方", L"By place: the windows spread out, each about where it is on the desktop")); auto *w = r->Set(new Segmented({ TR(L"按行", L"Rows"), TR(L"按位置", L"By place") }, 0, [this](int i) { Set("grid_arrange", i ? "place" : "rows"); })); Bind([w] { w->selected = g_ini.Get("grid_arrange") == "place" ? 1 : 0; }); all.push_back("grid_arrange"); } Switch(s, "group_windows"); all.push_back("group_windows");
           group(s, TR(L"桌面预览", L"Desktop preview"), { "a_scale", "a_x", "a_y", "a_tilt" }, all); group(s, TR(L"窗口列表", L"Window list"), { "column_x", "column_width", "column_height", "column_gap", "column_tilt" }, all); group(s, TR(L"固定窗口", L"Pinned windows"), { "pin_x", "pin_width" }, all);
           group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "row_y", "row_tile_width", "row_gap", "row_tilt" }, all); group(s, TR(L"阵列布局", L"Grid layout"), { "grid_scale", "grid_dim", "grid_backdrop", "grid_blur", "grid_gap", "grid_min_height" }, all); group(s, TR(L"显示效果", L"Effects"), { "eye_distance", "corner_radius", "shadow", "backdrop", "card_opacity" }, all); Reset(s, all); }
-        { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
+        { auto *s = Page(glyph::kPlay, TR(L"动画", L"Animation")); std::vector<std::string> all; Try(s); group(s, TR(L"帧率", L"Frame rate"), { "anim_max_fps" }, all); group(s, TR(L"打开和关闭", L"Opening and closing"), { "enter_ms", "exit_ms", "damping" }, all); group(s, TR(L"窗口卡片", L"Window cards"), { "card_ms", "stagger_ms", "card_slide" }, all); group(s, TR(L"虚拟桌面", L"Virtual desktops"), { "desk_ms" }, all); Reset(s, all); }
 #ifdef DESKTOPTILT_RECORDING
         { auto *s = Page(Glyph(L"\uE714"), TR(L"录制", L"Recording")); KeyRow(s, "record_key"); Row *r = Line(s, TR(L"帧率", L"Frame rate")); const int now = atoi(g_ini.Get("record_fps").c_str()); std::vector<int> f{ 30, 60, 120 }; if (std::find(f.begin(), f.end(), now) == f.end()) f.push_back(now); std::sort(f.begin(), f.end()); std::vector<std::wstring> n; for (int x : f) n.push_back(std::to_wstring(x));
           auto *g = r->Set(new Segmented(n, 0, [this, f](int i) { Set("record_fps", std::to_string(f[(size_t)i])); })); Bind([g, f] { const auto i = std::find(f.begin(), f.end(), atoi(g_ini.Get("record_fps").c_str())); if (i != f.end()) g->selected = (int)(i - f.begin()); }); Number(s, "record_mbps");

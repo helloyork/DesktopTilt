@@ -41,21 +41,24 @@ static bool BringToFront(HWND h) {
     const double t0 = NowMs(); auto wait = [&](auto f, int ms) { const double s = NowMs(); while (!f()) { if (NowMs() - s > ms) return false; Sleep(5); } return true; };
     const bool was = IsIconic(h) != 0; if (was) { if (ShowWindowAsync(h, SW_RESTORE)) wait([&] { return !IsIconic(h); }, 400); if (IsIconic(h)) { SwitchToThisWindow(h, TRUE); wait([&] { return !IsIconic(h); }, 400); } }   // back to maximised if it was. The second way is for windows run as administrator
     HWND t = GetLastActivePopup(h); if (!t || !IsWindowVisible(t)) t = h;   // a dialog that blocks its window
-    INPUT none{INPUT_MOUSE}; SendInput(1, &none, sizeof none);
-    bool ok = false; for (int i = 0; i < 3 && !ok; ++i) { SetForegroundWindow(t); ok = wait([&] { HWND f = GetForegroundWindow(); return f == t || (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)); }, 100); }
+    INPUT none{INPUT_MOUSE};
+    bool ok = false; for (int i = 0; i < 3 && !ok; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(t); ok = wait([&] { HWND f = GetForegroundWindow(); return f == t || (f && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)); }, 100); }
     ok = ok && !IsIconic(h); Log(L"window to the front: %ls after %.0f ms%ls", ok ? L"done" : L"REFUSED", NowMs() - t0, was ? L" (was minimised)" : L""); return ok;
 }
 // After a switch the shell hands the focus to a window there, a little later. Switching on before that
 // has happened makes it arrive late and pull the user back to the desktop in between.
 static void LetFocusSettle() {
-    int calm = 0; for (const double s = NowMs(); calm < 2 && NowMs() - s < 150;) { Sleep(8); HWND f = GetForegroundWindow(); DWORD c = 0; if (f) DwmGetWindowAttribute(f, DWMWA_CLOAKED, &c, sizeof c); calm = f && !c ? calm + 1 : 0; }
+    int calm = 0; for (const double s = NowMs(); calm < 2 && NowMs() - s < 150;) { Sleep(8); HWND f = GetForegroundWindow(); DWORD c = 0; if (f) DwmGetWindowAttribute(f, DWMWA_CLOAKED, &c, sizeof c); calm = f && f != g_hwnd && !c ? calm + 1 : 0; }
+}
+// The window in front on this desktop, less those that are leaving it, or the desktop itself.
+template <class F> static HWND TopHere(F left) {
+    for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!w.minimized && !left(w.h)) return GetLastActivePopup(w.h); return FindWindowW(L"Progman", nullptr);
 }
 // Windows leaves the keyboard with a window that is moved away, and what is typed would go to another desktop. The next one here
 // gets it, or the desktop itself.
 static void PassFocus(const std::vector<HWND>& gone) {
     auto left = [&](HWND h) { return std::find(gone.begin(), gone.end(), h) != gone.end(); }; const HWND f = GetForegroundWindow(); if (!f || !left(GetAncestor(f, GA_ROOTOWNER))) return;
-    HWND to = nullptr; for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!w.minimized && !left(w.h)) { to = GetLastActivePopup(w.h); break; } if (!to) to = FindWindowW(L"Progman", nullptr);
-    INPUT none{INPUT_MOUSE}; for (int i = 0; i < 3; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(to); for (int k = 0; k < 10; ++k) { if (GetForegroundWindow() != f) return; Sleep(5); } } Log(L"the keyboard stays with a window that was moved away");
+    const HWND to = TopHere(left); INPUT none{INPUT_MOUSE}; for (int i = 0; i < 3; ++i) { SendInput(1, &none, sizeof none); SetForegroundWindow(to); for (int k = 0; k < 10; ++k) { if (GetForegroundWindow() != f) return; Sleep(5); } } Log(L"the keyboard stays with a window that was moved away");
 }
 // That a window has really gone
 // there is asked for: the shell may say yes and leave it.
