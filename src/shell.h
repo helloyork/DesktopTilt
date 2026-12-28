@@ -37,6 +37,8 @@ static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
 // between (or held before), it changes the layout. lone: 1 = Win by itself so far, 2 = with Shift. The filler goes in as Win or
 // Shift is let go of: what is sent from in here arrives before the key that is being looked at, so sent as Win goes down it
 // would come before Win and change nothing.
+// Shift was held for the right mouse button, which opens the menu of a window: then neither letting go of Shift nor of Win means anything.
+static std::atomic<bool> g_shiftUsed{false};
 static void Filler() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); }   // an unused key: after it, letting go of Win does not open Start, nor a lone Shift change the language of the input method
 // ---- The keyboard is used in one of two ways, "keyboard" in the settings file. navigate: keys of their own work the view (key_up and so
 // on), and nothing is typed. search: what the keys type goes into the search, and the keys that are left for the view are always the same:
@@ -117,15 +119,19 @@ static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
     return r.swallow;
 }
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
-    static bool win = false, hold = false; static DWORD held = 0; static int steps = 0, lone = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
+    static bool win = false, hold = false, used = false; static DWORD held = 0; static int steps = 0, lone = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
     const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
     LayoutTap(*k, down); if (k->vkCode == 0xE8) return CallNextHookEx(nullptr, code, w, l);
     if (AltInput(*k, down)) return 1;
+    // lone 3: Win is still down after such a click, and only the filler is due. used: Shift is, and letting go of it alone would change the
+    // language of the input method. This looks at the keys as they were before the one that comes now.
+    if (g_shiftUsed.exchange(false)) { used = on(VK_SHIFT); hold = false; steps = 0; if (lone) lone = 3; }
+    if (used && !down && (k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT)) { used = false; Filler(); return CallNextHookEx(nullptr, code, w, l); }
     if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) {
-        if (down) { if (!win) { hold = false; lone = g_visible && !g_closing && !on(VK_CONTROL) && !on(VK_MENU) ? on(VK_SHIFT) ? 2 : 1 : 0; } win = true; }
-        else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } else if (lone) { Filler(); if (g_visible && !g_closing) PostMessageW(g_hwnd, lone == 2 ? WM_HOTKEY : WM_APP_ESC, lone == 2 ? HK_LAYOUT : 1, 0); } win = hold = false; lone = 0; }
+        if (down) { if (!win) { hold = false; lone = g_visible && !g_closing && !on(VK_CONTROL) && !on(VK_MENU) ? used ? 3 : on(VK_SHIFT) ? 2 : 1 : 0; } win = true; }
+        else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } else if (lone) { Filler(); if (g_visible && !g_closing && lone < 3) PostMessageW(g_hwnd, lone == 2 ? WM_HOTKEY : WM_APP_ESC, lone == 2 ? HK_LAYOUT : 1, 0); } win = hold = false; lone = 0; }
         return CallNextHookEx(nullptr, code, w, l); }
-    if (lone) { const bool shift = k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT; if (!shift) { if (down) lone = 0; } else if (down) lone = 2; else Filler(); }
+    if (lone) { const bool shift = k->vkCode == VK_LSHIFT || k->vkCode == VK_RSHIFT || k->vkCode == VK_SHIFT; if (!shift) { if (down) lone = 0; } else if (!down) Filler(); else if (lone < 3) lone = 2; }
     const Key hk[2] = {g_holdKey[0], g_holdKey[1]};
     if (Typed(*k, down)) return 1;
     // Win kept down and a digit: a pinned window. The taskbar, whose keys these are otherwise, does not get them while the view is
@@ -181,6 +187,9 @@ static void NavKeys(bool on) {   // those for the desktops first: a key that is 
     for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
     static bool pins = false; const bool digits = g_pinDigits && !g_search; if (on ? digits : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && digits; TypeKeys(on && g_search);   // one that is a key above already stays that
 }
+// Up, down and Enter, only while there is a menu. A key that is set for up, down or Space works in it, too, and this one is then taken already.
+static const int HK_MENU = 80;   // and the next two
+static void MenuKeys(bool on) { static bool now = false; if (on == now) return; now = on; const UINT k[3] = {VK_UP, VK_DOWN, VK_RETURN}; for (int i = 0; i < 3; ++i) if (on) RegisterHotKey(g_hwnd, HK_MENU + i, i < 2 ? 0 : MOD_NOREPEAT, k[i]); else UnregisterHotKey(g_hwnd, HK_MENU + i); }
 // The view goes in front of everything when it opens, but the taskbar can come back in front of it later: explorer keeps it behind a
 // full-screen window and brings it to the front again when that one is no longer on screen, as after a switch to another desktop (#6). Windows
 // tells at once when the order of the windows changes, and the view goes back in front. Only the taskbar: two programs that both insist would never stop.
@@ -198,7 +207,7 @@ static void WatchOrder(bool on) {
 static void ViewKeys(bool on) {
     if (on) { if (!g_escOk) { g_escOk = RegisterHotKey(g_hwnd, HK_ESC, MOD_NOREPEAT, VK_ESCAPE) != 0; if (!g_escOk) Log(L"Esc is taken by another program; the watchdog polls it instead"); } }
     else { UnregisterHotKey(g_hwnd, HK_ESC); g_escOk = false; }
-    NavKeys(on); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0); WatchOrder(on);
+    NavKeys(on); if (!on) MenuKeys(false); if (g_hook) PostThreadMessageW(g_hookId, kWheelHook, on, 0); WatchOrder(on);
 }
 static void Toggle() {
     traymenu::Close(true);
@@ -210,19 +219,20 @@ static void Tray(DWORD op, const wchar_t* balloon = nullptr, bool warn = true) {
     NOTIFYICONDATAW n{sizeof n}; n.hWnd = g_hwnd; n.uID = 1; n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE; n.uCallbackMessage = WM_APP_TRAY; n.hIcon = icon; const wchar_t* state = L""; IF_RECORDING(if (g_rec.Busy()) state = TR(L" · 正在录制", L" · Recording");) _snwprintf_s(n.szTip, _TRUNCATE, L"%ls%ls", WithKey(L"DesktopTilt", g_hkName).c_str(), state);
     if (balloon) { n.uFlags |= NIF_INFO; n.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO; wcscpy_s(n.szInfoTitle, L"DesktopTilt"); wcsncpy_s(n.szInfo, balloon, _TRUNCATE); } Shell_NotifyIconW(op, &n);
 }
-static void CheckSettings();
+static void CheckSettings(); static int g_menuFrom = -1;   // where the right button went down with Shift held, or -1
 static bool Inside(HWND h, LPARAM l) { RECT r; const POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; return GetClientRect(h, &r) && PtInRect(&r, p); }   // with a button down the mouse is followed onto other monitors, too
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarMsg && m) { Tray(NIM_ADD); return 0; }
     if (m == g_shellMsg && m) { if ((w & 0x7FFF) == HSHELL_WINDOWACTIVATED) g_recent.Look(); return 0; }
     switch (m) {
-    case WM_HOTKEY: if (w >= HK_TYPE) { const UINT v = ((UINT)w - HK_TYPE) & 255; if (g_search) SearchKey(v, MapVirtualKeyW(v, MAPVK_VK_TO_VSC), w >= HK_TYPE + 256, false, false); } else if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
+    case WM_HOTKEY: if (w >= HK_TYPE) { const UINT v = ((UINT)w - HK_TYPE) & 255; if (g_search) SearchKey(v, MapVirtualKeyW(v, MAPVK_VK_TO_VSC), w >= HK_TYPE + 256, false, false); } else if (w == HK_TOGGLE) Toggle(); else if (w == HK_ESC) Post(CMD_BACK); else if (w >= HK_PIN && w < HK_PIN + 10) Post(CMD_PIN, (int)w - HK_PIN + 1); else if (w >= HK_MENU && w < HK_MENU + 3) Post(CMD_MENUKEY, w == HK_MENU ? -1 : w == HK_MENU + 1 ? 1 : 0); else if (w == HK_LAYOUT) Post(CMD_LAYOUT); IF_RECORDING(else if (w == HK_REC) Post(CMD_REC);) else if (w == HK_NAV || w == HK_NAV + 1) Post(CMD_NAV, w == HK_NAV ? -1 : 1); else if (w == HK_NAV + 2 || w == HK_NAV + 3) Post(CMD_SIDE, w == HK_NAV + 2 ? -1 : 1); else if (w == HK_NAV + 4 || w == HK_NAV + 5) Post(CMD_PICK, w == HK_NAV + 5, 1); else if (w == HK_NAV + 6 || w == HK_NAV + 7) Post(CMD_STEP, w == HK_NAV + 6 ? -1 : 1); return 0;
     case WM_APP_STATE: { ViewKeys(w != 0 || g_visible); POINT p; if (g_r.t.ownPtr && GetCursorPos(&p)) SetCursorPos(p.x, p.y); return 0; }   // makes the window under the mouse choose the pointer now, not on the next move
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_BACK, w ? 2 : 1); return 0;   // w: Win by itself, not Esc
     case WM_APP_HOLD: if (w == 3) Post(CMD_PIN, (int)l); else if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
     case WM_APP_ALT: if (w == static_cast<WPARAM>(alt_switch::Action::Begin)) g_uiBeat = NowMs(); Post(CMD_ALT, (int)w, (int)l); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
+    case WM_APP_MENU: MenuKeys(w != 0 && g_visible); return 0;
 #ifdef DESKTOPTILT_RECORDING
     case WM_APP_REC: { decltype(g_recEnd.q) q; { std::lock_guard<std::mutex> k(g_recEnd.m); q.swap(g_recEnd.q); } for (auto& e : q) if (!g_quit) Tray(NIM_MODIFY, e.first ? (TR(L"录制已保存：", L"Recording saved: ") + e.second).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !e.first); return 0; }
 #endif
@@ -257,7 +267,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN: if (g_visible) { Post(CMD_DOWN, GET_X_LPARAM(l), GET_Y_LPARAM(l)); SetCapture(h); g_held = true; } return 0;   // a card can be dragged from here on; everything else acts when the button is let go of
     case WM_LBUTTONUP: if (Inside(h, l)) Post(CMD_CLICK, GET_X_LPARAM(l), GET_Y_LPARAM(l)); ReleaseCapture(); return 0;
     case WM_CAPTURECHANGED: g_held = false; Post(CMD_DRAGEND); return 0;   // also after every click, which has been dealt with by then; and when Windows takes the mouse away in the middle of a drag
-    case WM_RBUTTONUP: Post(CMD_BACK, 2); return 0;   // wherever it is: one step back, as Esc
+    // The right button, wherever it is: one step back, as Esc. With Shift held as it goes down: the menu of the window there, also if Shift is let go of first.
+    case WM_RBUTTONDOWN: g_menuFrom = -1; if (!g_held && !g_altView && ((w & MK_SHIFT) || (GetAsyncKeyState(VK_SHIFT) & 0x8000))) { g_menuFrom = (int)l; g_shiftUsed = true; } return 0;
+    case WM_RBUTTONUP: if (g_menuFrom == -1) Post(CMD_BACK, 2); else if (Inside(h, l)) Post(CMD_MENU, g_menuFrom, (int)l); g_menuFrom = -1; return 0;
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
     case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); return 0;
     case WM_ERASEBKGND: return 1; case WM_PAINT: ValidateRect(h, nullptr); return 0; case WM_CLOSE: Post(CMD_CLOSE); return 0;

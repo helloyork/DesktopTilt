@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Type to find a window, if you want the keyboard for that: "Keyboard" in Settings, Shortcuts, has two ways to use it. **Navigate** is as before and stays the default. With **Search**, what you type in the open overview goes into a field at the top of the screen and is looked for in the titles of the windows, also by the first letters of their words and by the pinyin initials of Chinese names (jdbb for 季度报表). The windows that have it stay and close up, each by itself also where they were stacked, and the best one is chosen: Enter switches to it, the arrow keys choose another one, Backspace takes a character back, Esc clears first and goes back after that. [ and ] change the desktop, and the digits go to pinned windows while Win is kept down (`keyboard`, #16).
+- Hold Shift and right-click a window in the overview to open its menu: Minimize, Close window, Close all windows of a stack, and End task, which ends the app at once, as the same command on the taskbar does, also when it does not respond. End task is unavailable for File Explorer, Windows' own processes and Store apps. The right mouse button by itself goes back one step, as before (#22).
 - A maximum frame rate for the animations, in Settings, Animation. The default, 0, follows the display's refresh rate.
 - Alt+Tab can switch windows with live pictures, as an option: it is off, and Alt+Tab stays with Windows, until you turn on "Switch windows with Alt+Tab" in Settings, Shortcuts. It shows the windows of the current desktop on all displays, the one used last first. Letting go of Alt switches to the chosen window; Shift goes backwards, the arrow keys or the mouse choose, too, and Esc leaves everything as it was. Two more switches there take away its entrance animation, and the blurred and dimmed desktop behind it. Win+Tab is as before (#9).
 
@@ -20,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A program that does not respond is listed once in the overview, not twice.
 - On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
 - No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
 - The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).

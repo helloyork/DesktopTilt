@@ -36,6 +36,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 | Space | Switches to the chosen window; in the grid layout, opens a stack |
 | Tab | Switches to the chosen window, or goes back if none is chosen |
 | Right mouse button, Esc, or Win by itself | Goes back one step: from an open stack in the grid layout to all windows, otherwise to the desktop |
+| Shift kept down, then the right mouse button on a window | Opens its menu: Minimize, Close window, Close all windows of a stack, End task |
 | A click on the desktop | Goes back |
 | A window dragged onto a desktop below, or onto the plus | Moves it to that desktop, or to a new one; Esc or the right mouse button while dragging puts it back |
 | Win+Shift, by themselves | Changes between the tilt layout and the grid layout |
