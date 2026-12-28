@@ -16,8 +16,6 @@ static void Stack(CardSet& v, bool on) {
     for (auto& g : m) for (size_t i = 0; i < g.second.size(); ++i) { g.second[i]->si = (int)i; g.second[i]->gn = (int)g.second.size(); }
 }
 // Puts the cards one below the other, centred; a stack has one place. The ones already on show glide to their new place.
-// A card the find field has left out (hit 0) takes no room, so the others close up around it; it keeps its place
-// until it is asked for again.
 static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards carry their height already
     float total = -gap; for (auto& c : v) if (!c->pinned && !c->si && !c->loose) total += c->h / S + gap; float y = total > colH ? -colH / 2 : -total / 2; std::map<std::wstring, float> at;
     for (auto& c : v) if (!c->pinned && !c->si && !c->loose) { const float h = c->h / S; at[c->app] = c->y = (y + h / 2) * S; y += h + gap; }
@@ -34,23 +32,22 @@ struct CardPainter {
     void Title(Card& c, const std::wstring& s, float x, float w, float h, float size) { C k; if (!p.Begin(k, w, h, ss())) return; k.Text(s, 0, 0, w, h, size, 0xffffff); c.tlab = p.End(k); c.tlx = x * S; c.tlw = w * S; c.tlh = h * S; }
     // bare: only what it is and where, nothing drawn. That takes no time, and is all the grid needs to let the windows go.
     std::shared_ptr<Card> Blank(const WinInfo& w, float h) { auto c = std::make_shared<Card>(); c->w = W * S; c->h = h * S; c->bare = true; Shape(*c, w); return c; }
-    // The card takes the shape of the window it shows, and is just as tall, so that the whole window fits in it: nothing of
-    // the window is cut away, and no band is left down its sides. h is what the column would give a card of the usual shape;
-    // a window of another shape has a say in how tall its own card is.
+    // A card has the shape of its window, so all of the window is to be seen and nothing is cut off. One that is taller than an ordinary
+    // wide window is shown smaller in a card as high as that one's, or a few tall windows would fill the column.
+    float High(const WinInfo& w) const { return 56 + std::round((W - 20) / std::max(Aspect(w), 16 / 9.f)); }
     std::shared_ptr<Card> Window(const WinInfo& w, float h, bool bare = false) {
-        h = 56 + std::round((W - 20) / Aspect(w));
         ComPtr<IWICBitmap> icon; if (!bare) icon = WindowIcon(p, w.h); IWICBitmap* ic = icon.Get();
         auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
         if (!bare) { Title(*c, w.title, 46, W - 62, 44, 15.5f); Grid(*c, w, ic); } Take(*c, w); c->tx = 0; c->ty = (46 + (h - 56) / 2 - h / 2) * S; c->tw = (W - 20) * S; c->th = (h - 56) * S; return c;
     }
-    // For the grid layout, where the window itself is the card: its title, and a ground with its icon for as long as there is no
-    // picture of it, in the shape of the window. A minimized window has the shape it will have when it is back.
-    // The shape of the window, as wide as it is high: a card is made in it. A window that is small on both sides has none to tell.
+    // The shape of the window: its width over its height.
     static float Aspect(const WinInfo& w) {
         RECT r = w.r; if (w.minimized) { WINDOWPLACEMENT wp{sizeof wp}; r = RECT{}; if (GetWindowPlacement(w.h, &wp)) r = (wp.flags & WPF_RESTORETOMAXIMIZED) ? MonitorOf(w.h) : wp.rcNormalPosition; }
         return r.right - r.left > 40 && r.bottom - r.top > 40 ? std::clamp(float(r.right - r.left) / float(r.bottom - r.top), .45f, 2.8f) : 1.6f;
     }
     static void Shape(Card& c, const WinInfo& w) { c.ga = Aspect(w); }
+    // For the grid layout, where the window itself is the card: its title, and a ground with its icon for as long as there is no
+    // picture of it, in the shape of the window. A minimized window has the shape it will have when it is back.
     void Grid(Card& c, const WinInfo& w, IWICBitmap* ic) {
         { C k; if (p.Begin(k, kLabW, kLabH, ss())) { if (ic) k.Icon(ic, 0, 5, 20); else k.Box(0, 5, 20, 20, 5, 0x5b6170); k.Text(w.title, kLabText, 0, kLabW - kLabText, kLabH, 14.5f, 0xffffff); c.glab = p.End(k); } }
         Shape(c, w);
@@ -207,11 +204,11 @@ static void WorkerMain() {
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
         auto sync = [&](int q, const std::vector<const WinInfo*>& mine, bool bare = false) {
-            CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; h = g_r.setH[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
-            if (fresh && q != kSetPin && (old.empty() || h <= 0)) { std::set<std::wstring> one; int k = 0; for (auto* w : mine) if (!isPin(w->h) && (w->app.empty() || one.insert(w->app).second)) ++k; const float m = std::max(1.f, (float)k); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
+            CardSet old; bool fresh; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
+            std::map<std::wstring, float> stackH; if (stacks && q != kSetPin) for (auto* w : mine) if (!w->app.empty() && !isPin(w->h)) { float& h = stackH[w->app]; h = std::max(h, cp.High(*w)); }   // the cards of a stack are all as high as the highest
+            auto high = [&](const WinInfo& w) { const auto i = isPin(w.h) ? stackH.end() : stackH.find(w.app); return i != stackH.end() ? i->second : cp.High(w); };
             Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? TR(L"桌面 ", L"Desktop ") + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
-            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized || now[i]->w != cp.W * S || std::fabs(now[i]->ga - cp.Aspect(w)) > .01f) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, h, bare); }   // a window of another shape gets a card of another shape
-
+            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized || std::fabs(now[i]->ga - cp.Aspect(w)) > .01f || now[i]->w != (q == kSetPin ? sp : cp).W * S || (q != kSetPin && now[i]->h != high(w) * S)) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, high(w), bare); }   // also when its window has another shape now
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;
             for (auto& o : old) {
                 size_t i = 0; while (i < mine.size() && mine[i]->h != o->hwnd) ++i;
@@ -225,7 +222,7 @@ static void WorkerMain() {
             for (auto& c : v) if (c->closeAt && !c->stuck && NowMs() - c->closeAt > 2500) { c->stuck = true; c->closeAt = 0; change = true; }
             if (alt) { CardSet ordered = now; for (auto& c : v) if (c->missing) ordered.push_back(c); if (ordered != v) change = true; v = std::move(ordered); }
             Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? 16.f : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
-            if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; g_r.setH[q] = h; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
+            if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
         };
         bool ok = true; const int cur = std::clamp(dl.current, 0, n - 1);
