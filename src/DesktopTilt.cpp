@@ -40,12 +40,12 @@
 #pragma comment(lib, "windowsapp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD, WM_APP_ALT IF_RECORDING(, WM_APP_REC) };
+enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PTR, WM_APP_NAV, WM_APP_HOLD, WM_APP_ALT, WM_APP_MENU IF_RECORDING(, WM_APP_REC) };
 // The layout chosen in the view, to be kept in the settings file by the UI thread: 0 tilt, 1 grid, -1 nothing to keep. Not a
 // window message, which any program could send.
 static std::atomic<int> g_layoutSave{-1};
 enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_NAV /* and the next seven */ IF_RECORDING(, HK_REC = HK_NAV + 8) };
-enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_NAV, CMD_PICK, CMD_STEP, CMD_DESKADD, CMD_DESKDEL, CMD_SIDE, CMD_BACK, CMD_PIN, CMD_DOWN, CMD_DRAGEND, CMD_ALT, CMD_FIND IF_RECORDING(, CMD_REC) };
+enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_NAV, CMD_PICK, CMD_STEP, CMD_DESKADD, CMD_DESKDEL, CMD_SIDE, CMD_BACK, CMD_PIN, CMD_DOWN, CMD_DRAGEND, CMD_ALT, CMD_FIND, CMD_MENU, CMD_MENUKEY IF_RECORDING(, CMD_REC) };
 static_assert(WM_APP_CMD == WM_APP_COMMAND && CMD_TOGGLE == kCommandToggle && CMD_QUIT == kCommandQuit);   // the other programs send these
 static constexpr bool kWidgets = false;   // the second layout, with cards for a clock, music and volume: only placeholders so far, so not in the first version
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
@@ -152,6 +152,7 @@ static std::mutex g_sessM; static std::vector<Session> g_sessions; static bool g
 // it has been left during this visit, the last thing the screen showed (frozen).
 struct Pic { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11RenderTargetView> rtv; bool valid = false, frozen = false, stale = false; double t = 0; };
 static void Stack(CardSet& v, bool on); static void LayoutSet(CardSet& v, float S, float colH, float gap); static constexpr float kPinGap = 16;   // worker.h; between the cards of the pinned column
+struct Menu;   // menu.h
 struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4], clip[4], clr[4]; };
 
 // The screen through GDI, in 8 bits as it looks in SDR. Like a duplication it does not see a window that is hidden from captures.
@@ -216,6 +217,10 @@ struct Renderer {
     struct Held { Plane pl; float x, y, g, a, fly, lab; };   // g: its size against that in its place; a: how much of it is to be seen; fly: how far it has landed; lab: what is left of its title
     POINT MouseAt() const; bool OnTop(const Card&) const; bool Flying(const Card&) const; Held Hold(const Card&, const Pose& rest, float x, float y, float pw, float py) const; float CarrySize(const Carry&) const; void PressAt(int x, int y); void DragMaybe(int x, int y); int DropAt(const Carry&); void PutBack(const std::shared_ptr<Carry>&, bool reopen);
     void DragEnd(); void DragLog(const char*); bool DropHere(int x, int y); void AimCarry(Carry&) const; void SendMoves(bool all); void DragDue(); void Landing(const std::shared_ptr<Carry>&, double now); bool DragMoving() const; bool StepDrag(float dt); void DragHover(); void DropDrag() { press = {}; upDone = false; drag = nullptr; carries.clear(); over = -1; for (auto& s : tileDrop) s = Spring{}; }
+    // The menu of a window: menu.h. Set under setM, the worker fills it. menuGone: since when one is no longer there, after a click. menuEat: the
+    // button is down, and what follows is no click on the view.
+    std::shared_ptr<Menu> menu; double menuGone = -1e9; bool menuEat = false;
+    void MenuOpen(POINT from, POINT to); void MenuClose(); void MenuDue(); void MenuStep(int by); void MenuDo(int row); bool MenuCommand(const Cmd&); void MenuHover(); bool StepMenu(float dt); void MenuDraw();
     // Adding and removing desktops: a button with a plus after the last desktop, and a cross on each tile. What was asked
     // for waits until nothing slides (rmPend, addPend), then goes to the shell (rmSent, until the new list is there).
     // instGen: the list of desktops the scene was last laid out for.
@@ -288,7 +293,7 @@ struct Renderer {
         dup.Reset(); rtv.Reset(); swap.Reset(); if (frameWait) CloseHandle(frameWait); frameWait = nullptr; mustWait = false; desk.Reset(); deskSrv.Reset(); under = Pic{}; for (auto& p : pic) p = Pic{};
         for (int i = 0; i < 2; ++i) { blurT[i].Reset(); blurS[i].Reset(); blurR[i].Reset(); softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); ptr[i] = Pointer{}; } theirs = Pointer{}; theirsIs = nullptr; psCopy.Reset(); for (int i = 0; i < 8; ++i) { qd[i].Reset(); q0[i].Reset(); q1[i].Reset(); qbusy[i] = false; }
         vs.Reset(); vsFull.Reset(); psMain.Reset(); psExact.Reset(); psBlur.Reset(); psBack.Reset(); psTurn.Reset(); cb.Reset(); smp.Reset(); blend.Reset(); rast.Reset(); IF_RECORDING(psRec.Reset(); recT.Reset(); recR.Reset(); sysPtr.clear();)
-        for (int q = 0; q < kSets; ++q) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; selCard = nullptr; iconCap = nullptr; iconTried = false; for (auto& i : icon) i = Tex{}; for (auto& i : num) i = Tex{}; for (int i = 0; i < kMaxDesks; ++i) label[i] = wall[i] = Tex{};
+        for (int q = 0; q < kSets; ++q) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; selCard = nullptr; menu = nullptr; iconCap = nullptr; iconTried = false; for (auto& i : icon) i = Tex{}; for (auto& i : num) i = Tex{}; for (int i = 0; i < kMaxDesks; ++i) label[i] = wall[i] = Tex{};
         findBar = Tex{}; barDirty = true;
         if (ctx) { ctx->ClearState(); ctx->Flush(); } ctx.Reset(); dev.Reset();   // the window can have one swap chain only: the old one has to be gone before the next is made
     }
@@ -771,7 +776,7 @@ struct Renderer {
     bool recNew = false, recFresh = false;
 #endif
 
-    void Draw() { DrawScene(); DrawFind(); DrawPointer(); }
+    void Draw() { DrawScene(); DrawFind(); MenuDraw(); DrawPointer(); }
     void DrawScene() {
         if (drag) drag->m = dragAt = MouseAt();   // as late as the pointer itself, so they stay together
         const float gs = gridS.x, u = std::clamp(main.x, 0.f, 1.f) * gs; if (u > .0005f && !Landed()) Soften(u, Smooth(0, .12f, u) * bareS.x);   // how far out the grid is
@@ -1024,8 +1029,8 @@ struct Renderer {
             if (k.kind == 2) { if (grid) NavGrid(k.d, 0); else NavTilt(k.d); } else if (grid && !k.kind) NavGrid(0, k.d); else Nav(k.d, k.kind == 1); } } if (pickPend) { pickPend = false; Pick(pickLeave, pickKey); }
     }
     // Asks the window, as its own close button would. The card goes when the window has gone.
-    void CloseCard(Card& k) {
-        if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (!IsWindowEnabled(k.hwnd)) { Choose(k); return; }   // it waits for the answer to a dialog
+    void CloseCard(Card& k, bool go = true) {   // go: to one that waits for the answer to a dialog. Not when it is one of several
+        if (!IsWindow(k.hwnd)) { WorkSoon(); return; } if (!IsWindowEnabled(k.hwnd)) { if (go) Choose(k); else { std::lock_guard<std::mutex> l(setM); k.stuck = true; } return; }
         if (k.closeAt && NowMs() - k.closeAt < 1000) return;
         if (PostMessageW(k.hwnd, WM_CLOSE, 0, 0)) { std::lock_guard<std::mutex> l(setM); k.closeAt = NowMs(); k.stuck = false; } else { Log(L"cannot ask the window to close (%lu)", GetLastError()); std::lock_guard<std::mutex> l(setM); k.stuck = true; }
         WorkSoon(3000);
@@ -1065,7 +1070,7 @@ struct Renderer {
         bareS.target = all && !g_altView ? 1.f : 0.f; iconS.target = iconCap && iconCap->srv ? 1.f : 0.f;
     }
     bool Step(float dt) {   // true while anything moves
-        const float ms = dt * 1000; bool mv = StepDrag(dt); const bool out_ = !open || closing;
+        const float ms = dt * 1000; bool mv = StepDrag(dt); mv |= StepMenu(dt); const bool out_ = !open || closing;
         // On the way back the spring aims a hair past the screen and is stopped there, instead of
         // creeping up on it: the last pixel would otherwise take as long as the first thousand.
         main.target = out_ ? -.003f : 1.f; if (g_hold != 1) main.Step(dt, Spring::Omega(g_altView ? (out_ ? 120.f : 180.f) : (out_ ? t.exit : t.enter)), out_ ? 1.f : t.damping); const bool cut = g_altView && !t.altIn && !out_; if (cut) { main.x = altShow ? 1.f : 0.f; main.v = 0; }
@@ -1090,7 +1095,7 @@ struct Renderer {
     // kept down, when letting go of it is to switch to the window that was chosen. From a card the mouse went to, the keys go on from there.
     bool Moved() const { return g_mx >= 0 && std::hypot((float)(g_mx - keyAt.x), (float)(g_my - keyAt.y)) > 6 * S; }   // since the last key, or since the view came up
     void Hover() {
-        if (drag) { DragHover(); return; }
+        if (drag) { DragHover(); return; } if (menu) { MenuHover(); return; }
         const float mx = (float)g_mx, my = (float)g_my; int s; std::shared_ptr<Card> c; int part = 0; const bool on = open && !closing && mx >= 0; std::lock_guard<std::mutex> l(setM); const bool at = on && HitCard(mx, my, s, c, part);
         if (g_altView && at && Moved() && c->hwnd != navWin) { Take(*c, -1); }
         if (!g_altView && byKey && at && c->hwnd && !holdNav && Moved()) { byKey = false; took = true; navWin = nullptr; navAt = -1; dirty = true; } const bool hc = at && !byKey; if (!hc && !(at && Chosen(*c))) part = 0; if (part != hotBtn || (part && c != hotCard)) dirty = true; hotBtn = part; hotCard = hc || part ? c : nullptr;
@@ -1118,7 +1123,7 @@ struct Renderer {
         main = Spring{}; deskS = Spring{}; layoutS.x = layoutS.target = (float)layout; layoutS.v = 0; curDesk = live = backDesk = 0; deskN = 1; desks.clear(); closing = false; open = true; selCard = nullptr; g_desks.one = !t.live || g_altView;
         { CURSORINFO c{sizeof c}; g_ownPtr = t.ownPtr && ptr[0].srv && !g_testPlain; g_over = GetCursorInfo(&c) && PtInRect(&od.DesktopCoordinates, c.ptScreenPos); }
         for (int i = 0; i < kMaxDesks; ++i) { pic[i].valid = pic[i].frozen = pic[i].stale = false; tile[i] = Spring{}; tileHover[i] = tileShade[i] = tileHot[i] = Spring{}; tileDelay[i] = 0; }
-        plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow(); DropDrag();
+        plus = plusHover = Spring{}; canEdit = false; hotTile = -1; addPend = 0; rmPend.clear(); rmSent.clear(); instGen = 0; SnapRow(); DropDrag(); MenuClose(); menuEat = false;
         navWin = nullptr; navQ.clear(); pinPend = 0; pickPend = false; navAt = -1; ByKey(); byKey = holdNav = took = false;
         { std::lock_guard<std::mutex> l(setM); { std::lock_guard<std::mutex> k(g_desks.m); openGen = g_desks.listGen; } mon = od.DesktopCoordinates; DropSets(); query.clear(); needle.clear(); findNew = false; findS = findA = Spring{}; barDirty = true; for (int q = 0; q < kSets; ++q) { scroll[q] = Spring{}; for (auto& k : sets[q]) { k->in = k->hover = Spring{}; k->want = false; } } }
         askWindows(); Backdrop(); g_visible = true; g_closing = false; g_openedAt = NowMs(); g_renderBeat = NowMs();
@@ -1131,7 +1136,7 @@ struct Renderer {
         GiveBack(); fgDone = false;
         if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
-        SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
+        SendMoves(true); DropDrag(); MenuClose(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; if (!Standby()) dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         animNext = 0;
         if (g_altView.exchange(false)) grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
@@ -1233,7 +1238,7 @@ struct Renderer {
         }
         if (g_altView && (c.id == CMD_LAYOUT || c.id == CMD_STEP || c.id == CMD_DESKADD || c.id == CMD_DESKDEL || c.id == CMD_PIN || c.id == CMD_DESK || c.id == CMD_DOWN || c.id == CMD_DRAGEND || c.id == CMD_FIND)) return;
         if (!open) { if (c.id == CMD_TOGGLE) { if (Open(c)) { PostMessageW(g_hwnd, WM_APP_STATE, 1, 0); Aim(); } else PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); } return; }
-        auto close = [&](bool x) { SetClosing(x); };
+        if (MenuCommand(c)) return; auto close = [&](bool x) { SetClosing(x); };
         if (drag) switch (c.id) {   // while a card is with the mouse, all else waits. Whatever takes the view away or changes the desktop puts it back
         case CMD_TOGGLE: case CMD_CLOSE: case CMD_DESKSYNC: DragEnd(); break;
         case CMD_LAYOUT: case CMD_DESK: case CMD_STEP: case CMD_SIDE: case CMD_NAV: case CMD_PICK: case CMD_PIN: case CMD_DESKADD: case CMD_DESKDEL: return;
@@ -1244,7 +1249,7 @@ struct Renderer {
         // One step back: Esc, Win by itself or the right mouse button. Esc comes twice, by its hotkey (a = 0) and by the watchdog (1): the
         // second report of the same press is known by its number, not by the time between them, which grows when the PC is busy.
         case CMD_BACK: { if (c.a < 2) { if (c.t - backAt > 1000) backN[0] = backN[1] = backDone = 0; backAt = c.t; if (++backN[c.a] <= backDone) break; backDone = backN[c.a]; }
-            if (drag) { DragEnd(); g_escUsed = NowMs(); break; }   // the card first
+            if (menu) { MenuClose(); g_escUsed = NowMs(); break; } if (drag) { DragEnd(); g_escUsed = NowMs(); break; }   // the menu or the card first
             if (!closing && !query.empty()) { FindType(-2); g_escUsed = NowMs(); break; }   // then what was typed
             if (grid && !closing && !level.empty()) { std::lock_guard<std::mutex> l(setM); level.clear(); g_escUsed = NowMs(); } else close(true); break; }   // the second level first
         case CMD_PIN: if (!closing && !layout && t.pinDigits) { pinPend = c.a; PinDue(); } break;
@@ -1285,7 +1290,7 @@ struct Renderer {
             if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) if (Standby()) { if (NowMs() >= keepAt) Keep(); WaitForSingleObject(g_wake, (DWORD)std::clamp(keepAt - NowMs(), 1., 60000.)); }
                 else { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
             for (;;) { Cmd c; { std::lock_guard<std::mutex> l(g_cmdM); if (g_cmds.empty()) break; c = g_cmds.front(); g_cmds.pop_front(); } if (c.id == CMD_QUIT) return; Handle(c); }
-            if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); OthersPointer(); EditDue(); NavDue(); Aim(); DragDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
+            if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); OthersPointer(); EditDue(); NavDue(); Aim(); DragDue(); MenuDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest() || tileX[i].x != tileX[i].target; if (!dirty) dirty = !plus.Rest() || !plusHover.Rest() || plusX.x != plusX.target || gridS.x != gridS.target || bareS.x != bareS.target || iconS.x != iconS.target || joinS.x != joinS.target || gscroll.x != gscroll.target || lv.x != lv.target || lscroll.x != lscroll.target; if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f) || c->gx.x != c->gx.target || c->gy.x != c->gy.target || c->gw.x != c->gw.target || c->rdy.x != c->rdy.target || c->ox.x != c->ox.target || c->stk.x != c->stk.target || c->top.x != c->top.target; }
             if (dirty) {
                 if (animNext > 0 && animNext - period > NowMs()) { WaitUntil(animNext - period); continue; }   // one refresh ahead: that is when a frame starts
@@ -1309,6 +1314,7 @@ struct Renderer {
 static Renderer g_r;
 
 #include "drag.h"
+#include "menu.h"
 #include "worker.h"
 #include "test.h"
 #include "shell.h"
