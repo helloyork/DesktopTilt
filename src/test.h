@@ -109,27 +109,28 @@ static void DeskTest(FILE* o, const std::wstring& dir) {
     std::vector<double> iv; { std::lock_guard<std::mutex> l(g_sessM); for (auto& s : g_sessions) for (size_t i = 1; i < s.f.size(); ++i) if (s.f[i].anim && !s.f[i].gap && s.f[i - 1].anim) iv.push_back(s.f[i].start - s.f[i - 1].start); }
     fprintf(o, "frame interval: median %.2f p99 %.2f max %.2f ms (refresh %.2f, %zu frames)\n%d failed\n", Pct(iv, .5), Pct(iv, .99), Pct(iv, 1), g_r.period, iv.size(), bad);
 }
-// --fit: what each card is made of, and where its window's picture lands in it. A window is to be seen whole:
-// the picture is fitted into the card's ground, and the card is made in the window's shape, so neither is cut.
+// --fit: a card has the shape of its window up to 16:9 and shows all of it, its picture is no smaller than what is drawn and no larger than it
+// has to be (a pinned window has one for an ordinary card), it gets another one with the layout, and none is made again while nothing changes. Wants a few windows of different shapes.
 static void FitTest(FILE* o, const std::wstring& dir) {
-    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(1); } return (bool)f(); };
-    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { return g_r.dumpNext.empty(); }, 3000); };
-    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200);
-    const float S = g_r.S;
-    std::vector<std::shared_ptr<Card>> v; { std::lock_guard<std::mutex> l(g_r.setM); v = g_r.NavList(); }
-    fprintf(o, "%d cards, S %.3f\n", (int)v.size(), S);
-    for (auto& c : v) {
-        const int ww = c->rect.right - c->rect.left, wh = c->rect.bottom - c->rect.top;
-        const float wa = wh > 0 ? (float)ww / wh : 0, ca = c->cap && c->cap->th ? (float)c->cap->tw / c->cap->th : 0;
-        const float cw = c->w / S, ch = c->h / S, bw = c->tw / S, bh = c->th / S, ar = ca, bx = bh > 0 ? bw / bh : 0;
-        const float pw = ar > 0 && bx > 0 ? (ar < bx ? bh * ar : bw) : 0, ph = ar > 0 && bx > 0 ? (ar < bx ? bh : bw / ar) : 0;
-        fprintf(o, "%-34.34ls win %dx%d (%.2f) card %.0fx%.0f (ga %.2f) box %.0fx%.0f (%.2f) cap %ux%u (%.2f) drawn %.0fx%.0f%s\n",
-                c->title.c_str(), ww, wh, wa, cw, ch, c->ga, bw, bh, bx, c->cap ? c->cap->tw : 0, c->cap ? c->cap->th : 0, ca, pw, ph,
-                (pw > 0 && (pw < bw - 1 || ph < bh - 1)) ? "  bands" : "");
-        fflush(o);
-    }
-    shot(L"FIT");
-    Post(CMD_CLOSE); WaitVis(false, 4000);
+    int bad = 0; auto check = [&](const char* n, bool ok) { fprintf(o, "%s: %s\n", ok ? "ok  " : "FAIL", n); bad += !ok; fflush(o); };
+    auto until = [&](auto f, int ms) { const double s = NowMs(); while (NowMs() - s < ms) { if (f()) return true; Sleep(5); } return (bool)f(); };
+    auto shot = [&](const wchar_t* n) { if (dir.empty()) return; CreateDirectoryW(dir.c_str(), nullptr); { std::lock_guard<std::mutex> l(g_r.setM); g_r.dumpNext = dir + L"\\" + n + L".png"; } g_r.dirty = true; SetEvent(g_wake); until([] { std::lock_guard<std::mutex> l(g_r.setM); return g_r.dumpNext.empty(); }, 3000); };
+    auto cards = [] { std::lock_guard<std::mutex> l(g_r.setM); return g_r.NavList(); };
+    auto pictures = [&](auto want) { return until([&] { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.NavList()) if (!c->minimized && !(c->cap && c->cap->srv && !c->next && want(*c))) return false; return true; }, 4000); };
+    auto fitting = [](const Card& c) { const float wide = (float)(c.rect.right - c.rect.left), got = (float)c.cap->tw, ar = got / c.cap->th, k = g_r.S, drawn = c.pin ? std::min(420 * k, 236 * k * ar) : std::min(c.tw, c.th * ar); return got >= drawn && (got < drawn * 2.4f || c.cap->Half() == 3 || wide < drawn * 2.4f); };
+    auto whole = [](const Card& c) { return std::abs((int)(c.rect.right - c.rect.left) - c.cap->tw) < 24 && !c.cap->Half(); };
+    const bool g0 = g_r.t.gridDef; if (g0) { fprintf(o, "FAIL: set layout = tilt first\n1 failed\n"); return; }
+    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200); auto v = cards(); const float S = g_r.S; bool shape = true, same = true; int seen = 0;
+    for (auto& c : v) { std::lock_guard<std::mutex> l(g_r.setM);
+        const float box = c->tw / c->th, ar = c->cap && c->cap->th ? (float)c->cap->tw / c->cap->th : 0; const bool on = c->gn < 2 || !c->si, here = on && !c->pin && !c->pinned && c->y + c->h * .5f <= 630 * S; seen += here;
+        if (!c->pin) shape &= box > 16 / 9.f - .02f && (c->gn > 1 || std::fabs(box - std::max(c->ga, 16 / 9.f)) < .03f); if (ar > 0 && c->ga > .46f && c->ga < 2.79f) same &= std::fabs(ar / c->ga - 1) < .03f;
+        fprintf(o, "      %-30.30ls window %ldx%ld, card %.0fx%.0f, picture %dx%d (halved %d)%s\n", c->title.c_str(), c->rect.right - c->rect.left, c->rect.bottom - c->rect.top, c->w / S, c->h / S, c->cap ? c->cap->tw : 0, c->cap ? c->cap->th : 0, c->cap ? c->cap->Half() : 0, here ? "" : ", not all on the screen"); }
+    fprintf(o, "      %d cards, %d of them whole on the screen\n", (int)v.size(), seen);
+    check("the cards have the shape of their windows, up to 16:9", shape && !v.empty()); check("and the pictures have it", same); check("the pictures are as large as the cards need", pictures(fitting)); shot(L"FIT-tilt");
+    HWND pin = nullptr; for (auto& c : v) if (!c->minimized && !c->pin) pin = c->hwnd; { std::lock_guard<std::mutex> l(g_r.setM); DWORD pid = 0; if (pin && GetWindowThreadProcessId(pin, &pid)) g_r.pins.push_back({pin, pid}); } WakeWorker(); Sleep(1500);
+    v = cards(); Sleep(1500); check("none is made again while nothing changes, with one pinned", v == cards() && std::any_of(v.begin(), v.end(), [](auto& c) { return c->pin; }));
+    Post(CMD_LAYOUT); check("in the grid the pictures are as large as the windows", pictures(whole)); Sleep(600); shot(L"FIT-grid"); Post(CMD_LAYOUT); check("and small again after it", pictures(fitting)); Sleep(600); shot(L"FIT-tilt-again");
+    { std::lock_guard<std::mutex> l(g_r.setM); g_r.pins.erase(std::remove_if(g_r.pins.begin(), g_r.pins.end(), [&](auto& k) { return k.h == pin; }), g_r.pins.end()); } Post(CMD_CLOSE); WaitVis(false, 4000); fprintf(o, "%d failed\n", bad);
 }
 static void TestMain(std::wstring args) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded); while (!g_workReady) Sleep(50); Sleep(600); const bool force = args.find(L"--force") != std::wstring::npos; if (!force) for (int i = 0; IdleSec() < 30; ++i) { if (i > 1200) { Log(L"never idle, test skipped"); PostMessageW(g_hwnd, WM_APP_CMD, CMD_QUIT, 0); return; } Sleep(500); }

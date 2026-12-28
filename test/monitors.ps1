@@ -53,7 +53,7 @@ if($parts -contains 'pins'){   # pinned on the primary monitor (2560 x 1440, wit
  $main=$all|?{ $_.l -eq 0 -and $_.t -eq 0 -and $_.r -eq 2560 -and $_.b -eq 1440 }; $far=$all|?{ $_.l -ne 0 }|select -First 1; if(!$main){ 'pins: the primary monitor has to be 2560 x 1440' } else {
  $a=Window $main 0; $b=Window $far 0; $made+=$a,$b; At $main; $p=Run; Start-Sleep 2; [M]::ClickTitle($a.MainWindowHandle); Start-Sleep -Milliseconds 300
  At $far; Open; [M]::Keys(49); Start-Sleep -Milliseconds 600; Check 'nothing is pinned yet' ([M]::Up()); Shut
- At $main; Open; foreach($d in 40,20,0){ $null=[M]::SetCursorPos(2402-$d,464+$d); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 400; [M]::Click(); Start-Sleep -Milliseconds 900; Check 'the click on the pin leaves the overview open' ([M]::Up()); Shut
+ At $main; Open; foreach($d in 40,20,0){ $null=[M]::SetCursorPos(2402-$d,440+$d); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 400; [M]::Click(); Start-Sleep -Milliseconds 900; Check 'the click on the pin leaves the overview open' ([M]::Up()); Shut
  [M]::ClickTitle($b.MainWindowHandle); Start-Sleep -Milliseconds 300; At $far; Open; Check 'on the other monitor' ([M]::Where() -eq (Name $far)); [M]::Keys(49); $shut=Until $false; Start-Sleep -Milliseconds 300; Check 'its key switches to it from there' ($shut -and [M]::GetForegroundWindow() -eq $a.MainWindowHandle); Quit $p; Close-Made } }
 if($parts -contains 'full'){   # a full-screen window keeps the overview off its own monitor only
  Add-Type -AssemblyName System.Windows.Forms; Set-Ini 'block_fullscreen = 2'; $p=Run; Start-Sleep 2
