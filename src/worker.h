@@ -228,15 +228,16 @@ static void WorkerMain() {
         bool ok = true; const int cur = std::clamp(dl.current, 0, n - 1);
         auto of = [&](int q) { std::vector<const WinInfo*> mine; for (auto& w : ws) if (w.here && (w.desk == q || w.desk < 0) && mine.size() < kMaxWins) mine.push_back(&w); return mine; };
         auto pinned = [&] { std::vector<const WinInfo*> ps; for (auto& a : pins) for (auto& w : ws) if (w.h == a.h) ps.push_back(&w); return ps; };
-        // The grid layout shows the windows themselves: they leave the desktop the moment it is known where they are. So that
+        // The grid layout and Alt+Tab show the windows themselves: they leave the desktop the moment it is known where they are. So that
         // comes first, with nothing drawn; then their pictures are asked for, those in front first; and their names come last.
+        // When Alt is let go of, the choice waits for that first list only. Alt+Tab has the names before the pictures: one looks for a window by them, and starting 20 captures took up to 0.8 s in a virtual machine.
         std::map<HWND, std::shared_ptr<WinCap>> early;
-        if (g_r.grid && !alt) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !g_r.iconTried; g_r.iconTried = true; }
+        if (g_r.grid) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !alt && !g_r.iconTried; if (icons) g_r.iconTried = true; }
             if (first && !(sync(cur, of(cur), true) && sync(kSetPin, pinned(), true))) continue;
-            // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
+            // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons. Alt+Tab leaves the picture behind as it is.
             if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}; auto cap = std::make_shared<WinCap>();
                 if (GetWindowRect(pm, &pr) && cap->Start(host, pm, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, 100)) { OffsetRect(&pr, -mon.left, -mon.top); std::lock_guard<std::mutex> l(g_r.setM); if (valid()) { g_r.iconCap = cap; g_r.iconAt = pr; g_r.poke = true; SetEvent(g_wake); } } }
-            if (first) for (auto& w : ws) if ((w.here || isPin(w.h)) && (w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, halves(w))) continue;
+            if (first && !alt) for (auto& w : ws) if ((w.here || isPin(w.h)) && (w.desk == cur || w.desk < 0) && !w.minimized && early.size() < kMaxWins) { auto cap = std::make_shared<WinCap>(); if (!cap->Start(host, w.h, g_r.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT, g_r.t.cardMs, halves(w))) continue;
                 early[w.h] = cap; std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) break; for (int q : {cur, (int)kSetPin}) for (auto& c : g_r.sets[q]) if (c->hwnd == w.h && !c->minimized && !c->cap) c->cap = cap; } }   // each is seen as soon as it is there
         for (int k = 0; k < n && ok; ++k) {   // the current desktop first, its cards are on show
             const int q = k == 0 ? cur : k <= cur ? k - 1 : k; ok = sync(q, of(q));
