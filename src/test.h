@@ -126,6 +126,7 @@ static void FindTest(FILE* o, const std::wstring& dir) {
     int hits = 0, shown = 0, all = 0; std::wstring q; for (int i = 0; i < 80; ++i) { state(hits, shown, all, q); if (all >= 2) break; Sleep(150); } fprintf(o, "%d windows to choose from\n", all);
     if (all < 2) { fprintf(o, "not enough windows on this desktop: %d desks, %d in the column, %d known\n", g_r.deskN, shown, (int)g_r.sets[g_r.curDesk].size()); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
     if (shown != all) { fprintf(o, "the column is not holding them all: %d of %d\n", shown, all); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
+    shot(L"F0-empty");
     std::wstring want, name; { std::lock_guard<std::mutex> l(g_r.setM); for (auto& c : g_r.NavList()) { std::wstring lo, ini; FindKeys(c->title, lo, ini); if (lo.size() > 3) { want = lo.substr(0, 3); name = c->title; break; } } }
     if (want.empty()) { fprintf(o, "no window with a name to look for\n"); Post(CMD_CLOSE); WaitVis(false, 4000); return; }
     fprintf(o, "typing %d letters, a window is named with %d\n", (int)want.size(), (int)name.size());

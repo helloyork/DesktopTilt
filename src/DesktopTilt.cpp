@@ -333,9 +333,10 @@ struct Renderer {
     // ---- drawing
     void Bind(ID3D11VertexShader* v, ID3D11PixelShader* p, ID3D11ShaderResourceView* s) { ctx->VSSetShader(v, nullptr, 0); ctx->PSSetShader(p, nullptr, 0); ctx->PSSetShaderResources(0, 1, &s); }
     void SetCB(const CB& k) { D3D11_MAPPED_SUBRESOURCE m; if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &k, sizeof k); ctx->Unmap(cb.Get(), 0); } }
+    float roof = 0;   // while the cards are drawn: how much of the field of the search is there. As much of what reaches up to it is gone
     CB Base(const Plane& p, float x, float y, float hw, float hh, float r, float pad, int mode) {
         CB k{}; memcpy(k.A, p.a, 16); memcpy(k.B, p.b, 16); memcpy(k.D, p.c, 16); k.rect[0] = x; k.rect[1] = y; k.rect[2] = hw; k.rect[3] = hh; k.uvx[0] = k.uvx[1] = 1;
-        k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1; k.prm[0] = r; k.prm[1] = pad; k.prm[2] = (float)mode; k.scr[0] = white; k.scr[1] = (float)W; k.scr[2] = (float)H; return k;
+        k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1; k.prm[0] = r; k.prm[1] = pad; k.prm[2] = (float)mode; k.scr[0] = white; k.scr[1] = (float)W; k.scr[2] = (float)H; k.clr[1] = roof; k.clr[2] = (kRoof - 14) * S; k.clr[3] = kRoof * S; return k;
     }
     void Quad(const CB& k, ID3D11ShaderResourceView* s) { if (k.col[3] <= .001f) return; SetCB(k); ctx->PSSetShaderResources(0, 1, &s); ctx->Draw(4, 0); }
     void Shadow(const Plane& p, float x, float y, float hw, float hh, float r, float blur, float dy, float a) { CB k = Base(p, x, y + dy, hw, hh, std::min(r + blur * .5f, std::min(hw, hh)), blur, 2); k.prm[3] = blur; k.col[3] = a; Quad(k, nullptr); }
@@ -371,13 +372,17 @@ struct Renderer {
         for (int i = 0; i < 4; ++i) { CB k{}; const float st = i < 2 ? 1.f : 2.2f; k.uvx[i & 1] = st / (i & 1 ? 90.f : 160.f); k.prm[0] = i ? 0 : std::log2(W / 160.f); k.scr[0] = white; SetCB(k);
             ctx->PSSetShaderResources(0, 1, &none); ID3D11RenderTargetView* r = blurR[(i & 1) ? 0 : 1].Get(); ctx->OMSetRenderTargets(1, &r, nullptr); Bind(vsFull.Get(), psBlur.Get(), i ? blurS[(i & 1) ? 1 : 0].Get() : deskSrv.Get()); ctx->Draw(3, 0); }
     }
-    Pose PoseA() const { return MakePose(t.aX, t.aY, t.aS, t.aYaw, 0, (float)W, (float)H, D); }
+    Pose PoseA() const {
+        Pose p = MakePose(t.aX, t.aY, t.aS, t.aYaw, 0, (float)W, (float)H, D); if (!Seeking()) return p;
+        const Plane pl = MakePlane(p, (float)W, (float)H, D); float down = 0; for (const float x : {-W * .5f, W * .5f}) { const float w = pl.a[3] + pl.b[3] * x; down = std::max(down, (kRoof * S - H * .5f) * w - p.y + H * .5f); } p.y += down; return p;   // one that is set to be large or high up stays clear of the field of the search
+    }
     Pose PoseB() const { return MakePose(t.bX, t.bY, t.bS, t.bYaw, 0, (float)W, (float)H, D); }
     Pose ColPose() const { return MakePose(t.colX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
     Pose PinPose() const { return MakePose(t.pinX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
     Plane ColPlane() const { return MakePlane(ColPose(), (float)W, (float)H, D); }
     Plane PinPlane() const { return MakePlane(PinPose(), (float)W, (float)H, D); }
-    Pose PoseG() const { return MakePose(.5f, .5f, g_altView ? 1.f : t.gScale, 0, 0, (float)W, (float)H, D); }   // the grid layout: straight back
+    Pose PoseG() const { return MakePose(.5f, .5f, GridScale(), 0, 0, (float)W, (float)H, D); }   // the grid layout: straight back
+    float GridScale() const { return g_altView ? 1.f : Seeking() ? std::min(t.gScale, 1 - 2 * kRoof / 1440) : t.gScale; }
     Pose DeskPose() const { return Lerp(Lerp(PoseA(), PoseB(), layoutS.x), PoseG(), gridS.x); }   // where the desktop stands while the view is up
     Pose RowPose() const { return Lerp(MakePose(t.aX, t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
     Plane RowPlane() const { return MakePlane(RowPose(), (float)W, (float)H, D); }   // under the desktop; in the grid layout in the middle and upright
@@ -476,7 +481,7 @@ struct Renderer {
         for (int i = 0; i < n; ++i) { Card& c = *v[i]; c.gi = i; const SpreadBox& o = spots[at[i]]; c.gx.target = o.x; c.gy.target = o.y; c.gw.target = o.w; if (!c.gplaced) { c.gx.Snap(); c.gy.Snap(); c.gw.Snap(); c.gplaced = true; } }
         return true;
     }
-    struct Room { float w, top, h; }; Room GridRoom() const { const float top = -H * .5f + (Seeking() ? 92 : 56) * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S); return {W - 180 * S, top, std::max(bot - top, 200 * S)}; }   // between the top of the screen, or the field of the search, and the desktops
+    struct Room { float w, top, h; }; Room GridRoom() const { const float top = -H * .5f + (Seeking() ? kRoof : 56) * S, bot = std::min(H * .5f - 60 * S, (t.rowY - .5f) * H - TileH() - 44 * S); return {W - 180 * S, top, std::max(bot - top, 200 * S)}; }   // between the top of the screen, or the field of the search, and the desktops
     void Rows(const std::vector<std::shared_ptr<Card>>& v, float& gMax, Spring& gscroll, bool first) {   // setM held. gMax, gscroll: of these rows
         const int n = (int)v.size(); if (!n) { gMax = 0; gscroll.target = 0; return; } std::vector<float> a(n); float sum = 0; for (int i = 0; i < n; ++i) sum += a[i] = Shape(*v[i]);
         const float lh = LabH(), gx = t.gGap * S, gy = t.gGap * .6f * S; const Room room = g_altView ? Room{W * .8f, -H * .34f, std::max(H * .68f, 200 * S)} : GridRoom(); const float aw = room.w, top = room.top, ah = room.h, bot = top + ah;
@@ -713,7 +718,7 @@ struct Renderer {
         // the desktop
         const float p = main.x, pc = std::clamp(p, 0.f, 1.f); const Pose ps = Lerp(Pose{}, DeskPose(), p); const Plane pl = MakePlane(ps, (float)W, (float)H, D);
         const bool plain = g_altView && !t.altBack;   // the desktop stays as it is
-        const float size = t.aS + (t.gScale - t.aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
+        const float size = t.aS + (GridScale() - t.aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
         const float hw = W * .5f, hh = H * .5f, rad = plain ? 0.f : t.radius * S * Smooth(0, .5f, pc) / std::max(.3f, size);
         Shadow(pl, 0, 0, hw, hh, rad, 120 * S, 34 * S * pc, t.shadow * Smooth(0, .4f, pc));
         if (soft < .999f) for (int i = 0; i < deskN; ++i) {
@@ -747,8 +752,8 @@ struct Renderer {
         cards.insert(cards.end(), wide.begin(), wide.end()); std::stable_partition(cards.begin(), cards.end(), [&](auto& k) { return !OnTop(*k.second); });
         auto grow = [&](const Card& c) { return (1 + .022f * c.hover.x * (c.gn > 1 && !c.pinned ? c.stk.x : 1)) * (1 - kStackLess * std::min(c.si, 2) * c.stk.x); };   // not in one that is spread out: it would lie over its neighbour
         std::vector<CB> rings;   // around what is to be seen of a card, so over the one that covers the rest of it
-        for (size_t n = 0; n < cards.size(); ++n) { const int q = cards[n].first; Card* c = cards[n].second;
-            Plane cp = c->pin ? pinP : colP; float a = std::clamp(c->in.x * 1.5f, 0.f, 1.f) * vis * tilt * (1 - .6f * c->dim.x); if (a <= .001f) continue; float y = c->pos.x - scroll[q].x; const float lim = t.colH * S * .5f;
+        for (size_t n = 0; n < cards.size(); ++n) { const int q = cards[n].first; Card* c = cards[n].second; roof = c->carry ? 0 : BarIn();
+            Plane cp = c->pin ? pinP : colP; float a = std::clamp(c->in.x * 1.5f, 0.f, 1.f) * vis * tilt * (1 - .6f * c->dim.x); if (a <= .001f) continue; float y = c->pos.x - scroll[q].x; const float lim = ColH() * S * .5f;
             a *= (c->carry ? 1 : Smooth(lim + 60 * S, lim - 10 * S, std::fabs(y) + c->h * .5f - c->h * .35f)) * (c->si > 2 ? 1 - c->stk.x : 1); if (a <= .001f) continue;
             float x = ((1 - c->in.x) * (c->pinned ? -.8f : c->pin ? .5f : 1) + gs) * t.slide * S + c->ox.x, g = grow(*c), size = 1, whole = a;   // whole: for its picture, which is what is left when it has landed on a desktop
             if (c->carry) { const Held p = Hold(*c, c->pin ? PinPose() : ColPose(), x, y, c->tw > 0 ? c->tw : c->w, c->ty); cp = p.pl; x = p.x; y = p.y; g *= size = p.g; whole = a *= p.a; a *= 1 - Smooth(.3f, .9f, p.fly); }
@@ -778,10 +783,10 @@ struct Renderer {
             if (c->stuck) around(2 * S, 3 * S, 1, .42f, .03f, a);   // asked to close, but it wants something first
             const bool sel = c == selCard.get() || Chosen(*c); if (sel) around(3 * S, 3.5f * S, .30f, .62f, 1, a);
         }
-        for (auto& k : rings) Quad(k, nullptr);
+        for (auto& k : rings) Quad(k, nullptr); roof = BarIn();
         const bool two = lv.x > .01f; if (u > .0005f) DrawGrid(ps, u, two ? 0 : 2); Bar(gMax, gscroll, u);
         if (two && u > .0005f) { Veil(bb.Get(), r, std::clamp(lv.x, 0.f, 1.f)); DrawGrid(ps, u, 1); Bar(lMax, lscroll, u * lv.x); }
-        if (!carries.empty() && u > .0005f) DrawGrid(ps, u, 3);
+        roof = 0; if (!carries.empty() && u > .0005f) DrawGrid(ps, u, 3);
     }
     struct Btn { float x, y, h; };   // centre, relative to the card, and half size
     void Bar(float gMax, const Spring& gscroll, float u) {
@@ -806,7 +811,7 @@ struct Renderer {
     bool HitCard(float mx, float my, int& set, std::shared_ptr<Card>& c, int& part) {
         if (OnBar(mx, my)) return false; if (grid) return !layout && gridS.x > .5f && main.x > .5f && HitGrid(mx, my, set, c, part);
         for (int k = 0; k < (layout ? 1 : 2); ++k) {
-            set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > t.colH * S * .5f + 20) continue;
+            set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > ColH() * S * .5f + 20) continue;
             for (auto& q : sets[set]) { const float dy = y - (q->pos.x - scroll[set].x);
                 if (q->pinned || q->carry || !q->hit || q->in.x <= .5f || std::fabs(dy) >= q->h * .5f) continue;
                 const bool many = q->gn > 1, out = many && q->stk.target < .5f; if (many && !out && q->si) continue; const float at = q->ox.target, l = at - q->w * .5f - (many && !out ? 26 * S : 0), r = out && q->si ? at - q->w * .5f + q->vis : at + q->w * .5f; if (x <= l || x >= r) continue;   // of each card in a stack that is spread out, what is to be seen of it
@@ -814,7 +819,9 @@ struct Renderer {
         }
         return false;
     }
-    float MaxScroll(int q) const { float m = 0; for (auto& k : sets[q]) if (!k->pinned && k->hit) m = std::max(m, k->y + k->h * .5f - t.colH * S * .5f); return m > 1 ? m : 0; }
+    // The height of the columns, at a height of 1440. With the field of the search at the top they end below it, also at their right edge, which comes closer.
+    float ColH() const { const float d = t.eye * W; return Seeking() && d > 0 ? std::min(t.colH, (1440 - 2 * kRoof) * (1 - t.colW * .5f * S * std::fabs(std::sin(t.colYaw * 3.14159265f / 180)) / d)) : t.colH; }
+    float MaxScroll(int q) const { float m = 0; for (auto& k : sets[q]) if (!k->pinned && k->hit) m = std::max(m, k->y + k->h * .5f - ColH() * S * .5f); return m > 1 ? m : 0; }
 
     // ---- the search (keyboard = search, shell.h)
     // What is typed is looked for in the titles of the windows of this desktop and of the pinned ones (find.h). The ones that have it stay,
@@ -833,7 +840,7 @@ struct Renderer {
     void Search() {   // setM held: what is looked for has changed
         needle = Plain(query); level.clear(); fan.clear(); navQ.clear(); pickPend = false; navWin = nullptr; navAt = -1; findNew = !needle.empty(); spotDesk = -1; dirty = barDirty = true;   // spotDesk: arranged by place, each goes near its own place again, not near where the last letter left it
         for (int q = 0; q <= kSetPin; ++q) { if (q == kSetB) continue; for (auto& c : sets[q]) { const bool away = !c->hit; Rate(*c); if (away && c->hit && c->in.x < .02f) c->gplaced = false; }
-            Stack(sets[q], t.group); LayoutSet(sets[q], S, t.colH, q == kSetPin ? kPinGap : t.colGap); scroll[q].target = std::clamp(scroll[q].target, 0.f, MaxScroll(q)); }
+            Stack(sets[q], t.group); LayoutSet(sets[q], S, ColH(), q == kSetPin ? kPinGap : t.colGap); scroll[q].target = std::clamp(scroll[q].target, 0.f, MaxScroll(q)); }
     }
     std::shared_ptr<Card> Best() {   // setM held. Among equals the one used last, but the window one comes from only if there is no other
         const auto v = NavList(); int best = 0; for (auto& c : v) best = std::max(best, c->hit); if (!best) return nullptr; const HWND cur = Recent::Root(InFront()); std::shared_ptr<Card> any;
@@ -862,12 +869,14 @@ struct Renderer {
         }
         findBar = barP.End(k);
     }
-    // The field is at the top of the screen in all layouts, in the middle. The grid leaves room for it (GridRoom).
-    static constexpr float kBarY = 50, kBarW = 360, kBarH = 26;   // from the top to its middle, and half its size, at a height of 1440
+    // The field is at the top of the screen in all layouts, in the middle, and nothing lies under it: the desktop (PoseA, GridScale), the
+    // columns (ColH) and the grid (GridRoom) begin below kRoof, and what is scrolled further up fades out there (roof).
+    static constexpr float kBarY = 50, kBarW = 360, kBarH = 26, kRoof = 92;   // from the top to its middle, half its size, and from the top to all else, at a height of 1440
+    float BarIn() const { return findS.x * Smooth(.4f, .85f, main.x); }   // it comes once the desktop has made room
     bool OnBar(float mx, float my) const { return Seeking() && !layout && std::fabs(mx - W * .5f) < kBarW * S && std::fabs(my - kBarY * S) < kBarH * S; }   // a click there does nothing
     void DrawFind() {   // over all but the pointer
         if (findS.x <= .002f || Landed()) return; if (barDirty) BuildBar(); if (!findBar.srv) return;
-        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = findS.x * Smooth(.02f, .35f, main.x) * (1 - .3f * (1 - findA.x));   // dimmed until something is typed
+        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = BarIn() * (1 - .3f * (1 - findA.x));   // dimmed until something is typed
         Shadow(sp, 0, y0 + 3 * S, hw0, hh0, hh0, 34 * S, 12 * S, .30f * a0);
         CB k = Base(sp, 0, y0, hw0, hh0, 0, 0, 8); k.col[3] = a0; Quad(k, findBar.srv.Get());
     }
@@ -898,7 +907,7 @@ struct Renderer {
     }
     void ByKey() { byKey = true; dirty = true; if (GetCursorPos(&keyAt)) { keyAt.x -= od.DesktopCoordinates.left; keyAt.y -= od.DesktopCoordinates.top; } }
     void Take(const Card& c, int at) {   // it is the chosen one now, and scrolled to where it is to be seen
-        ByKey(); navAt = at; navWin = c.hwnd; navPin = c.pin; const int q = navPin ? kSetPin : curDesk; const float lim = t.colH * S * .5f, top = c.y - c.h * .5f, bot = c.y + c.h * .5f; float& s = scroll[q].target; if (top - s < -lim) s = top + lim; if (bot - s > lim) s = bot - lim; s = std::clamp(s, 0.f, MaxScroll(q)); Reveal(c); dirty = true;
+        ByKey(); navAt = at; navWin = c.hwnd; navPin = c.pin; const int q = navPin ? kSetPin : curDesk; const float lim = ColH() * S * .5f, top = c.y - c.h * .5f, bot = c.y + c.h * .5f; float& s = scroll[q].target; if (top - s < -lim) s = top + lim; if (bot - s > lim) s = bot - lim; s = std::clamp(s, 0.f, MaxScroll(q)); Reveal(c); dirty = true;
     }
     // In the tilt layout, left and right: along the windows of a stack, which is spread out to the left; past the last of them, or from
     // a card by itself, to the pinned column on the left of it, and back. No further than that: this never changes the desktop.

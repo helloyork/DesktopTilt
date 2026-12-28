@@ -191,7 +191,7 @@ static void WorkerMain() {
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
         auto sync = [&](int q, const std::vector<const WinInfo*>& mine, bool bare = false) {
             CardSet old; bool fresh; float h; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; h = g_r.setH[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
-            if (fresh && q != kSetPin && (old.empty() || h <= 0)) { std::set<std::wstring> one; int k = 0; for (auto* w : mine) if (!isPin(w->h) && (w->app.empty() || one.insert(w->app).second)) ++k; const float m = std::max(1.f, (float)k); h = std::clamp((g_r.t.colH - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
+            if (fresh && q != kSetPin && (old.empty() || h <= 0)) { std::set<std::wstring> one; int k = 0; for (auto* w : mine) if (!isPin(w->h) && (w->app.empty() || one.insert(w->app).second)) ++k; const float m = std::max(1.f, (float)k); h = std::clamp((g_r.ColH() - (m - 1) * gap) / m, 200.f, 262.f); }   // kept until the view closes
             Tex lab, wall; if (fresh && q != kSetPin) { lab = cp.Label(dl.d[q].name.empty() ? TR(L"桌面 ", L"Desktop ") + std::to_wstring(q + 1) : dl.d[q].name, g_r.t.TileW(n)); wall = wp.Get(dl.d[q].wallpaper); }
             std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, h, bare); }
 
@@ -207,7 +207,7 @@ static void WorkerMain() {
             for (size_t i = 0; i < mine.size(); ++i) { Card& c = *now[i]; const WinInfo& w = *mine[i]; const bool pd = q != kSetPin && isPin(w.h); if (pd != c.pinned) { c.pinned = pd; change = true; } if (!EqualRect(&c.rect, &w.r) || c.maximized != w.maximized || c.z != (int)i) { c.rect = w.r; c.maximized = w.maximized; c.z = (int)i; if (q < kMaxDesks) g_r.pic[q].stale = true; } c.desk = w.desk; if (c.app != w.app) { c.app = w.app; change = true; } }
             for (auto& c : v) if (c->closeAt && !c->stuck && NowMs() - c->closeAt > 2500) { c->stuck = true; c->closeAt = 0; change = true; }
             if (alt) { CardSet ordered = now; for (auto& c : v) if (c->missing) ordered.push_back(c); if (ordered != v) change = true; v = std::move(ordered); }
-            for (auto& c : v) g_r.Rate(*c); Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? kPinGap : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
+            for (auto& c : v) g_r.Rate(*c); Stack(v, stacks); LayoutSet(v, S, g_r.ColH(), q == kSetPin ? kPinGap : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
             if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; g_r.setH[q] = h; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
         };
