@@ -27,11 +27,14 @@
 // vdprobe search     keyboard = search, which it writes to the settings file and takes back: typing finds a window, in both layouts, nothing of it gets
 //                    to the window in front, and the keys that are left for the view; 2560x1440, default settings with the stacks (Deploy -Keys
 //                    -Groups), layout = tilt, two desktops or more, no window pinned. As administrator (admin.ps1) the hook does not get the keys, only the hotkeys do
+// vdprobe screen     the tilt layout with the real mouse on a screen of any shape, such as a monitor on its side: cards, the pinned column, the
+//                    desktops, a drag, the search, Alt+Tab. As many desktops as there are ("make", "keep"), two or more; default settings (Deploy -Keys)
 // vdprobe demo       a tour with smooth mouse movement, to be recorded (2560x1440, three desktops)
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second; "child R own" says it is of
 //                    a program of its own, so it does not lie in one stack with the others; "child R 1200" opens it that many ms later
 #include "../src/cards.h"
 #include "../src/vdesk.h"
+#include "../src/narrow.h"
 #include <shobjidl_core.h>
 #include <thread>
 #pragma comment(lib, "d2d1.lib")
@@ -518,6 +521,36 @@ static int Taskbar(VDesk& v, bool shot) {
     }
     AutoHide(hid); printf("%d failed\n", bad); return bad;
 }
+// A screen of any shape: where things are comes from narrow.h, as in the program.
+static int Screen(VDesk& v) {
+    const float W = (float)GetSystemMetrics(SM_CXSCREEN), H = (float)GetSystemMetrics(SM_CYSCREEN), S = H / 1440, U = W / S, D = 1.15f * W; DeskList l; v.List(l); const int n = (int)l.d.size(); printf("      %.0f x %.0f, %d desktops\n", W, H, n); if (n < 2) { printf("needs two desktops\n"); return 1; }
+    auto places = [&](bool roof) { Places p{1.15f, .66f, .39f, 12, 440, .872f, 1200, 20, 180, .743f, .885f, 224}; p.Fit(U, roof ? 92.f : 0.f); return p; }; const Places at = places(false);
+    auto seen = [&](const Pose& ps, float x, float y) { const Plane p = MakePlane(ps, W, H, D); float c[4]; for (int i = 0; i < 4; ++i) c[i] = p.a[i] + p.b[i] * x * S + p.c[i] * y * S; return POINT{(LONG)((c[0] / c[3] + 1) / 2 * W), (LONG)((1 - c[1] / c[3]) / 2 * H)}; };
+    const float ch = 56 + std::round((at.colW - 20) * 9 / 16), ps = 34 + std::round((at.pinW - 14) * 9 / 16) + 7;
+    auto slot = [&](int i, int k, float h, float gap) { const float total = k * (h + gap) - gap; return (total > at.colH ? -at.colH / 2 : -total / 2) + h / 2 + i * (h + gap); };
+    auto card = [&](int i, int k, float x, float y) { return seen(MakePose(at.colX, at.colY, 1, -20, 0, W, H, D), x, slot(i, k, ch, 22) + y); }; auto pin = [&](float x, float y) { return seen(MakePose(at.pinX, at.colY, 1, -20, 0, W, H, D), x, y); };
+    auto tileW = [&](int k) { const bool plus = k < 8; return std::max(24.f, std::min(at.rowW, (at.rowSpan - 28 * (plus ? k + 1 : k - 1) - (plus ? 112 : 0)) / k)); }; auto tile = [&](int i, int k, float side = 0) { const float w = tileW(k); return seen(MakePose(at.rowX, .885f, 1, 0, 14, W, H, D), (i - 1 - (k - 1) * .5f) * (w + 28) + side * w * .5f, 0); };
+    ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)); auto on = [&](HWND h) { DeskList d; GUID id{}; if (v.List(d) && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (size_t i = 0; i < d.d.size(); ++i) if (d.d[i].id == id) return (int)i + 1; return 0; }; auto now = [&] { DeskList d; return v.List(d) ? d.current + 1 : 0; };
+    int bad = 0; auto check = [&](const char* w, bool ok) { printf("%s: %s (view %s, on desktop %d, foreground %ls)\n", ok ? "ok  " : "FAIL", w, Up() ? "up" : "down", now(), Cls(GetForegroundWindow())); bad += !ok; fflush(stdout); }; auto inside = [&](POINT p) { return p.x >= 0 && p.x < W && p.y >= 0 && p.y < H; };
+    v.Switch(l.d[0].id); Sleep(800); for (const wchar_t* c : {L"S own", L"G own", L"R own"}) { Spawn(c); Sleep(900); } const HWND R = FindWindowW(L"VdRed", nullptr), G = FindWindowW(L"VdGreen", nullptr), T = FindWindowW(L"VdStubborn", nullptr);
+    std::vector<HWND> others; auto alone = [&] { for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (w.h != R && w.h != G && w.h != T && !Cloak(w.h)) { others.push_back(w.h); ShowWindow(w.h, SW_HIDE); Sleep(100); } };
+    std::vector<HWND> L; auto list = [&](HWND without = nullptr) { L.clear(); for (auto& w : ListWindows(0, [](HWND) { return 0; })) if (!Cloak(w.h) && w.h != without) L.push_back(w.h); }; auto place = [&](HWND h) { return (int)(std::find(L.begin(), L.end(), h) - L.begin()); };
+    auto tap = [](WORD k) { Keys({k}); Sleep(200); }; auto open = [&](HWND without = nullptr) { alone(); Front(T); Front(G); Front(R); list(without); SetCursorPos((int)W / 3, 6); Keys({VK_LWIN, VK_TAB}); const bool u = Until(true, 2000); Sleep(1500); return u; }; auto shut = [&] { if (Up()) { tap(VK_ESCAPE); Until(false, 2500); } Sleep(400); }; auto done = [&](HWND w) { const bool d = Until(false, 3000); Sleep(400); return d && GetForegroundWindow() == w; };
+    auto hold = [](const char* n) { if (!GetEnvironmentVariableW(L"VDHOLD", nullptr, 0)) return; const std::string f = std::string("hold.") + n; FILE* o = nullptr; if (!fopen_s(&o, f.c_str(), "w") && o) fclose(o); for (int i = 0; i < 150 && GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(100); DeleteFileA(f.c_str()); };
+    auto click = [](POINT p) { SetCursorPos(p.x - 4, p.y); Sleep(100); Click(p.x, p.y); }; const float half = at.colW / 2, ph = at.pinW / 2;
+    if (U < Places::kWide) { bool in = inside(card(0, 1, half, -ch / 2)) && inside(card(0, 1, half, ch / 2)) && inside(pin(-ph, 0)); for (int i = 1; i <= n; ++i) in &= inside(tile(i, n, -1)) && inside(tile(i, n, 1)); check("all of it is inside the screen", in); }
+    check("opens", open()); hold("open"); click(card(place(G), (int)L.size(), half - 10, ch / 2 - 20)); check("a click at the right end of a card: that window", done(G));
+    open(); click(card(place(T), (int)L.size(), 12 - half, ch / 2 - 20)); check("at the left end: that one", done(T));
+    open(); { const POINT p = tile(n, n); SetCursorPos(p.x, p.y); Sleep(500); hold("row"); click(p); } Sleep(1500); check("the last desktop", Up() && now() == n); click(tile(1, n)); Sleep(1500); check("and the first one", Up() && now() == 1); shut();
+    open(); click(card(place(G), (int)L.size(), half - 61, 22 - ch / 2)); Sleep(1200); check("the pin leaves the view open", Up() && IsWindow(G)); SetCursorPos((int)W / 3, 6); Sleep(500); hold("pinned"); click(pin(ph - 8, ps / 2 - 12)); check("a click on the pinned card: that window", done(G));
+    open(G); click(card(place(T), (int)L.size(), 0, 20)); check("the column has closed up", done(T)); open(G); click(pin(ph - 43, 17 - ps / 2)); Sleep(1000); check("not pinned any more", Up()); shut(); Sleep(300);
+    { open(); const POINT a = card(place(R), (int)L.size(), 0, 30), b = tile(2, n); SetCursorPos(a.x, a.y); Sleep(300); Button(MOUSEEVENTF_LEFTDOWN); Sleep(60); Glide(b.x, b.y, 600); Sleep(400); hold("drag"); Button(MOUSEEVENTF_LEFTUP); Sleep(1200); check("dragged onto the second desktop: it is there", Up() && on(R) == 2 && on(G) == 1 && now() == 1); shut();
+      v.Switch(l.d[1].id); Sleep(1000); alone(); Front(R); Keys({VK_LWIN, VK_TAB}); Until(true, 2000); Sleep(1500); const POINT c = card(0, 1, 0, 30), d = tile(1, n); SetCursorPos(c.x, c.y); Sleep(300); Button(MOUSEEVENTF_LEFTDOWN); Sleep(60); Glide(d.x, d.y, 600); Sleep(300); Button(MOUSEEVENTF_LEFTUP); Sleep(1200); check("and back to the first", Up() && on(R) == 1); shut(); v.Switch(l.d[0].id); Sleep(1000); }
+    open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1800); hold("grid"); check("Win+Shift: the grid layout", Up() && LayoutInFile() == "grid"); { const Pose r = MakePose(.5f, .885f, 1, 0, 0, W, H, D); const POINT p = seen(r, (n - 1) * .5f * (tileW(n) + 28), 0); click(p); } Sleep(1500); check("the last desktop there", Up() && now() == n); shut(); v.Switch(l.d[0].id); Sleep(1000); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); check("back to the tilt layout", LayoutInFile() == "tilt"); shut();
+    ToFile("keyboard", "search"); Sleep(1300); SetWindowTextW(G, L"Budget Review"); check("search first: opens", open()); hold("search"); for (const char* t = "budget"; *t; ++t) { Keys({(WORD)toupper(*t)}); Sleep(60); } Sleep(700); hold("found"); { const Places q = places(true); const POINT p = seen(MakePose(q.colX, q.colY, 1, -20, 0, W, H, D), half - 10, 20); click(p); } check("typed, and the one card that is left clicked", done(G)); ToFile("keyboard", "navigate"); Sleep(1300);
+    ToFile("take_alt_tab", "1"); Sleep(1300); Front(T); Front(G); Front(R); { auto key = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); }; key(VK_MENU, false); key(VK_TAB, false); key(VK_TAB, true); const bool u = Until(true, 2000); Sleep(1000); hold("alt"); key(VK_MENU, true); check("Alt+Tab: the window used before", u && done(G)); } ToFile("take_alt_tab", "0"); Sleep(1300);
+    for (HWND h : {R, G, T}) { DWORD pid; GetWindowThreadProcessId(h, &pid); if (HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, pid)) { TerminateProcess(p, 0); CloseHandle(p); } } for (HWND h : others) ShowWindow(h, SW_SHOWNA); printf("%d failed\n", bad); return bad;
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--capture")) return CaptureMain(wcsstr(GetCommandLineW(), L"--capture"));
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); const int late = argc > 3 ? _wtoi(argv[3]) : 0; if (argc > 3 && !late) g_own = argv[3]; if (argc > 2) { g_stubborn = argv[2][0] == L'S'; g_full = argv[2][0] == L'F'; } if (argc > 2 && !wcscmp(argv[1], L"child")) { if (late) Sleep(late); return Child(argv[2][0] == L'R', argv[2][0] == L'D'); }
@@ -542,6 +575,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"leave")) return Leave();
     if (argc > 1 && !wcscmp(argv[1], L"grid")) return Grid(v);
     if (argc > 1 && !wcscmp(argv[1], L"place")) return Place(v);
+    if (argc > 1 && !wcscmp(argv[1], L"screen")) return Screen(v);
     if (argc > 1 && !wcscmp(argv[1], L"other")) return Other();
     if (argc > 1 && !wcscmp(argv[1], L"groups")) return Groups(v, argc > 2 ? argv[2] : L"");
     if (argc > 1 && !wcscmp(argv[1], L"drag")) return Drag(v, argc > 2 ? argv[2] : L"");
