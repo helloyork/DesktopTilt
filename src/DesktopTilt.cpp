@@ -112,7 +112,10 @@ struct Tune {
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
     // under the window cards; the desktops are centred, so the same is free on the left.
     Places At(float U, float roof = 0) const { Places p{eye, aS, aX, aYaw, colW, colX, colH, colYaw, pinW, pinX, rowY, rowW}; p.Fit(U, roof); return p; }   // U: how wide the screen is, at a height of 1440
-    float TileW(int n, float U) const { const bool plus = n < kMaxDesks; const Places p = At(U); return std::max(24.f, std::min(p.rowW, (p.rowSpan - rowGap * (plus ? n + 1 : n - 1) - (plus ? 4 * kPlusHalf : 0)) / n)); }
+    static_assert(Places::kPlus == 4 * kPlusHalf);
+    float TileW(int n, float U) const { return At(U).Tile(U, n, n < kMaxDesks, rowGap); }
+    float RowGap(int n, float U) const { return At(U).Gap(U, n, n < kMaxDesks, rowGap); }
+    float NameW(int n, float U) const { return At(U).Name(U, n, n < kMaxDesks, rowGap); }
 };
 
 // ---------------------------------------------------------------- per-frame statistics
@@ -396,10 +399,11 @@ struct Renderer {
     Pose RowPose() const { return Lerp(MakePose(At().rowX, t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
     Plane RowPlane() const { return MakePlane(RowPose(), (float)W, (float)H, D); }   // under the desktop; in the grid layout in the middle and upright
     float TileW() const { return t.TileW(deskN, W / S); }
-    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (TileW() + t.rowGap) * S; }
+    float RowGap() const { return t.RowGap(deskN, W / S); }
+    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (TileW() + RowGap()) * S; }
     float TileH() const { return TileW() * S * .5f * H / W; }   // half the height of a tile
     float PlusH() const { return std::min(kPlusHalf * S, TileH() * .8f); }
-    float PlusX() const { return TileX(deskN - 1) + (TileW() * .5f + t.rowGap) * S + PlusH(); }
+    float PlusX() const { return TileX(deskN - 1) + (TileW() * .5f + RowGap()) * S + PlusH(); }
     bool CanAdd() const { return canEdit && deskN < kMaxDesks; }
     void AimRow() { for (int i = 0; i < kMaxDesks; ++i) tileX[i].target = TileX(i); plusX.target = PlusX(); }
     void SnapRow() { AimRow(); for (auto& s : tileX) s.Snap(); plusX.Snap(); }
@@ -746,7 +750,7 @@ struct Renderer {
             const float x = tileX[i].x, y = (1 - in) * 90 * S, h = tileHover[i].x, g = 1 + .035f * h, w = tw * g, he = th * g, rr = 10 * S; const float act = std::clamp(1 - std::fabs(deskS.x - i), 0.f, 1.f);
             Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1); if (const float o = tileDrop[i].x; o > .01f) Ring(rp, x, y, w + 4 * S, he + 4 * S, rr + 4 * S, 4 * S, a * o);   // a window would go there
-            if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, tw, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
+            if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, t.NameW(deskN, W / S) * .5f * S, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
             if (canEdit && deskN > 1 && !drag && (h > .01f || tileShade[i].x > .01f) && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
                 const Btn b = TileButton(tw, th); const float v = a * h, bx = x + b.x * g, by = y + b.y * g, bh = b.h * g;
                 { CB k = Base(rp, x, y, w, he, rr, 2, 7); k.prm[3] = he * 1.7f; k.scr[3] = .3f; k.col[3] = a * tileShade[i].x; Quad(k, nullptr); }
