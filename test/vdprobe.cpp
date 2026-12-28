@@ -474,6 +474,10 @@ static int Search(VDesk& v) {
         order(); open(); type("bud"); SetWindowTextW(G, L"Something else"); Sleep(1000); tap(VK_RETURN); Sleep(400); check("its title changes: it is no longer found", Up()); SetWindowTextW(G, L"Budget Review"); Sleep(1000); tap(VK_RETURN); check("and is again", done(G));
     }
     { int no = 0; for (int i = 0; i < 40; ++i) { Front(R); SetCursorPos(300, 60); toggle(); Until(true, 2000); Sleep(250); type("bud"); tap(VK_RETURN); no += !done(G); } printf("      %d of 40 did not get to the window\n", no); check("bud, Enter, 40 times", !no); }
+    {   // Alt+Tab has its own keys, and no search
+        auto key = [](WORD k, bool up) { INPUT i{INPUT_KEYBOARD}; i.ki.wVk = k; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); }; ToFile("take_alt_tab", "1"); Sleep(1300); order(); key(VK_MENU, false); key(VK_TAB, false); key(VK_TAB, true); const bool u = Until(true, 2000); Sleep(900); key('Q', false); key('Q', true); Sleep(300); shot("alt"); const bool u2 = Up(); key(VK_MENU, true); check("Alt+Tab, Q: nothing is looked for, the window used before", u && u2 && done(G));
+        order(); open(); type("quick"); tap(VK_RETURN); check("and the search is there again after that", done(S)); ToFile("take_alt_tab", "0"); Sleep(1300);
+    }
     order(); open(); Keys({VK_LWIN, VK_SHIFT}); Sleep(1500); type("bud"); Sleep(900); { const POINT q = OnScreen(false, 440 / 2 - 61, -262 / 2 + 22), m = OnScreen(false, 0, 0); Glide(m.x, m.y, 100); Sleep(500); Click(q.x, q.y); Sleep(1000); } shot("pinned"); tap(VK_ESCAPE); Sleep(300); tap(VK_ESCAPE); check("tilt: the window that was found is pinned", done(R));
     open(); tap('1'); Sleep(700); check("1: typed", Up()); tap(VK_BACK); { INPUT i{INPUT_KEYBOARD}; auto k = [&](WORD c, bool up) { i.ki.wVk = c; i.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0; SendInput(1, &i, sizeof i); Sleep(40); }; k(VK_LWIN, false); k('1', false); k('1', true); k(VK_LWIN, true); } check("1 with Win kept down: the pinned window", done(G));
     printf("      %d keys got to the windows\n", got()); check("none of the keys got to a window", !got());
