@@ -17,6 +17,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 - **Windows of one app together**: they are stacked, with their number on the front one. In the tilt layout, point at a stack and it spreads out sideways, each card partly over the next; in the grid layout, click it and its windows line up by themselves in front of everything else, which goes out of focus. This can be turned off in Settings.
 - **Number keys for pinned windows**: pinned windows keep their order, and the first ten show their key, 1 to 9 and 0. Press it in the overview, or straight after Win+Tab with Win still down.
 - **Win+Tab as with Alt+Tab**: keep Win down, press Tab until the window you want is chosen, and let go.
+- **Alt+Tab, if you like**: turned on in Settings, Alt+Tab switches between the windows of the current desktop, on all displays and in the order they were last used, with live pictures. It is off at first, and Alt+Tab stays the one of Windows.
 - **Keyboard**: W, A, S and D move among the windows, Q and E change desktops, Tab or Space switches, Esc or Win goes back. Every key can be changed. Or set it to search, and type to find a window.
 - **Yours to adjust**: size, position, angle, spacing and timing of everything on the screen, with a preview button beside them. Changes save themselves and need no restart.
 
@@ -26,6 +27,7 @@ For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004
 |---|---|
 | Win+Tab, or Win+Shift+Q | Opens and closes the overview |
 | Win kept down, then Tab or Shift+Tab | Chooses the next or previous window; letting go of Win switches to it |
+| Alt+Tab, Alt+Shift+Tab (off at first) | Chooses the next or previous window, last used first; letting go of Alt switches to it. The arrow keys and the mouse choose, too, Space or Enter switches at once, Esc cancels |
 | W / S | Chooses the window above or below; a stack counts as one |
 | A / D | Chooses the window on the left or right; in the tilt layout, also within a stack that is spread out |
 | Q / E | Switches to the desktop on the left or right, in both layouts |
@@ -54,7 +56,7 @@ In **Settings**, **Shortcuts**, **Keyboard** can be changed from **Navigate** (a
 
 Keys you have changed for **Navigate** are kept for when you change back.
 
-The single keys belong to DesktopTilt only while the overview is open. To have Windows' own Task View back on Win+Tab, turn off **Open the overview with Win+Tab** in Settings.
+The single keys belong to DesktopTilt only while the overview is open. To have Windows' own Task View back on Win+Tab, turn off **Open the overview with Win+Tab** in Settings. Alt+Tab is left to Windows unless you turn on **Switch windows with Alt+Tab** there; its entrance animation, and the blurred and dimmed desktop behind it, can be turned off separately.
 
 ## Install
 
@@ -69,7 +71,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 ## Good to know
 
 - With several displays the overview is on one of them: the one with the mouse pointer, or always the main one if you choose so in Settings. The other displays stay as they are, and change desktops without an animation.
-- A game in exclusive full screen keeps Windows' own Win+Tab, because nothing can be shown over it.
+- A game in exclusive full screen keeps Windows' own Win+Tab and Alt+Tab, because nothing can be shown over it.
 - Screenshots and screen recordings by other programs don't show the overview. It hides itself from them, or it would see itself in the live picture.
 - Windows has no public way to switch virtual desktops, to add and remove them, or to move windows between them, so DesktopTilt uses an internal one. If an update of Windows changes it, only the current desktop is shown below until there is a new version; everything else goes on working.
 - DesktopTilt doesn't use the network.

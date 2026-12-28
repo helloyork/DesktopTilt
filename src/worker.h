@@ -181,9 +181,11 @@ static void WorkerMain() {
         auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get() || !EqualRect(&g_r.mon, &mon)) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device, the same monitor and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
         std::vector<Renderer::Pin> pins; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; auto& v = g_r.pins; v.erase(std::remove_if(v.begin(), v.end(), [](const Renderer::Pin& k) { DWORD pid = 0; return !IsWindow(k.h) || !GetWindowThreadProcessId(k.h, &pid) || pid != k.pid; }), v.end()); pins = v; }
         auto isPin = [&](HWND h) { return std::any_of(pins.begin(), pins.end(), [&](const Renderer::Pin& k) { return k.h == h; }); };
-        auto ws = ListWindows(dl.current, [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; }); const bool stacks = g_r.t.group;
+        const bool alt = g_altView; if (alt) pins.clear();
+        auto ws = ListWindows(dl.current, [&](HWND h) { if (alt) return dl.current; GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (int i = 0; i < n; ++i) if (dl.d[i].id == id) return i; return -1; }); const bool stacks = g_r.t.group && !alt;
+        if (alt) g_recent.Sort(ws);
         // As in Task View, the windows of this monitor; the pinned ones wherever they are. Places are counted from its corner.
-        { const HMONITOR here = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST); for (auto& w : ws) { w.here = MonitorFromWindow(w.h, MONITOR_DEFAULTTONEAREST) == here; OffsetRect(&w.r, -mon.left, -mon.top); } }
+        { const HMONITOR here = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST); for (auto& w : ws) { w.here = alt || MonitorFromWindow(w.h, MONITOR_DEFAULTTONEAREST) == here; OffsetRect(&w.r, -mon.left, -mon.top); } }
         if (stacks) { bool hurry; { std::lock_guard<std::mutex> l(g_r.setM); hurry = !g_r.setReady[std::clamp(dl.current, 0, n - 1)]; } name(ws, hurry); }
         auto known = [&](HWND h) { return std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); };
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
@@ -204,6 +206,7 @@ static void WorkerMain() {
             CardSet add; for (size_t i = 0; i < mine.size(); ++i) if (!used[i]) { add.push_back(now[i]); change = true; } v.insert(q == kSetPin ? v.end() : v.begin(), add.begin(), add.end());   // new windows are on top
             for (size_t i = 0; i < mine.size(); ++i) { Card& c = *now[i]; const WinInfo& w = *mine[i]; const bool pd = q != kSetPin && isPin(w.h); if (pd != c.pinned) { c.pinned = pd; change = true; } if (!EqualRect(&c.rect, &w.r) || c.maximized != w.maximized || c.z != (int)i) { c.rect = w.r; c.maximized = w.maximized; c.z = (int)i; if (q < kMaxDesks) g_r.pic[q].stale = true; } c.desk = w.desk; if (c.app != w.app) { c.app = w.app; change = true; } }
             for (auto& c : v) if (c->closeAt && !c->stuck && NowMs() - c->closeAt > 2500) { c->stuck = true; c->closeAt = 0; change = true; }
+            if (alt) { CardSet ordered = now; for (auto& c : v) if (c->missing) ordered.push_back(c); if (ordered != v) change = true; v = std::move(ordered); }
             for (auto& c : v) g_r.Rate(*c); Stack(v, stacks); LayoutSet(v, S, g_r.t.colH, q == kSetPin ? kPinGap : gap); g_r.sets[q] = v; auto& sc = g_r.scroll[q]; sc.target = std::clamp(sc.target, 0.f, g_r.MaxScroll(q));
             if (fresh) { g_r.setReady[q] = true; g_r.setGen[q] = gen; g_r.setH[q] = h; if (q != kSetPin) { g_r.label[q] = lab; g_r.wall[q] = wall; } }
             if (change) { if (q < kMaxDesks) g_r.pic[q].stale = true; g_r.poke = true; SetEvent(g_wake); } return true;
@@ -214,7 +217,7 @@ static void WorkerMain() {
         // The grid layout shows the windows themselves: they leave the desktop the moment it is known where they are. So that
         // comes first, with nothing drawn; then their pictures are asked for, those in front first; and their names come last.
         std::map<HWND, std::shared_ptr<WinCap>> early;
-        if (g_r.grid) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !g_r.iconTried; g_r.iconTried = true; }
+        if (g_r.grid && !alt) { bool first, icons; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) continue; first = !g_r.setReady[cur]; icons = !g_r.iconTried; g_r.iconTried = true; }
             if (first && !(sync(cur, of(cur), true) && sync(kSetPin, pinned(), true))) continue;
             // The desktop itself, for what the windows leave behind: the window that holds the wallpaper and the icons.
             if (icons) if (HWND pm = FindWindowW(L"Progman", nullptr)) { RECT pr{}; auto cap = std::make_shared<WinCap>();

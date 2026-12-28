@@ -165,6 +165,9 @@ static const NumItem kNums[] = {
 };
 struct SwitchItem { const char *key; Txt title, detail; };
 static const SwitchItem kSwitches[] = {
+    { "take_alt_tab", {L"使用 Alt+Tab 切换窗口", L"Switch windows with Alt+Tab"}, {L"在当前桌面快速切换窗口；关闭后保留系统 Alt+Tab", L"Switch windows on the current desktop; turn off for the Windows switcher"} },
+    { "alt_tab_entrance", {L"Alt+Tab 入场动画", L"Alt+Tab entrance animation"}, {L"关闭后，窗口直接显示；很快松开 Alt 时不显示界面", L"When this is off, the windows are there at once, and not at all if you let go of Alt quickly"} },
+    { "alt_tab_backdrop", {L"Alt+Tab 背景模糊和变暗", L"Blur and dim the desktop behind Alt+Tab"}, {L"关闭后，后面的桌面保持原样", L"When this is off, the desktop stays as it is"} },
     { "take_win_tab", {L"使用 Win+Tab 打开概览", L"Open the overview with Win+Tab"}, {L"关闭后，Win+Tab 将打开系统任务视图", L"When this is off, Win+Tab opens Task View in Windows"} },
     { "pin_digits", {L"用数字键切换到固定窗口", L"Switch to pinned windows with the number keys"}, {L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"} },
     { "group_windows", {L"聚合同一程序的窗口", L"Group windows of the same app"}, {L"倾斜布局中将鼠标移到卡片上展开，阵列布局中单击展开", L"Point at a group to spread it out in the tilt layout; select it in the grid layout"} },
@@ -289,14 +292,14 @@ struct Settings : Window {
     // ---- pages
     void Build() {
         SetLayout(new RootLayout()); nav = Add(new NavigationView()); toast = Add(new Toast()); nav->pane->style = PaneStyle::Fixed; nav->pane->ownToggle = false; nav->pane->openW = 184.0f;
-        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
+        { auto *s = Page(Glyph(L"\uE765"), TR(L"快捷键", L"Shortcuts")); Switch(s, "take_win_tab"); Switch(s, "take_alt_tab"); Switch(s, "alt_tab_entrance"); Switch(s, "alt_tab_backdrop"); KeyRow(s, "hotkey"); KeyRow(s, "hotkey_spare");
           s->Add(new Heading(TR(L"概览中的操作", L"In the overview")));
           { Row *r = Line(s, TR(L"键盘操作方式", L"Keyboard"), L""); auto *w = r->Set(new Segmented({ TR(L"导航优先", L"Navigate"), TR(L"搜索优先", L"Search") }, 0, [this](int i) { Set("keyboard", i ? "search" : "navigate"); }));   // a setting of its own: the keys below stay as they are, for when it is changed back
             Bind([w, r] { const bool q = Searching(); w->selected = q ? 1 : 0; r->detail = q ? TR(L"输入以查找窗口，方向键选择，[ 和 ] 切换桌面", L"Type to find a window; [ and ] change the desktop") : TR(L"使用下方的快捷键；选择“搜索优先”后可直接输入以查找窗口", L"Uses the shortcuts below; with Search, you type to find"); }); }
           for (const char *k : { "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right" }) KeyRow(s, k);
           { Row *r = Switch(s, "pin_digits"); Bind([r] { r->detail = Searching() ? TR(L"在概览中按住 Win 键，再按 1 到 9 和 0", L"Hold down Win in the overview and press 1 to 9 or 0") : TR(L"在概览中按 1 到 9 和 0，按住 Win 键时也可以", L"Press 1 to 9 or 0 in the overview, with or without Win held down"); }); }
           s->Add(new Heading(TR(L"按住 Win 键切换窗口", L"Switch windows while holding Win"))); KeyRow(s, "hold_next"); KeyRow(s, "hold_prev");
-          Reset(s, { "take_win_tab", "keyboard", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
+          Reset(s, { "take_win_tab", "take_alt_tab", "alt_tab_entrance", "alt_tab_backdrop", "keyboard", "pin_digits", "hotkey", "hotkey_spare", "key_up", "key_down", "key_choose", "key_leave", "key_left", "key_right", "key_desk_left", "key_desk_right", "hold_next", "hold_prev" }); }
         auto group = [&](ScrollView *s, const wchar_t *h, std::vector<const char *> k, std::vector<std::string> &all) { if (h) s->Add(new Heading(h)); for (auto x : k) { Number(s, x); all.push_back(x); } };
         { auto *s = Page(glyph::kColor, TR(L"外观", L"Appearance")); std::vector<std::string> all; Try(s);
           { Row *r = Line(s, TR(L"布局", L"Layout"), TR(L"在概览中单独按一下 Win+Shift 也可切换", L"Pressing Win+Shift by itself in the overview changes it, too")); auto *w = r->Set(new DropDown({ TR(L"倾斜：桌面退到一侧", L"Tilt: the desktop steps aside"), TR(L"阵列：窗口排到前面", L"Grid: the windows come forward") }, 0, [this](int i) { Set("layout", i ? "grid" : "tilt"); })); Bind([w] { w->selected = g_ini.Get("layout") == "grid" ? 1 : 0; }); all.push_back("layout"); }

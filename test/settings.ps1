@@ -37,7 +37,7 @@ try {
   Start-Process .\DesktopTiltSettings.exe '--check C:\r\check.txt' -Wait; gc check.txt -Encoding UTF8; Check 'tables, keys and file editing' ((gc check.txt -raw) -match '(?m)^0 failed')
   Start-Process .\DesktopTilt.exe; Start-Sleep 2; $id = (Tilt).Id
   if (!$rec) {   # what the released build must not do
-    $films = @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count; $c = (Start-Process .\DesktopTilt.exe --record -PassThru -Wait).ExitCode; $h = [N]::FindWindow('DesktopTilt.overlay', [NullString]::Value); foreach ($n in 11, 14, 15, 16) { $null = [N]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; foreach ($m in 6..9) { $null = [N]::PostMessage($h, 0x8000 + $m, [IntPtr]1, [IntPtr]::Zero) }; Start-Sleep 2   # the numbers that meant recording, or mean it in the special build
+    $films = @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count; $c = (Start-Process .\DesktopTilt.exe --record -PassThru -Wait).ExitCode; $h = [N]::FindWindow('DesktopTilt.overlay', [NullString]::Value); foreach ($n in 11, 14, 15, 16) { $null = [N]::PostMessage($h, 0x8003, [IntPtr]$n, [IntPtr]::Zero) }; foreach ($m in 6, 7, 9) { $null = [N]::PostMessage($h, 0x8000 + $m, [IntPtr]1, [IntPtr]::Zero) }; Start-Sleep 2   # the numbers that meant recording, or mean it in the special build. Not 8: that is Alt+Tab now, and opens the view
     Check '--record and its messages do nothing' ($c -eq 2 -and (Tilt).Id -eq $id -and !([N]::Up()) -and !(gc DesktopTilt.log | sls record) -and @(ls "$env:USERPROFILE\Videos\DesktopTilt" -ea 0).Count -eq $films) "$c $((Tilt).Id) $id"
   }
   # ---- keys
