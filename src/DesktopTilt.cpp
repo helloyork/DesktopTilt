@@ -10,6 +10,7 @@
 #include "spread.h"
 #include <array>
 #include <avrt.h>
+#include <intrin.h>
 #include <condition_variable>
 #include <d3dcompiler.h>
 #include <deque>
@@ -78,6 +79,31 @@ static struct { std::mutex m; std::deque<std::pair<bool, std::wstring>> q; } g_r
 static void RecordingEnded(bool ok, const std::wstring& file) { { std::lock_guard<std::mutex> l(g_recEnd.m); g_recEnd.q.push_back({ok, file}); } PostMessageW(g_hwnd, WM_APP_REC, 0, 0); }
 #endif
 
+// ---------------------------------------------------------------- virtual machine
+// In a virtual machine the display is usually an indirect one (a virtual display driver), and there a fresh desktop
+// duplication is lost right after its first (mouse-only) frame most of the time. There the program keeps one duplication
+// alive while idle ("hot standby"), retries a moment before giving up and falls back to a GDI still picture, so a
+// hotkey press opens the view at once. On a real PC none of this runs. "vm_standby" in the settings overrides the
+// detection: auto (default) / 1 = always on / 0 = always off.
+static bool InVM() {
+    static const bool inVm = [] {
+        int r[4]{}; __cpuid(r, 1);
+        if (r[2] & (1 << 31)) {   // a hypervisor is present; its name tells a virtual machine from Hyper-V/VBS on real hardware
+            __cpuid(r, 0x40000000);
+            char v[13]{}; memcpy(v, &r[1], 4); memcpy(v + 4, &r[2], 4); memcpy(v + 8, &r[3], 4);
+            static const char* const hv[] = {"KVMKVMKVM", "VMwareVMware", "VBoxVBoxVBox", "XenVMMXenVMM", "TCGTCGTCGTCG", "bhyve bhyve", "prl hyperv"};
+            for (const char* s : hv) if (!memcmp(v, s, strlen(s))) return true;
+        }
+        const DWORD n = GetSystemFirmwareTable('RSMB', 0, nullptr, 0);   // SMBIOS: the maker of the machine says so too
+        if (n) { std::vector<char> b(n); if (GetSystemFirmwareTable('RSMB', 0, b.data(), n) == n) {
+            static const char* const names[] = {"QEMU", "VMware", "VirtualBox", "innotek", "Bochs", "Xen", "Parallels", "Virtual Machine", "HVM domU"};
+            for (const char* s : names) { const size_t sl = strlen(s); for (size_t i = 0; i + sl <= b.size(); ++i) if (!memcmp(&b[i], s, sl)) return true; }
+        } }
+        return false;
+    }();
+    return inVm;
+}
+
 // ---------------------------------------------------------------- tunables (defaults = DesktopTilt.ini as shipped)
 static constexpr float kPlusHalf = 28;   // the button that adds a desktop, half its size
 struct Tune {
@@ -85,6 +111,7 @@ struct Tune {
     float eye, aS, aX, aY, aYaw, bS, bX, bY, bYaw;
     float pinX, pinW, colX, colW, colH, colGap, colYaw, rowY, rowW, rowGap, rowPitch, fakeN;
     float radius, shadow, back, cardAlpha, hdrGain; bool live, exclude; int idleFps, cardMs, blockFs; bool ownPtr;
+    bool vmStandby;   // in a virtual machine: hot standby, retry, GDI still picture (see InVM)
     float gScale, gDim, gBlur, gGap, gMin, gBack; bool group, pinDigits, gridDef, placeDef;   // the grid layout; gridDef: the view opens in it; placeDef: arranged by place
     void Load(const Config& c) {
         enter = c.F("enter_ms", 520, 60, 5000); exit = c.F("exit_ms", 420, 60, 5000); damping = c.F("damping", 1, .4f, 1);
@@ -101,6 +128,7 @@ struct Tune {
         gMin = c.F("grid_min_height", 200, 60, 1000); gBack = c.F("grid_backdrop", .04f, 0, 1); gScale = c.F("grid_scale", .8f, .5f, 1); gDim = c.F("grid_dim", .14f, 0, 1); gBlur = c.F("grid_blur", 1, 0, 2); gGap = c.F("grid_gap", 44, 0, 200); gridDef = c.S("layout", "tilt") == "grid"; placeDef = c.S("grid_arrange", "rows") == "place";
         g_atPointer = c.S("open_on", "pointer") != "primary"; group = c.F("group_windows", 1) != 0; pinDigits = c.F("pin_digits", 1) != 0;
         idleFps = (int)c.F("idle_max_fps", 60, 1, 1000); cardMs = (int)c.F("card_update_ms", 33, 0, 5000); blockFs = (int)c.F("block_fullscreen", 1, 0, 2); ownPtr = c.F("own_pointer", 1) != 0;
+        const std::string vm = c.S("vm_standby", "auto"); vmStandby = vm.empty() || vm == "auto" ? InVM() : !(vm == "0" || vm == "off" || vm == "false");
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
     // under the window cards; the desktops are centred, so the same is free on the left.
@@ -128,7 +156,7 @@ struct Renderer {
     ComPtr<ID3D11VertexShader> vs, vsFull; ComPtr<ID3D11PixelShader> psMain, psExact, psBlur, psBack, psCopy, psTurn IF_RECORDING(, psRec); ComPtr<ID3D11Buffer> cb;
     ComPtr<ID3D11SamplerState> smp; ComPtr<ID3D11BlendState> blend; ComPtr<ID3D11RasterizerState> rast;
     ComPtr<IDXGISwapChain3> swap; HANDLE frameWait = nullptr; bool mustWait = false; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; int W = 0, H = 0; float D = 1, S = 1;
-    ComPtr<IDXGIOutputDuplication> dup; double dupRetry = 0; int echo = 0; double echoT = 0;
+    ComPtr<IDXGIOutputDuplication> dup; double dupRetry = 0; int echo = 0; double echoT = 0; double warmNext = 0;   // warmNext: next try to keep a duplication alive while idle
     ComPtr<ID3D11Texture2D> desk; ComPtr<ID3D11ShaderResourceView> deskSrv;
     ComPtr<ID3D11Texture2D> blurT[2]; ComPtr<ID3D11ShaderResourceView> blurS[2]; ComPtr<ID3D11RenderTargetView> blurR[2];
     ComPtr<ID3D11Texture2D> softT[2]; ComPtr<ID3D11ShaderResourceView> softS[2]; ComPtr<ID3D11RenderTargetView> softR[2]; int softW = 1, softH = 1;   // the desktop behind the grid, a quarter of its size
@@ -319,6 +347,31 @@ struct Renderer {
     }
     // The first frame is about the mouse only, and the picture comes with the next one.
     int FirstPicture() { int r = CAP_NONE; for (int i = 0; i < 10 && r != CAP_NEW && r != CAP_ECHO; ++i) if ((r = Capture(50, true)) == CAP_LOST) break; return r; }
+    // Keeps the duplication alive while idle: takes a frame and drops it, without copying it into desk or making mips.
+    bool WarmKeep() {
+        DXGI_OUTDUPL_FRAME_INFO fi{}; ComPtr<IDXGIResource> r;
+        const HRESULT hr = dup->AcquireNextFrame(8, &fi, &r);
+        if (hr == S_OK) { dup->ReleaseFrame(); return true; }
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) return true;
+        Log(L"desktop duplication lost 0x%08X", hr); dup.Reset(); return false;
+    }
+    // A still picture of the desktop taken through GDI: the last resort when no desktop duplication can give a frame
+    // (in a virtual machine the duplication is often lost right away). Puts it in desk/deskSrv, as FirstPicture does.
+    bool GdiStill() {
+        const RECT rc = od.DesktopCoordinates; const int w = (int)(rc.right - rc.left), h = (int)(rc.bottom - rc.top);
+        if (w <= 0 || h <= 0 || od.Rotation != DXGI_MODE_ROTATION_IDENTITY) return false;
+        if (!EnsureSwap(DXGI_FORMAT_B8G8R8A8_UNORM, w, h)) return false;
+        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
+        BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr; HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0); HGDIOBJ old = SelectObject(mdc, bmp);
+        const BOOL ok = bits && BitBlt(mdc, 0, 0, w, h, sdc, rc.left, rc.top, SRCCOPY | CAPTUREBLT);
+        if (ok) {
+            for (size_t i = 3; i < (size_t)w * h * 4; i += 4) ((unsigned char*)bits)[i] = 255;   // GDI leaves the alpha byte at 0
+            ctx->UpdateSubresource(desk.Get(), 0, nullptr, bits, (UINT)w * 4, 0); ctx->GenerateMips(deskSrv.Get());
+        }
+        SelectObject(mdc, old); DeleteObject(bmp); DeleteDC(mdc); ReleaseDC(nullptr, sdc);
+        return ok != 0;
+    }
     // ---- drawing
     void Bind(ID3D11VertexShader* v, ID3D11PixelShader* p, ID3D11ShaderResourceView* s) { ctx->VSSetShader(v, nullptr, 0); ctx->PSSetShader(p, nullptr, 0); ctx->PSSetShaderResources(0, 1, &s); }
     void SetCB(const CB& k) { D3D11_MAPPED_SUBRESOURCE m; if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &k, sizeof k); ctx->Unmap(cb.Get(), 0); } }
@@ -940,8 +993,27 @@ struct Renderer {
     void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
     bool Open(const Cmd& c) {
         sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; place = t.placeDef; Log(L"settings reloaded"); }
-        if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
-        if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
+        int r = CAP_NONE; const double t0 = NowMs();
+        if (t.vmStandby) {
+            // A duplication kept alive while idle (hot standby) is used as it is: it already gives frames, so the view opens
+            // at once. If there is none (lost in a VM, or not up yet), try a fresh one for a moment; failing that, a still
+            // picture through GDI will do, so the view opens at once all the same (live is lost for that session only).
+            if (dup) { sess.dupReady = NowMs(); r = FirstPicture(); }
+            for (int i = 0; r != CAP_NEW && r != CAP_ECHO && i < 40; ++i) {
+                if (OpenDup()) { sess.dupReady = NowMs(); r = FirstPicture(); if (r == CAP_NEW || r == CAP_ECHO) break; }
+                dup.Reset();
+                if (i >= 3 && NowMs() - t0 > 400) break;
+                Sleep(8);
+            }
+            if (r != CAP_NEW && r != CAP_ECHO) {
+                if (GdiStill()) { Log(L"no desktop picture (%d): still picture through GDI", r); r = CAP_NEW; }
+                else { Log(L"no desktop picture (%d)", r); return false; }
+            }
+        } else {
+            // a real PC: as before
+            if (!OpenDup()) return false; sess.dupReady = NowMs(); r = FirstPicture();
+            if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
+        }
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
         gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0; spotDesk = -1; spotKey.clear(); spots.clear(); spotted = false;
@@ -961,7 +1033,7 @@ struct Renderer {
     void Hide() {
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
-        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
+        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; if (!t.live || !t.vmStandby) dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
     }
@@ -1049,7 +1121,26 @@ struct Renderer {
         DWORD ti = 0; AvSetMmThreadCharacteristicsW(L"Games", &ti); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         Warm(); int again = 30;   // started at sign-in, there may be no desktop to capture yet
         while (!g_quit) {
-            if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
+            if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) {
+                // Hot standby: keep a desktop duplication alive while idle. One that has survived its first frames keeps
+                // giving them for good, so the next hotkey press opens the view at once. Without this, every open makes a
+                // fresh duplication, which in a virtual machine usually is lost right after the first (mouse-only) frame.
+                if (t.live && t.vmStandby) {
+                    if (!dup) {
+                        if (NowMs() >= warmNext) {
+                            const int r = OpenDup() ? FirstPicture() : CAP_LOST;
+                            if (r != CAP_NEW && r != CAP_ECHO) { dup.Reset(); warmNext = NowMs() + 15; }
+                            else warmNext = NowMs() + 500;
+                        }
+                    } else if (NowMs() >= warmNext) {
+                        // The duplication outlives a second or two without frames (probe5), so one frame every 500 ms is enough
+                        // to keep it; taking frames far less often keeps the GPU idle while still opening at once.
+                        if (!WarmKeep()) warmNext = NowMs() + 15; else warmNext = NowMs() + 500;
+                    }
+                    WaitForSingleObject(g_wake, dup ? 500 : 15);
+                } else {
+                    dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } }
+            } }
             for (;;) { Cmd c; { std::lock_guard<std::mutex> l(g_cmdM); if (g_cmds.empty()) break; c = g_cmds.front(); g_cmds.pop_front(); } if (c.id == CMD_QUIT) return; Handle(c); }
             if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); EditDue(); NavDue(); Aim(); DragDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest() || tileX[i].x != tileX[i].target; if (!dirty) dirty = !plus.Rest() || !plusHover.Rest() || plusX.x != plusX.target || gridS.x != gridS.target || bareS.x != bareS.target || iconS.x != iconS.target || joinS.x != joinS.target || gscroll.x != gscroll.target || lv.x != lv.target || lscroll.x != lscroll.target; if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f) || c->gx.x != c->gx.target || c->gy.x != c->gy.target || c->gw.x != c->gw.target || c->rdy.x != c->rdy.target || c->ox.x != c->ox.target || c->stk.x != c->stk.target || c->top.x != c->top.target; }
