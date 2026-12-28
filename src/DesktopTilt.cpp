@@ -154,6 +154,14 @@ struct Pic { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; 
 static void Stack(CardSet& v, bool on); static void LayoutSet(CardSet& v, float S, float colH, float gap); static constexpr float kPinGap = 16;   // worker.h; between the cards of the pinned column
 struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4], clip[4], clr[4]; };
 
+// The screen through GDI, in 8 bits as it looks in SDR. Like a duplication it does not see a window that is hidden from captures.
+static bool ScreenBits(const RECT& r, std::vector<uint32_t>& px) {
+    const int w = r.right - r.left, h = r.bottom - r.top; if (w <= 0 || h <= 0) return false; BITMAPINFO bi{}; bi.bmiHeader = {sizeof bi.bmiHeader, w, -h, 1, 32, BI_RGB}; void* bits = nullptr;
+    const HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen); const HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0); const HGDIOBJ old = bmp ? SelectObject(dc, bmp) : nullptr;
+    const bool ok = bmp && BitBlt(dc, 0, 0, w, h, screen, r.left, r.top, SRCCOPY); GdiFlush(); if (ok) { px.assign((uint32_t*)bits, (uint32_t*)bits + size_t(w) * h); for (auto& p : px) p |= 0xFF000000; }
+    if (old) SelectObject(dc, old); if (bmp) DeleteObject(bmp); DeleteDC(dc); ReleaseDC(nullptr, screen); return ok;
+}
+
 struct Renderer {
     Config cfg; Tune t{};
     ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IDXGIAdapter1> adapter; ComPtr<IDXGIOutput5> out; DXGI_OUTPUT_DESC1 od{}; LUID devOn{};   // devOn: the adapter the device was made on. dev changes under setM: the worker reads it
@@ -378,19 +386,18 @@ struct Renderer {
         if (dup && !Fits(false)) dup.Reset(); if (dup) Capture(0, true); else if (NowMs() >= dupRetry) Warm();
         keepAt = dup ? NowMs() + 500 : std::max(dupRetry, NowMs() + 15);
     }
-    // The desktop through GDI, which works all the same: for an opening without a duplication, and when another desktop has come since. GDI has 8 bits,
-    // as they look in SDR; they are put in what Windows composes the desktop in, so that the pictures of a duplication fit in later.
+    // The desktop through GDI, which works all the same: for an opening without a duplication, and when another desktop has come since. It is put
+    // in what Windows composes the desktop in, so that the pictures of a duplication fit in later.
     bool Still() {
         if (!dev) return false; const RECT rc = od.DesktopCoordinates; const int w = rc.right - rc.left, h = rc.bottom - rc.top; const bool f16 = hdr || linear || fakeLinear; const DXGI_FORMAT f = f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
         if (w <= 0 || h <= 0 || (open && (!swap || f != fmt || w != W || h != H)) || !EnsureSwap(f, w, h)) return false;
-        BITMAPINFO bi{}; bi.bmiHeader = {sizeof bi.bmiHeader, w, -h, 1, 32, BI_RGB}; void* bits = nullptr; const HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen); const HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0); const HGDIOBJ old = bmp ? SelectObject(dc, bmp) : nullptr;
-        const bool ok = bmp && BitBlt(dc, 0, 0, w, h, screen, rc.left, rc.top, SRCCOPY); GdiFlush();
-        if (ok && !f16) { for (uint32_t *p = (uint32_t*)bits, *e = p + size_t(w) * h; p < e; ++p) *p |= 0xFF000000; ctx->UpdateSubresource(desk.Get(), 0, nullptr, bits, w * 4, 0); }
-        if (ok && f16) {
+        std::vector<uint32_t> bits; if (!ScreenBits(rc, bits)) return false;
+        if (!f16) ctx->UpdateSubresource(desk.Get(), 0, nullptr, bits.data(), w * 4, 0);
+        else {
             using namespace DirectX::PackedVector; HALF v[256]; for (int i = 0; i < 256; ++i) { const float x = i / 255.f; v[i] = XMConvertFloatToHalf(fakeLinear ? x : (x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f)) * white); }
-            std::vector<HALF> px(size_t(w) * h * 4); const BYTE* p = (const BYTE*)bits; for (size_t i = 0; i < px.size(); i += 4, p += 4) { px[i] = v[p[2]]; px[i + 1] = v[p[1]]; px[i + 2] = v[p[0]]; px[i + 3] = 0x3C00; } ctx->UpdateSubresource(desk.Get(), 0, nullptr, px.data(), w * 8, 0);
+            std::vector<HALF> px(bits.size() * 4); HALF* o = px.data(); for (const uint32_t p : bits) { *o++ = v[p >> 16 & 255]; *o++ = v[p >> 8 & 255]; *o++ = v[p & 255]; *o++ = 0x3C00; } ctx->UpdateSubresource(desk.Get(), 0, nullptr, px.data(), w * 8, 0);
         }
-        if (ok) ctx->GenerateMips(deskSrv.Get()); if (old) SelectObject(dc, old); if (bmp) DeleteObject(bmp); DeleteDC(dc); ReleaseDC(nullptr, screen); return ok;
+        ctx->GenerateMips(deskSrv.Get()); return true;
     }
     void Restill() { if (t.standby && t.live && !dup) Still(); }   // another desktop is on the screen, and there is no live picture of it
     // ---- drawing

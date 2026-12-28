@@ -66,7 +66,10 @@ static void Align(FILE* o) {
     g_hold = 2; Post(CMD_CLOSE); Sleep(1500); g.Take(); auto e = g.px; Diff(o, "last frame vs screen before", a0, e, g.w, g.h, g.f); g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "after hiding vs last frame", e, g.px, g.w, g.h, g.f);
 }
 static void AlignLive(FILE* o) {   // normal mode: is the live picture that lands still what the screen was
-    Grab g; if (!g.Take()) return; auto a0 = g.px; g_hold = 1; Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(300); g.Take(); Diff(o, "live: capture with overlay up vs before", a0, g.px, g.w, g.h, g.f); g_hold = 0; Sleep(900); g_hold = 2; Post(CMD_CLOSE); Sleep(1300); g.Take(); Diff(o, "live: capture under the last frame vs before", a0, g.px, g.w, g.h, g.f); auto e = g.px; g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "live: after hiding vs under the last frame", e, g.px, g.w, g.h, g.f);
+    struct {   // through GDI: a process can have only one duplication of a display, and that is the view's
+        std::vector<uint8_t> px; int w = 0, h = 0; const DXGI_FORMAT f = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bool Take() { MONITORINFO m{sizeof m}; std::vector<uint32_t> b; px.clear(); if (!GetMonitorInfoW(MonitorFromPoint(OpenAt(), MONITOR_DEFAULTTOPRIMARY), &m) || !ScreenBits(m.rcMonitor, b)) return false; w = m.rcMonitor.right - m.rcMonitor.left; h = m.rcMonitor.bottom - m.rcMonitor.top; px.assign((uint8_t*)b.data(), (uint8_t*)(b.data() + b.size())); return true; }
+    } g; if (!g.Take()) { fprintf(o, "grab failed\n"); return; } auto a0 = g.px; g_hold = 1; Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(300); g.Take(); Diff(o, "live: capture with overlay up vs before", a0, g.px, g.w, g.h, g.f); g_hold = 0; Sleep(900); g_hold = 2; Post(CMD_CLOSE); Sleep(1300); g.Take(); Diff(o, "live: capture under the last frame vs before", a0, g.px, g.w, g.h, g.f); auto e = g.px; g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "live: after hiding vs under the last frame", e, g.px, g.w, g.h, g.f);
 }
 // Is the mouse pointer painted into the captured desktop? Moves it between two places and compares
 // the picture around each with and without it there.

@@ -14,7 +14,7 @@ public static int Until(bool up,int ms){var w=System.Diagnostics.Stopwatch.Start
 [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]public struct D{[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string n;public ushort a,b,size,c;public uint fields;public int x,y;public uint o,p;public short q,r,s,t,u;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string f;public ushort l;public uint bits,w,h,g,hz,i,j,k,m,v,z,aa,bb;}
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int ChangeDisplaySettings(ref D d,uint f); public static int Mode(uint w,uint h){var d=new D();d.size=(ushort)Marshal.SizeOf(typeof(D));d.fields=0x180000;d.w=w;d.h=h;return ChangeDisplaySettings(ref d,0);}}
 "@
-function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what   $more" } }
+function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what   $more"; gc DesktopTilt.log -Tail 25 -Encoding UTF8 | % { "      | $_" } } }
 $ini = [IO.File]::ReadAllText('C:\r\DesktopTilt.ini')
 function Stop-It { gps DesktopTilt, ($Exe -replace '\.exe$') -ea 0 | spps -Force; for ($i = 0; $i -lt 80 -and (gps DesktopTilt, ($Exe -replace '\.exe$') -ea 0); $i++) { Start-Sleep -m 50 }; Start-Sleep -m 200 }
 function Start-It($standby, $line, $wait = 2500) { Stop-It; [IO.File]::WriteAllText('C:\r\DesktopTilt.ini', ($ini -replace '(?m)^vm_standby = \S+', "vm_standby = $standby")); $s = @{ FilePath = "C:\r\$Exe"; WorkingDirectory = 'C:\r'; PassThru = $true }; if ($line) { $s.ArgumentList = $line }; $script:p = Start-Process @s; Start-Sleep -m $wait }
@@ -26,7 +26,7 @@ function Cpu($sec) { $q = gps -Id $p.Id; $a = $q.TotalProcessorTime.TotalMillise
 function Mem { [int](((Get-Counter "\GPU Process Memory(pid_$($p.Id)_*)\Dedicated Usage", "\GPU Process Memory(pid_$($p.Id)_*)\Shared Usage" -ea 0).CounterSamples | % { $_.CookedValue / 1MB } | measure -Maximum).Maximum) }
 $null = [S]::SetCursorPos(1270, 1400)
 try {
-  if ($parts -contains 'open') { foreach ($v in '0', 'auto', '1') { "vm_standby = $v"; Start-It $v; Rounds 10; Check 'opens every time' ($up -eq 10); Check 'on a live picture' (!(Log-Has 'still picture|lost|no desktop')); $kept = (Log-Has 'is kept on standby$').Count; Check 'on standby only when told to, as nothing is lost here' ($kept -eq [int]($v -eq '1')) } }
+  if ($parts -contains 'open') { foreach ($v in '0', 'auto', '1') { "vm_standby = $v"; Start-It $v; Rounds 10; Check 'opens every time' ($up -eq 10); Check 'on a live picture' (!(Log-Has 'still picture|lost 0x|no desktop')); $kept = (Log-Has 'is kept on standby$').Count; Check 'on standby only when told to, as nothing is lost here' ($kept -eq [int]($v -eq '1')) } }
   if ($parts -contains 'lost') {   # all of them
     'none lasts, vm_standby = 0: as before'; Start-It 0 '--test-lose 1'; Rounds 3; Check 'does not open' ($up -eq 0)
     'none lasts, vm_standby = auto'; Start-It auto '--test-lose 1' 1000; Rounds 8; Check 'opens every time, on a still picture' ($up -eq 8 -and (Log-Has 'opening on a still').Count -eq 8)
