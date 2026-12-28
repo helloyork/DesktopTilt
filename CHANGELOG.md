@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- In the tilt layout the cards have the shape of their windows and show all of them: nothing is cut off at the sides any more, and windows are larger to look at. A window that is taller than 16:9 is shown whole in a card of that shape, so that tall ones do not fill the column. There is room for about four cards; the mouse wheel shows the others (#18).
+- In the tilt layout the overview takes less graphics memory: pictures of windows are kept only as large as their cards need them (#18).
 - The menu of the tray icon has a new, dark design.
 
 ### Fixed

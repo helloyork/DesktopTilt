@@ -166,7 +166,7 @@ struct Renderer {
     // The desktop under the windows, wallpaper and icons, as Windows draws it: what is left where a window has gone. iconAt: where
     // that picture lies on this screen. Until there is one, or if it cannot be had, the wallpaper alone stands in. setM
     std::shared_ptr<WinCap> iconCap; bool iconTried = false; RECT iconAt{}; Spring iconS;
-    struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; float setH[kSets] = {}; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
+    struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
     Tex icon[4], num[11];   // close, pin, unpin, add; the digits and a multiplication sign
     HWND navWin = nullptr; bool navPin = false, pickPend = false, pickKey = false; int navAt = -1, pinPend = 0; struct NavKey { int d, kind; }; std::deque<NavKey> navQ; bool byKey = false, holdNav = false, took = false; POINT keyAt{};   // byKey: see Hover. kind: 0 up and down, 1 Tab with Win kept down, 2 left and right
     HWND chosen = nullptr; double chosenAt = -1e9; bool pickLeave = false; int hotBtn = 0;   // chosen with the keyboard
@@ -587,6 +587,7 @@ struct Renderer {
     // other desktops. True when something visible changed.
     bool Pictures(int most) {
         std::lock_guard<std::mutex> l(setM); const double now = NowMs(); bool fresh = false; int n = 0;
+        for (int q = 0; q < kSets; ++q) for (auto& c : sets[q]) if (c->next && n < most) { if (!c->next->srv) n += c->next->Update(dev.Get(), ctx.Get()); if (c->next->srv) { c->cap = std::move(c->next); c->next = nullptr; dirty = true; if (q < kMaxDesks) pic[q].stale = true; } }
         for (int q = 0; q < deskN; ++q) for (auto& c : sets[q]) {
             if (!c->cap || n >= most) continue; const bool shown = q == curDesk && !layout && c->want && !c->pinned; if (!shown && ((layout && q == curDesk) || (c->cap->srv && now - c->capT < 500))) continue;
             if (!c->cap->Update(dev.Get(), ctx.Get())) continue; ++n; c->capT = now; pic[q].stale = true; if (c->fade.x < 1 || c->rdy.x < 1) dirty = true; fresh |= shown;
@@ -617,7 +618,7 @@ struct Renderer {
             // While the view is up: the desktops that were there keep their cards, their picture and their tile,
             // which glides to its new place. The worker draws the names again and finds the windows that moved.
             int from[kMaxDesks]; for (int q = 0; q < kMaxDesks; ++q) { from[q] = -1; if (q < (int)desks.size()) for (int o = 0; o < (int)was.size() && o < kMaxDesks; ++o) if (was[o].id == desks[q].id) from[q] = o; }
-            Remap(sets, from); Remap(setReady, from); Remap(setGen, from); Remap(setH, from); Remap(scroll, from); Remap(label, from); Remap(wall, from); Remap(pic, from); Remap(tile, from); Remap(tileHover, from); Remap(tileShade, from); Remap(tileHot, from); Remap(tileDelay, from); Remap(tileX, from);
+            Remap(sets, from); Remap(setReady, from); Remap(setGen, from); Remap(scroll, from); Remap(label, from); Remap(wall, from); Remap(pic, from); Remap(tile, from); Remap(tileHover, from); Remap(tileShade, from); Remap(tileHot, from); Remap(tileDelay, from); Remap(tileX, from);
             AimRow(); for (int q = 0; q < kMaxDesks; ++q) { pic[q].frozen = false; pic[q].stale = q < deskN; if (from[q] < 0) { tileX[q].Snap(); if (q < deskN && open && !closing && !layout) tileDelay[q] = 120; } }   // a new one: when its picture is likely to be there
             auto there = [&](const GUID& id) { return std::any_of(desks.begin(), desks.end(), [&](const DeskInfo& d) { return d.id == id; }); };
             for (auto* v : {&rmPend, &rmSent}) v->erase(std::remove_if(v->begin(), v->end(), [&](const GUID& id) { return !there(id); }), v->end());
@@ -765,9 +766,9 @@ struct Renderer {
                 if (len > 4 * S) { CB k = Base(cp, x - w + c->tlx * g + len * .5f, y - h + c->tlh * .5f * g, len * .5f, c->tlh * .5f * g, 0, 0, 9); k.uvx[0] = len / (c->tlw * g); k.prm[3] = std::clamp(c->tlw * g - len, .01f, 18 * S); k.col[0] = .89f; k.col[1] = .90f; k.col[2] = .91f; k.col[3] = .95f * a; Quad(k, s); }
             }
             if (c->cap && c->cap->srv && c->tw > 0) {
-                const float ar = (float)c->cap->tw / c->cap->th, bx = c->tw / c->th; float pw = c->tw, phh = c->th, u = 1, v = 1, r2 = (c->pin ? 6 : 9) * S * size;
-                if (ar >= bx * .72f && ar <= bx) v = ar / bx; else if (ar < bx) pw = phh * ar; else if (ar <= bx * 1.25f) u = bx / ar; else phh = pw / ar;   // fill when only a little is cut off, otherwise fit
-                CB k = Base(cp, x + c->tx * g, y + c->ty * g, pw * .5f * g, phh * .5f * g, r2, 2, 0); k.uvx[0] = u; k.uvx[1] = v; const float gain = hdr ? t.hdrGain : 1; k.col[0] = k.col[1] = k.col[2] = gain; k.col[3] = whole * c->fade.x; Quad(k, c->cap->srv.Get());
+                // The whole window, as large as it fits. The card has its shape, but for a pixel or so, which is not worth a gap.
+                const float ar = (float)c->cap->tw / c->cap->th, bx = c->tw / c->th, r2 = (c->pin ? 6 : 9) * S * size, gain = hdr ? t.hdrGain : 1; const bool same = std::fabs(ar / bx - 1) < .02f; const float pw = !same && ar < bx ? c->th * ar : c->tw, phh = !same && ar > bx ? c->tw / ar : c->th;
+                CB k = Base(cp, x + c->tx * g, y + c->ty * g, pw * .5f * g, phh * .5f * g, r2, 2, 0); if (same) { k.uvx[0] = std::min(1.f, bx / ar); k.uvx[1] = std::min(1.f, ar / bx); } k.col[0] = k.col[1] = k.col[2] = gain; k.col[3] = whole * c->fade.x; Quad(k, c->cap->srv.Get());
             }
             if (c->gn > 1 && c->si) Plate(cp, x, y, w, h, rr, c->si, a * c->stk.x); if (c->gn > 1) Ring(cp, x, y, w, h, rr, 1 * S, .10f * a * (1 - c->stk.x), 1, 1, 1);   // a line only where they lie over one another
             if (c->gn > 1 && !c->si) Badge(cp, x + (c->tw * .5f - 27 * S) * g, y + (c->ty + c->th * .5f - 20 * S) * g, c->gn, true, a * c->stk.x); if (c->num && t.pinDigits) Badge(cp, x + (18 * S - c->tw * .5f) * g, y + (c->ty + c->th * .5f - 18 * S) * g, c->num, false, a);
@@ -1176,7 +1177,7 @@ struct Renderer {
         case CMD_PIN: if (!closing && !layout && t.pinDigits) { pinPend = c.a; PinDue(); } break;
         case CMD_FIND: FindType(c.a); break;
         case CMD_ABORT: main = Spring{}; deskS = Spring{}; curDesk = live = 0; Hide(); return;
-        case CMD_LAYOUT: if (closing) break; if (kWidgets) layout ^= 1; else { level.clear(); fan.clear(); grid = !grid; g_layoutSave = grid ? 1 : 0; } break;   // kept for the next time, in the settings file
+        case CMD_LAYOUT: if (closing) break; if (kWidgets) layout ^= 1; else { level.clear(); fan.clear(); grid = !grid; g_layoutSave = grid ? 1 : 0; dropWindows(); } break;   // kept for the next time, in the settings file
         case CMD_DESK: if (!closing && !layout) SwitchTo(c.a); break;
         case CMD_STEP: if (!closing && !layout) SwitchTo(curDesk + c.a); break;
         case CMD_SIDE: if (!closing && !layout) { navQ.push_back({c.a, 2}); NavDue(); } break;   // left and right among the windows; the desktops have keys of their own (CMD_STEP)
