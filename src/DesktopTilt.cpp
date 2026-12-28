@@ -156,7 +156,7 @@ struct Renderer {
     ComPtr<ID3D11VertexShader> vs, vsFull; ComPtr<ID3D11PixelShader> psMain, psExact, psBlur, psBack, psCopy, psTurn IF_RECORDING(, psRec); ComPtr<ID3D11Buffer> cb;
     ComPtr<ID3D11SamplerState> smp; ComPtr<ID3D11BlendState> blend; ComPtr<ID3D11RasterizerState> rast;
     ComPtr<IDXGISwapChain3> swap; HANDLE frameWait = nullptr; bool mustWait = false; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; int W = 0, H = 0; float D = 1, S = 1;
-    ComPtr<IDXGIOutputDuplication> dup; double dupRetry = 0; int echo = 0; double echoT = 0; double warmNext = 0;   // warmNext: next try to keep a duplication alive while idle
+    ComPtr<IDXGIOutputDuplication> dup; double dupRetry = 0; int echo = 0; double echoT = 0; double warmNext = 0; int warmFails = 0;   // warmNext: next try to keep a duplication alive while idle; warmFails: tries in a row that died at once
     ComPtr<ID3D11Texture2D> desk; ComPtr<ID3D11ShaderResourceView> deskSrv;
     ComPtr<ID3D11Texture2D> blurT[2]; ComPtr<ID3D11ShaderResourceView> blurS[2]; ComPtr<ID3D11RenderTargetView> blurR[2];
     ComPtr<ID3D11Texture2D> softT[2]; ComPtr<ID3D11ShaderResourceView> softS[2]; ComPtr<ID3D11RenderTargetView> softR[2]; int softW = 1, softH = 1;   // the desktop behind the grid, a quarter of its size
@@ -1033,7 +1033,7 @@ struct Renderer {
     void Hide() {
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
-        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; if (!t.live || !t.vmStandby) dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
+        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; if (!t.live || !t.vmStandby) dup.Reset(); else if (dup) { warmFails = 0; warmNext = NowMs() + 500; } { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
     }
@@ -1126,18 +1126,27 @@ struct Renderer {
                 // giving them for good, so the next hotkey press opens the view at once. Without this, every open makes a
                 // fresh duplication, which in a virtual machine usually is lost right after the first (mouse-only) frame.
                 if (t.live && t.vmStandby) {
-                    if (!dup) {
-                        if (NowMs() >= warmNext) {
+                    const double now = NowMs();
+                    if (now >= warmNext) {
+                        if (dup) {
+                            // The duplication outlives a second or two without frames (probe5), so one frame every 500 ms is
+                            // enough to keep it; taking frames far less often keeps the GPU idle while still opening at once.
+                            if (!WarmKeep()) warmNext = now + 15; else { warmFails = 0; warmNext = now + 500; }
+                        } else {
                             const int r = OpenDup() ? FirstPicture() : CAP_LOST;
-                            if (r != CAP_NEW && r != CAP_ECHO) { dup.Reset(); warmNext = NowMs() + 15; }
-                            else warmNext = NowMs() + 500;
+                            if (r == CAP_NEW || r == CAP_ECHO) { warmFails = 0; warmNext = now + 500; }
+                            else {
+                                // A duplication that dies at once: making another one straight away does no good. Each make
+                                // and release also hands the pointer between hardware and composed, which shows as a blinking
+                                // pointer (and fills the log). Back off after a few tries in a row, then let it rest; a hotkey
+                                // press tries again, and once a duplication holds the standby is back.
+                                dup.Reset();
+                                if (++warmFails < 4) warmNext = now + 250; else if (warmFails < 10) warmNext = now + 2000; else warmNext = now + 60000;
+                            }
                         }
-                    } else if (NowMs() >= warmNext) {
-                        // The duplication outlives a second or two without frames (probe5), so one frame every 500 ms is enough
-                        // to keep it; taking frames far less often keeps the GPU idle while still opening at once.
-                        if (!WarmKeep()) warmNext = NowMs() + 15; else warmNext = NowMs() + 500;
                     }
-                    WaitForSingleObject(g_wake, dup ? 500 : 15);
+                    double wait = warmNext - NowMs(); if (wait < 1) wait = 1; if (wait > 500) wait = 500;
+                    WaitForSingleObject(g_wake, (DWORD)wait);
                 } else {
                     dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } }
             } }
