@@ -3,11 +3,14 @@
 #include "../src/narrow.h"
 #include <cstdio>
 #include <cstring>
+#include <utility>
 static int g_bad = 0;
 static void Check(bool ok, const char* what, float U, float a, float b) { if (!ok) { ++g_bad; if (g_bad <= 30) printf("FAIL: %s, %.0f wide: %.1f, %.1f\n", what, U, a, b); } }
 static const Places kSet{1.15f, .66f, .39f, 12, 440, .872f, 1200, 20, 180, .743f, .885f, 224};   // as shipped
 static float TileW(const Places& p, int n) { const bool plus = n < 8; return std::max(24.f, std::min(p.rowW, (p.rowSpan - 28 * (plus ? n + 1 : n - 1) - (plus ? 112 : 0)) / n)); }   // Tune::TileW
 int main() {
+    for (const auto& r : {std::pair{1280, 1024}, {1920, 1536}, {2560, 2048}, {1920, 1200}, {2560, 1600}, {1024, 768}, {1920, 1080}, {2560, 1440}, {3440, 1440}}) { const float S = r.second / 1440.f; Check(r.first / S >= Places::kWide, "a screen of an ordinary shape counts as wide", r.first / S, (float)r.first, (float)r.second); }
+
     for (const Places& set : {kSet, [] { Places p = kSet; p.colW = 700; p.pinW = 300; p.aS = .9f; p.colYaw = 45; p.aYaw = -20; p.rowW = 500; return p; }(), [] { Places p = kSet; p.colW = 200; p.pinW = 100; p.aS = .3f; p.colYaw = -20; p.colH = 600; return p; }()})
     for (float U = 600; U < 3440; U += 1) for (const float roof : {0.f, 92.f}) {
         Places p = set; p.Fit(U, roof);

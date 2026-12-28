@@ -6,7 +6,7 @@
 #include <cmath>
 
 struct Places {
-    static constexpr float kWide = 1800;   // 5:4 at a height of 1440. From here on there is room for all of it, and nothing is changed
+    static constexpr float kWide = 1799;   // 5:4 at a height of 1440, less what rounding takes from it on some screens. From here on there is room for all of it, and nothing is changed
     float eye, aS, aX, aYaw, colW, colX, colH, colYaw, pinW, pinX, rowY, rowW;   // as in the settings file
     float colY = .5f, rowX = 0, rowSpan = 1900, fan = 1300;   // the middle of the columns and of the row, how wide the row may be, and how far a stack is spread out
     static float Rad(float deg) { return deg * 3.14159265f / 180; }
