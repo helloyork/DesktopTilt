@@ -24,7 +24,7 @@ static bool FullscreenForeground(std::wstring& why) {
 // window run as administrator is in front; the registered hotkey still works then.
 // Win kept down after opening the view: Tab and Shift+Tab (hold_next, hold_prev) go through the cards,
 // letting go of Win takes the chosen one. With a single Tab the view just stays.
-static std::atomic<Key> g_holdKey[2]; static std::atomic<UINT> g_layTap{0}; static std::atomic<bool> g_takeTab{false}, g_pinDigits{false};
+static std::atomic<Key> g_holdKey[2]; static std::atomic<UINT> g_layTap{0}; static std::atomic<bool> g_takeTab{false}, g_takeAlt{false}, g_pinDigits{false};
 // Shift (or Ctrl) pressed and let go of with nothing in between, while the view is up: the layout key.
 static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
     static bool tap = false, held = false; static double at = 0; const UINT lay = g_layTap; if (!lay || k.vkCode == 0xE8) return; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
@@ -38,10 +38,49 @@ static void LayoutTap(const KBDLLHOOKSTRUCT& k, bool down) {
 // Shift is let go of: what is sent from in here arrives before the key that is being looked at, so sent as Win goes down it
 // would come before Win and change nothing.
 static void Filler() { INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD; in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, in, sizeof(INPUT)); }   // an unused key: after it, letting go of Win does not open Start, nor a lone Shift change the language of the input method
+// Alt+Tab only while enabled; Ctrl+Alt+Tab and exclusive fullscreen stay native.
+static bool AltInput(const KBDLLHOOKSTRUCT& k, bool down) {
+    using namespace alt_switch;
+    static Gesture gesture;
+    auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
+    alt_switch::Key key = alt_switch::Key::Other;
+    if (k.vkCode == VK_TAB) key = alt_switch::Key::Tab;
+    else if (k.vkCode == VK_ESCAPE) key = alt_switch::Key::Escape;
+    else if (k.vkCode == VK_LEFT) key = alt_switch::Key::Left;
+    else if (k.vkCode == VK_RIGHT) key = alt_switch::Key::Right;
+    else if (k.vkCode == VK_UP) key = alt_switch::Key::Up;
+    else if (k.vkCode == VK_DOWN) key = alt_switch::Key::Down;
+    else if (k.vkCode == VK_RETURN) key = alt_switch::Key::Enter;
+    else if (k.vkCode == VK_SPACE) key = alt_switch::Key::Space;
+    else if (!down && (k.vkCode == VK_MENU || (k.vkCode == VK_LMENU && !on(VK_RMENU)) || (k.vkCode == VK_RMENU && !on(VK_LMENU)))) key = alt_switch::Key::LastAltUp;
+    else if (k.vkCode == VK_CONTROL || k.vkCode == VK_LCONTROL || k.vkCode == VK_RCONTROL || k.vkCode == VK_LWIN || k.vkCode == VK_RWIN) key = alt_switch::Key::ConflictingModifier;
+    // Alt was let go of where this is not called, as at a UAC prompt or on the lock screen: the view goes, and the keys are the windows' again.
+    if (gesture.busy() && key != alt_switch::Key::LastAltUp && !on(VK_MENU) && !(k.flags & LLKHF_ALTDOWN) && gesture.event(alt_switch::Key::LastAltUp, false, false, false, false, false).action == Action::Commit) PostMessageW(g_hwnd, WM_APP_ALT, static_cast<WPARAM>(Action::Cancel), 1);
+    if (down && (k.vkCode == VK_MENU || k.vkCode == VK_LMENU || k.vkCode == VK_RMENU) && !on(VK_MENU)) gesture.fresh_alt();
+    // Windows does not see the Tab that is taken here, only Alt and Shift: by themselves those change the language of the input
+    // method, when one of them is let go of. So another key comes in between, every time.
+    if (!down && gesture.busy() && (key == alt_switch::Key::LastAltUp || k.vkCode == VK_SHIFT || k.vkCode == VK_LSHIFT || k.vkCode == VK_RSHIFT)) Filler();
+    if (key == alt_switch::Key::Other) return false;
+    const bool tabDown = key == alt_switch::Key::Tab && down;
+    const bool alt = tabDown && (on(VK_MENU) || (k.flags & LLKHF_ALTDOWN)), shift = tabDown && on(VK_SHIFT), conflict = tabDown && (on(VK_CONTROL) || on(VK_LWIN) || on(VK_RWIN));
+    bool offer = false;
+    if (alt && !conflict && !gesture.busy() && g_takeAlt && g_workReady && (!g_visible || g_altView)) {
+        std::wstring why; offer = !g_r.t.blockFs || !FullscreenForeground(why);
+    }
+    Result r = gesture.event(key, down, alt, shift, conflict, offer);
+    if (r.action != Action::None) {
+        if (!PostMessageW(g_hwnd, WM_APP_ALT, static_cast<WPARAM>(r.action), r.direction)) {
+            if (r.action == Action::Begin) { gesture.rejected_begin(); return false; }
+            gesture.abort();
+        } else if (r.action == Action::Begin || r.action == Action::Step) Filler();
+    }
+    return r.swallow;
+}
 static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
     static bool win = false, hold = false; static DWORD held = 0; static int steps = 0, lone = 0; static double at = 0, picked = -1e9; const auto* k = (const KBDLLHOOKSTRUCT*)l; if (code != HC_ACTION) return CallNextHookEx(nullptr, code, w, l);
     const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN; auto on = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
     LayoutTap(*k, down); if (k->vkCode == 0xE8) return CallNextHookEx(nullptr, code, w, l);
+    if (AltInput(*k, down)) return 1;
     if (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) {
         if (down) { if (!win) { hold = false; lone = g_visible && !g_closing && !on(VK_CONTROL) && !on(VK_MENU) ? on(VK_SHIFT) ? 2 : 1 : 0; } win = true; }
         else { if (hold && steps) { picked = NowMs(); PostMessageW(g_hwnd, WM_APP_HOLD, 0, 0); } else if (lone) { Filler(); if (g_visible && !g_closing) PostMessageW(g_hwnd, lone == 2 ? WM_HOTKEY : WM_APP_ESC, lone == 2 ? HK_LAYOUT : 1, 0); } win = hold = false; lone = 0; }
@@ -97,7 +136,7 @@ static bool Hook(bool on) {   // true: it is there
 static const int HK_PIN = 64;   // and the next nine
 static const int kNavKeys = 8; static Key g_navKey[kNavKeys]; static bool g_navOn = false;
 static void NavKeys(bool on) {   // those for the desktops first: a key that is set for two things stays theirs
-    if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
+    on = on && !g_altView; if (on == g_navOn) return; g_navOn = on; if (g_layKey.vk) { if (!on) UnregisterHotKey(g_hwnd, HK_LAYOUT); else RegisterHotKey(g_hwnd, HK_LAYOUT, g_layKey.mod | MOD_NOREPEAT, g_layKey.vk); }
     for (int i : {6, 7, 0, 1, 2, 3, 4, 5}) if (g_navKey[i].vk) { if (!on) UnregisterHotKey(g_hwnd, HK_NAV + i); else if (!RegisterHotKey(g_hwnd, HK_NAV + i, g_navKey[i].mod | (i < 4 ? 0 : MOD_NOREPEAT), g_navKey[i].vk)) Log(L"key %d is taken by another program", i); }
     static bool pins = false; if (on ? g_pinDigits.load() : pins) for (int i = 0; i < 10; ++i) { if (on) RegisterHotKey(g_hwnd, HK_PIN + i, MOD_NOREPEAT, i < 9 ? '1' + i : '0'); else UnregisterHotKey(g_hwnd, HK_PIN + i); } pins = on && g_pinDigits;   // one that is a key above already stays that
 }
@@ -141,6 +180,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_PTR: if (g_over) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return 0;
     case WM_APP_ESC: Post(CMD_BACK, w ? 2 : 1); return 0;   // w: Win by itself, not Esc
     case WM_APP_HOLD: if (w == 3) Post(CMD_PIN, (int)l); else if (w) Post(CMD_NAV, w == 1 ? 1 : -1, 1); else Post(CMD_PICK); return 0;
+    case WM_APP_ALT: if (w == static_cast<WPARAM>(alt_switch::Action::Begin)) g_uiBeat = NowMs(); Post(CMD_ALT, (int)w, (int)l); return 0;
     case WM_APP_NAV: NavKeys(w != 0 && g_visible); return 0;
 #ifdef DESKTOPTILT_RECORDING
     case WM_APP_REC: { decltype(g_recEnd.q) q; { std::lock_guard<std::mutex> k(g_recEnd.m); q.swap(g_recEnd.q); } for (auto& e : q) if (!g_quit) Tray(NIM_MODIFY, e.first ? (TR(L"录制已保存：", L"Recording saved: ") + e.second).c_str() : TR(L"录制失败，详细信息请查看 DesktopTilt.log。", L"Recording failed. See DesktopTilt.log for details."), !e.first); return 0; }
@@ -207,7 +247,7 @@ static void SetupKeys(const Config& c) {
     const char* nav[kNavKeys][2] = {{"key_up", "W"}, {"key_down", "S"}, {"key_left", "A"}, {"key_right", "D"}, {"key_choose", "Space"}, {"key_leave", "Tab"}, {"key_desk_left", "Q"}, {"key_desk_right", "E"}}; for (int i = 0; i < kNavKeys; ++i) g_navKey[i] = get(nav[i][0], nav[i][1]);
     g_holdKey[0] = get("hold_next", "Tab"); g_holdKey[1] = get("hold_prev", "Shift+Tab");
     std::wstring hook; bool ok = false; std::string tried;
-    g_pinDigits = c.F("pin_digits", 1) != 0; g_takeTab = c.F("take_win_tab", 1) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
+    g_pinDigits = c.F("pin_digits", 1) != 0; g_takeTab = c.F("take_win_tab", 1) != 0; g_takeAlt = c.F("take_alt_tab", 0) != 0; const bool hooked = Hook(true); if (!hooked && g_layTap) tried += lay + " ";   // always: a lone Win and Win+Shift in the view come through it, too
     if (g_takeTab) { if (hooked) hook = L"Win+Tab"; else tried += "Win+Tab "; }
     // One key and a spare; a list, as in older settings files, works too.
     std::string list = c.S("hotkey", "Win+Shift+Q") + "," + c.S("hotkey_spare", "Ctrl+Alt+D");
@@ -234,7 +274,7 @@ static void CheckSettings() {
     if (g_uiCfg.Reload()) {
         auto differs = [&](const char* k) { const auto& kv = g_uiCfg.kv; const auto a = old.find(k), b = kv.find(k); return (a == old.end() ? "" : a->second) != (b == kv.end() ? "" : b->second); };
         if (differs("language")) { g_zh = ZhFor(g_uiCfg.S("language", "auto")); Tray(NIM_MODIFY); }
-        bool keys = false; for (const char* k : {"take_win_tab", "pin_digits", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
+        bool keys = false; for (const char* k : {"take_win_tab", "take_alt_tab", "pin_digits", "hotkey", "hotkey_spare", IF_RECORDING("record_key",) "layout_key", "key_up", "key_down", "key_left", "key_right", "key_choose", "key_leave", "key_desk_left", "key_desk_right", "hold_next", "hold_prev"}) keys |= differs(k); if (keys) { NavKeys(false); SetupKeys(g_uiCfg); }
         if (differs("block_injected")) again = true;
     }
     if (!again IF_RECORDING(|| g_rec.Busy())) return; again = false;
