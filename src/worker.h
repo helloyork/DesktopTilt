@@ -179,6 +179,8 @@ static void WorkerMain() {
             if (g_quit) return; seen = g_workGen; g_workSoon = false;
         }
         if (!device()) continue;   // the device first, also with the view down: the old one is let go of now
+        {   // the menu of a window has been asked for: before all else, someone waits for it
+            std::shared_ptr<Menu> m; { std::lock_guard<std::mutex> l(g_r.setM); m = g_r.menu; } if (m && !m->ready) { FillMenu(p, *m); std::lock_guard<std::mutex> l(g_r.setM); if (g_r.menu == m && g_r.dev.Get() == dev.Get()) { m->ready = true; g_r.poke = true; SetEvent(g_wake); } } }
         if (!g_visible && !g_r.open) { if (host && (host->used || host->Gone())) helper(); continue; }   // the view has closed: its captures end with their process, and the next one waits
         if (!host || host->Gone()) helper();
         { RECT m; { std::lock_guard<std::mutex> l(g_r.setM); m = g_r.mon; } if (!EqualRect(&m, &mon)) { mon = m; wp.On(m); if (const float s = (m.bottom - m.top) / 1440.f; s != S) { S = cp.S = sp.S = s; layoutB(); } } }   // on another monitor than the last time, or it has changed

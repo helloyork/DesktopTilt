@@ -168,6 +168,16 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 // ---- window list, in Alt+Tab terms
 struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; bool here = true; };   // here: on the monitor the view is on (worker.h). desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
+// While a program does not answer, Windows hides its window and shows one of its own in that place, of the class "Ghost". That one is
+// of dwm.exe, which draws the whole desktop. This gives the program's own window for it, or nullptr. Not documented, but
+// there since Windows Vista. The other way round: whether this window has such a stand-in. It still counts as visible, but is not to be seen.
+inline HWND OwnWindow(HWND h) {
+    wchar_t c[16] = {}; if (!GetClassNameW(h, c, 16) || wcscmp(c, L"Ghost")) return h;
+    static const auto real = (HWND(WINAPI*)(HWND))(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "HungWindowFromGhostWindow"); const HWND r = real ? real(h) : nullptr; return r && r != h && IsWindow(r) ? r : nullptr;
+}
+inline bool HasGhost(HWND h) {
+    static const auto ghost = (HWND(WINAPI*)(HWND))(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GhostWindowFromHungWindow"); if (!ghost || !IsHungAppWindow(h)) return false; const HWND g = ghost(h); return g && g != h && IsWindowVisible(g);
+}
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
@@ -175,7 +185,7 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
         const LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW))) continue;
         if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) continue;
         DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof cl); if (cl && cl != DWM_CLOAKED_SHELL) continue; const int desk = deskOf(h); if (cl && (desk < 0 || desk == current)) continue;
-        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW")) continue;
+        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW") || HasGhost(h)) continue;
         GetWindowTextW(h, t, 256); if (!t[0]) continue;
         RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
         const bool mn = IsIconic(h) != 0; if (!mn && (r.right - r.left < 40 || r.bottom - r.top < 40)) continue;
@@ -190,6 +200,7 @@ inline std::wstring AppId(HWND h) {
     if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->GetValue(id, &v)) && v.vt == VT_LPWSTR && v.pwszVal) s = v.pwszVal; PropVariantClear(&v); return s;
 }
 inline std::wstring AppOf(HWND h, DWORD pid) {
+    if (const HWND own = OwnWindow(h); own && own != h) { h = own; GetWindowThreadProcessId(h, &pid); }   // or all programs that do not answer would be one
     std::wstring s = AppId(h); if (!s.empty()) s = L"id:" + s;
     if (s.empty()) if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { wchar_t b[1024]; DWORD n = 1024; if (QueryFullProcessImageNameW(p, 0, b, &n)) s = b; CloseHandle(p); }
     if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); const wchar_t host[] = L"\\applicationframehost.exe"; const size_t n = ARRAYSIZE(host) - 1;

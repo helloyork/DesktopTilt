@@ -1,6 +1,6 @@
 # The overview with two monitors or more. Runs in the guest, on its desktop, beside DesktopTilt.exe, its ini (hotkey Ctrl+Alt+D, no stacks) and
 # monprobe.exe; docs/development.md says how the VM gets two. -Do: which parts, each about half a minute.
-param([string]$Do='where,windows,pins,full,align')
+param([string]$Do='where,windows,pins,full,menu,align')
 Set-Location $PSScriptRoot
 Add-Type @"
 using System;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
@@ -18,6 +18,8 @@ public static List<R> All(){var v=new List<R>();EnumDisplayMonitors(IntPtr.Zero,
 public static void Keys(params byte[] k){foreach(var v in k)keybd_event(v,0,0,UIntPtr.Zero);for(int i=k.Length;i-->0;)keybd_event(k[i],0,2,UIntPtr.Zero);}
 public static void Down(byte v){keybd_event(v,0,0,UIntPtr.Zero);} public static void Release(byte v){keybd_event(v,0,2,UIntPtr.Zero);}
 public static void Click(){mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);}
+[DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
+public static void Menu(){keybd_event(160,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(8,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(16,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);keybd_event(160,0,2,UIntPtr.Zero);}
 public static void ClickTitle(IntPtr h){R r;GetWindowRect(h,out r);SetCursorPos(r.l+200,r.t+16);System.Threading.Thread.Sleep(60);Click();}
 static IntPtr V(){return FindWindow("DesktopTilt.overlay",null);} public static bool Up(){return IsWindowVisible(V());}
 public static string Where(){R r;GetWindowRect(V(),out r);return r.l+","+r.t+","+r.r+","+r.b;}}
@@ -62,6 +64,14 @@ if($parts -contains 'full'){   # a full-screen window keeps the overview off its
   [M]::Keys(17,18,68); Start-Sleep -Milliseconds 700; Check "full screen on $(Name $m): does not open there" (![M]::Up()); if([M]::Up()){ Shut }
   At $o; Open; Check "but on $(Name $o)" ([M]::Up() -and [M]::Where() -eq (Name $o)); Shut; $f.Close(); $f.Dispose(); [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300 }
  Quit $p; Set-Content DesktopTilt.ini $keep -Encoding UTF8 -NoNewline }
+if($parts -contains 'menu'){   # the menu of a window opens beside the pointer on either monitor, and its rows are where the log says
+ function Menus { @(gc $log -Encoding UTF8 | sls ' menu: (\d+)x(\d+) at (-?\d+),(-?\d+); minimize (-?\d+),(-?\d+)') }
+ $p=Run; Start-Sleep 2; foreach($m in $all){ $a=Window $m 0; $made+=$a; [M]::ClickTitle($a.MainWindowHandle); Start-Sleep -Milliseconds 300; At $m; Open; $x=[int]($m.l+($m.r-$m.l)*.88); $done=$false; $in=$true; $seen=''
+  foreach($part in .5,.42,.58,.35,.65){ if($done){ break }; $y=[int]($m.t+($m.b-$m.t)*$part); foreach($d in 30,15,0){ $null=[M]::SetCursorPos($x-$d,$y); Start-Sleep -Milliseconds 40 }; Start-Sleep -Milliseconds 300; $n=(Menus).Count; [M]::Menu(); Start-Sleep -Milliseconds 600; $l=Menus; if($l.Count -le $n){ continue }
+   $g=$l[-1].Matches[0].Groups; $w=[int]$g[1].Value; $h=[int]$g[2].Value; $mx=[int]$g[3].Value; $my=[int]$g[4].Value; $seen="${w}x$h at $mx,$my"; $in=$in -and $mx -ge $m.l -and $my -ge $m.t -and $mx+$w -le $m.r -and $my+$h -le $m.b -and ($mx -gt $x -or $mx+$w -lt $x)
+   $null=[M]::SetCursorPos([int]$g[5].Value,[int]$g[6].Value); Start-Sleep -Milliseconds 200; [M]::Click(); Start-Sleep -Milliseconds 700; $done=[M]::IsIconic($a.MainWindowHandle) }
+  Check "the menu on $(Name $m) minimizes the window ($seen)" ($done -and [M]::Up()); Check 'and lies on that monitor, beside the pointer' ($in -and $seen); Shut }
+ Quit $p; Close-Made }
 if($parts -contains 'align'){ foreach($m in $all){ At $m; foreach($k in 'align','livealign'){ ri "$k.txt" -ea 0; $p=Run "--$k $PSScriptRoot\$k.txt --force"; if(!$p.WaitForExit(20000)){ $p.Kill() }; $l=gc "$k.txt" -ea 0 | ?{ $_ -match 'before: ' -and $_ -notmatch 'sanity' };   # the caret of a window can blink after that
   Check "$k on $(Name $m)" ($l -and !($l | ?{ $_ -notmatch ': 0 of ' })); $l | ?{ $_ -notmatch ': 0 of ' } | %{ "      $_" } } } }
 if($parts -contains 'shots'){ $i=0; foreach($m in $all){ $made+=Window $m 0; $made+=Window $m 1 }; foreach($m in $all){ At $m; $p=Run "--shots $PSScriptRoot\sh$i --force"; if(!$p.WaitForExit(60000)){ $p.Kill() }; "shots of $(Name $m) in sh$i"; $i++ } }
