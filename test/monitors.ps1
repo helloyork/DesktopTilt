@@ -19,7 +19,10 @@ public static List<R> All(){var v=new List<R>();EnumDisplayMonitors(IntPtr.Zero,
 public static void Keys(params byte[] k){foreach(var v in k)keybd_event(v,0,0,UIntPtr.Zero);for(int i=k.Length;i-->0;)keybd_event(k[i],0,2,UIntPtr.Zero);}
 public static void Down(byte v){keybd_event(v,0,0,UIntPtr.Zero);} public static void Release(byte v){keybd_event(v,0,2,UIntPtr.Zero);}
 public static void Click(){mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);}
-[DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")]static extern bool ShowWindow(IntPtr h,int n); [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t); [DllImport("dwmapi.dll")]static extern int DwmGetWindowAttribute(IntPtr h,int a,out R r,int n);
+public static void HideTerminals(){foreach(var c in new[]{"CASCADIA_HOSTING_WINDOW_CLASS","ConsoleWindowClass"}){var h=IntPtr.Zero;while((h=FindWindowEx(IntPtr.Zero,h,c,null))!=IntPtr.Zero)if(IsWindowVisible(h))ShowWindow(h,0);}}
+// The pin of the only card on a screen of 2560 x 1440: the card has the shape of the window (CardPainter::High), and the perspective is that of vdprobe's OnScreen.
+public static int PinY(IntPtr h){R r;DwmGetWindowAttribute(h,9,out r,16);double high=56+Math.Round(420.0*(r.b-r.t)/(r.r-r.l));return (int)Math.Round(720+(22-high/2)/.98153);}
 public static void Menu(){keybd_event(160,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(8,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(16,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);keybd_event(160,0,2,UIntPtr.Zero);}
 public static void ClickTitle(IntPtr h){R r;GetWindowRect(h,out r);SetCursorPos(r.l+200,r.t+16);System.Threading.Thread.Sleep(60);Click();}
 static IntPtr V(){return FindWindow("DesktopTilt.overlay",null);} public static bool Up(){var h=V();return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}
@@ -52,11 +55,11 @@ if($parts -contains 'windows'){   # Win+Tab, Tab goes to the window used before 
  function Tabs($n){ [M]::Down(91); foreach($i in 1..$n){ [M]::Keys(9); Start-Sleep -Milliseconds 500 }; [M]::Release(91); $null=Until $false; Start-Sleep -Milliseconds 300; $f=[M]::GetForegroundWindow(); if($f -eq $a.MainWindowHandle){'a'}elseif($f -eq $b.MainWindowHandle){'b'}elseif($f -eq $c.MainWindowHandle){'c'}else{"another one"} }
  $r=Tabs 2; Check "the last window of this monitor: $r" ($r -eq 'a'); $r=Tabs 2; Check "the one before it: $r" ($r -eq 'b'); At $all[1]; $r=Tabs 2; Check "on the other monitor: $r" ($r -eq 'c')
  Quit $p; Close-Made; Set-Content DesktopTilt.ini $keep -Encoding UTF8 -NoNewline }
-if($parts -contains 'pins'){   # pinned on the primary monitor (2560 x 1440, with no other window than this one and the terminal of the test), and chosen with its key on the other one
+if($parts -contains 'pins'){   # pinned on the primary monitor (2560 x 1440, with no other window than this one: the terminal of the test is hidden), and chosen with its key on the other one
  $main=$all|?{ $_.l -eq 0 -and $_.t -eq 0 -and $_.r -eq 2560 -and $_.b -eq 1440 }; $far=$all|?{ $_.l -ne 0 }|select -First 1; if(!$main){ 'pins: the primary monitor has to be 2560 x 1440' } else {
- $a=Window $main 0; $b=Window $far 0; $made+=$a,$b; At $main; $p=Run; Start-Sleep 2; [M]::ClickTitle($a.MainWindowHandle); Start-Sleep -Milliseconds 300
+ [M]::HideTerminals(); $a=Window $main 0; $b=Window $far 0; $made+=$a,$b; $pin=[M]::PinY($a.MainWindowHandle); At $main; $p=Run; Start-Sleep 2; [M]::ClickTitle($a.MainWindowHandle); Start-Sleep -Milliseconds 300
  At $far; Open; [M]::Keys(49); Start-Sleep -Milliseconds 600; Check 'nothing is pinned yet' ([M]::Up()); Shut
- At $main; Open; foreach($d in 40,20,0){ $null=[M]::SetCursorPos(2402-$d,440+$d); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 400; [M]::Click(); Start-Sleep -Milliseconds 900; Check 'the click on the pin leaves the overview open' ([M]::Up()); Shut
+ At $main; Open; foreach($d in 40,20,0){ $null=[M]::SetCursorPos(2402-$d,$pin+$d); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 400; [M]::Click(); Start-Sleep -Milliseconds 900; Check 'the click on the pin leaves the overview open' ([M]::Up()); Shut
  [M]::ClickTitle($b.MainWindowHandle); Start-Sleep -Milliseconds 300; At $far; Open; Check 'on the other monitor' ([M]::Where() -eq (Name $far)); [M]::Keys(49); $shut=Until $false; Start-Sleep -Milliseconds 300; Check 'its key switches to it from there' ($shut -and [M]::GetForegroundWindow() -eq $a.MainWindowHandle); Quit $p; Close-Made } }
 if($parts -contains 'full'){   # a full-screen window keeps the overview off its own monitor only
  Add-Type -AssemblyName System.Windows.Forms; Set-Ini 'block_fullscreen = 2'; $p=Run; Start-Sleep 2
