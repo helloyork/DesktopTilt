@@ -66,7 +66,10 @@ static void Align(FILE* o) {
     g_hold = 2; Post(CMD_CLOSE); Sleep(1500); g.Take(); auto e = g.px; Diff(o, "last frame vs screen before", a0, e, g.w, g.h, g.f); g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "after hiding vs last frame", e, g.px, g.w, g.h, g.f);
 }
 static void AlignLive(FILE* o) {   // normal mode: is the live picture that lands still what the screen was
-    Grab g; if (!g.Take()) return; auto a0 = g.px; g_hold = 1; Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(300); g.Take(); Diff(o, "live: capture with overlay up vs before", a0, g.px, g.w, g.h, g.f); g_hold = 0; Sleep(900); g_hold = 2; Post(CMD_CLOSE); Sleep(1300); g.Take(); Diff(o, "live: capture under the last frame vs before", a0, g.px, g.w, g.h, g.f); auto e = g.px; g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "live: after hiding vs under the last frame", e, g.px, g.w, g.h, g.f);
+    struct {   // through GDI: a process can have only one duplication of a display, and that is the view's
+        std::vector<uint8_t> px; int w = 0, h = 0; const DXGI_FORMAT f = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bool Take() { MONITORINFO m{sizeof m}; std::vector<uint32_t> b; px.clear(); if (!GetMonitorInfoW(MonitorFromPoint(OpenAt(), MONITOR_DEFAULTTOPRIMARY), &m) || !ScreenBits(m.rcMonitor, b)) return false; w = m.rcMonitor.right - m.rcMonitor.left; h = m.rcMonitor.bottom - m.rcMonitor.top; px.assign((uint8_t*)b.data(), (uint8_t*)(b.data() + b.size())); return true; }
+    } g; if (!g.Take()) { fprintf(o, "grab failed\n"); return; } auto a0 = g.px; g_hold = 1; Post(CMD_TOGGLE); WaitVis(true, 3000); Sleep(300); g.Take(); Diff(o, "live: capture with overlay up vs before", a0, g.px, g.w, g.h, g.f); g_hold = 0; Sleep(900); g_hold = 2; Post(CMD_CLOSE); Sleep(1300); g.Take(); Diff(o, "live: capture under the last frame vs before", a0, g.px, g.w, g.h, g.f); auto e = g.px; g_hold = 0; SetEvent(g_wake); WaitVis(false, 3000); Sleep(200); g.Take(); Diff(o, "live: after hiding vs under the last frame", e, g.px, g.w, g.h, g.f);
 }
 // Is the mouse pointer painted into the captured desktop? Moves it between two places and compares
 // the picture around each with and without it there.
@@ -206,13 +209,13 @@ static void FitTest(FILE* o, const std::wstring& dir) {
     auto fitting = [](const Card& c) { const float wide = (float)(c.rect.right - c.rect.left), got = (float)c.cap->tw, ar = got / c.cap->th, k = g_r.S, drawn = c.pin ? std::min(420 * k, 236 * k * ar) : std::min(c.tw, c.th * ar); return got >= drawn && (got < drawn * 2.4f || c.cap->Half() == 3 || wide < drawn * 2.4f); };
     auto whole = [](const Card& c) { return std::abs((int)(c.rect.right - c.rect.left) - c.cap->tw) < 24 && !c.cap->Half(); };
     const bool g0 = g_r.t.gridDef; if (g0) { fprintf(o, "FAIL: set layout = tilt first\n1 failed\n"); return; }
-    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200); auto v = cards(); const float S = g_r.S; bool shape = true, same = true; int seen = 0;
+    Post(CMD_TOGGLE); WaitVis(true, 4000); Sleep(2200); auto v = cards(); const float S = g_r.S; bool shape = true, same = true; int seen = 0; const bool narrow = g_r.W / S < Places::kWide;
     for (auto& c : v) { std::lock_guard<std::mutex> l(g_r.setM);
         const float box = c->tw / c->th, ar = c->cap && c->cap->th ? (float)c->cap->tw / c->cap->th : 0; const bool on = c->gn < 2 || !c->si, here = on && !c->pin && !c->pinned && c->y + c->h * .5f <= 630 * S; seen += here;
-        if (!c->pin) shape &= box > 16 / 9.f - .02f && (c->gn > 1 || std::fabs(box - std::max(c->ga, 16 / 9.f)) < .03f); if (ar > 0 && c->ga > .46f && c->ga < 2.79f) same &= std::fabs(ar / c->ga - 1) < .03f;
+        if (!c->pin) shape &= (c->gn > 1 && c->si) || std::fabs(box / (narrow ? std::max(c->ga, 16 / 9.f) : c->ga) - 1) < .02f; if (ar > 0 && c->ga > .46f && c->ga < 2.79f) same &= std::fabs(ar / c->ga - 1) < .03f;
         fprintf(o, "      %-30.30ls window %ldx%ld, card %.0fx%.0f, picture %dx%d (halved %d)%s\n", c->title.c_str(), c->rect.right - c->rect.left, c->rect.bottom - c->rect.top, c->w / S, c->h / S, c->cap ? c->cap->tw : 0, c->cap ? c->cap->th : 0, c->cap ? c->cap->Half() : 0, here ? "" : ", not all on the screen"); }
     fprintf(o, "      %d cards, %d of them whole on the screen\n", (int)v.size(), seen);
-    check("the cards have the shape of their windows, up to 16:9", shape && !v.empty()); check("and the pictures have it", same); check("the pictures are as large as the cards need", pictures(fitting)); shot(L"FIT-tilt");
+    check("the cards have the shape of their windows", shape && !v.empty()); check("and the pictures have it", same); check("the pictures are as large as the cards need", pictures(fitting)); shot(L"FIT-tilt");
     HWND pin = nullptr; for (auto& c : v) if (!c->minimized && !c->pin) pin = c->hwnd; { std::lock_guard<std::mutex> l(g_r.setM); DWORD pid = 0; if (pin && GetWindowThreadProcessId(pin, &pid)) g_r.pins.push_back({pin, pid}); } WakeWorker(); Sleep(1500);
     v = cards(); Sleep(1500); check("none is made again while nothing changes, with one pinned", v == cards() && std::any_of(v.begin(), v.end(), [](auto& c) { return c->pin; }));
     Post(CMD_LAYOUT); check("in the grid the pictures are as large as the windows", pictures(whole)); Sleep(600); shot(L"FIT-grid"); Post(CMD_LAYOUT); check("and small again after it", pictures(fitting)); Sleep(600); shot(L"FIT-tilt-again");

@@ -373,6 +373,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     bool sealed = false; { Config c; c.Reload(); if (c.F("block_injected", 1) != 0 && !has(L"--unsealed")) { PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sp{}; sp.MicrosoftSignedOnly = 1; sealed = SetProcessMitigationPolicy(ProcessSignaturePolicy, &sp, sizeof sp) != 0; } }
     g_capSealed = sealed; winrt::init_apartment(winrt::apartment_type::single_threaded); MoveFileExW((ExeDir() + L"DesktopTilt.log").c_str(), (ExeDir() + L"DesktopTilt.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
     g_r.cfg.Reload(); g_r.t.Load(g_r.cfg); g_r.grid = g_r.t.gridDef; g_r.place = g_r.t.placeDef; g_zh = ZhFor(g_r.cfg.S("language", "auto")); g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    if (g_r.t.standby) Log(g_r.t.standby == 2 ? L"a desktop duplication is kept on standby" : L"virtual machine: a desktop duplication is kept on standby if new ones are lost");
     WNDCLASSW wc{}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = kOverlayClass; RegisterClassW(&wc);
     // Not activated: taking the focus would grey out the title bar of the active window, which
     // would be visible in the picture at both ends. Keys come in as hotkeys while it is up. The one
@@ -382,13 +383,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     BOOL off = TRUE; DwmSetWindowAttribute(g_hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); SetPropW(g_hwnd, L"NonRudeHWND", (HANDLE)1);
     if (g_r.t.exclude && !has(L"--align ")) { if (!SetWindowDisplayAffinity(g_hwnd, WDA_EXCLUDEFROMCAPTURE)) { Log(L"cannot hide from capture (%lu): using a still picture", GetLastError()); g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); } } else { g_r.cfg.kv["live"] = "0"; g_r.t.Load(g_r.cfg); }
     g_testPlain = has(L"--align "); g_bench = has(L"--bench"); g_keepSessions = g_bench || has(L"--desks");
-    if (!g_r.Init() || (sealed && has(L"--test-seal-fails"))) {
+    bool ready = g_r.Init();
+    if (!ready && !sealed && InVM()) for (const double from = NowMs(); !ready && NowMs() - from < 20000; ready = g_r.Init()) Sleep(500);   // at sign-in the display driver of a virtual machine may still be on its way. Sealed, the start without that comes first
+    if (!ready || (sealed && has(L"--test-seal-fails"))) {
         if (sealed) { CloseHandle(mx); wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring line = L"\"" + std::wstring(exe) + L"\" " + args + L" --unsealed"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 0; }
         MessageBoxW(nullptr, TR(L"无法初始化 Direct3D，详细信息请查看 DesktopTilt.log。", L"Direct3D could not be initialized. See DesktopTilt.log for details."), L"DesktopTilt", MB_ICONERROR); return 1; }
     g_uiCfg.Reload(); if (has(L"--find")) { g_uiCfg.kv["keyboard"] = "search"; g_r.t.search = true; } SetupKeys(g_uiCfg);
     IF_RECORDING(g_rec.done = RecordingEnded;)
     g_r.askWindows = [] { g_desks.Ask(); }; g_r.dropWindows = WakeWorker;   // the desks thread wakes the worker once it knows the desktops
-    if (has(L"--test-hold ")) g_testHold = _wtoi(ArgAfter(args, L"--test-hold ").c_str()); g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
+    if (has(L"--test-hold ")) g_testHold = _wtoi(ArgAfter(args, L"--test-hold ").c_str()); if (has(L"--test-lose ")) g_testLose = _wtoi(ArgAfter(args, L"--test-lose ").c_str()); g_testNoDesks = has(L"--test-no-desks"); g_testHangDesks = has(L"--test-hang-desks"); g_testNoMoves = has(L"--test-no-moves"); g_testRefuseMoves = has(L"--test-refuse-moves");
     CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr)); std::thread worker(WorkerMain), desks(DeskMain), render([] { winrt::init_apartment(winrt::apartment_type::multi_threaded); g_r.Loop(); if (g_visible) { ShowWindow(g_hwnd, SW_HIDE); g_visible = false; } }), test;
     if (has(L"--bench") || has(L"--align ") || has(L"--shots") || has(L"--livealign") || has(L"--desks") || has(L"--pointer") || has(L"--find") || has(L"--fit")) test = std::thread(TestMain, args); if (has(L"--test-hang-render")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangRender = 1; Post(CMD_LAYOUT); }).detach(); if (has(L"--test-hang-ui")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); g_testHangUi = 1; }).detach(); if (has(L"--test-crash")) std::thread([] { while (!g_visible) Sleep(20); Sleep(900); *(volatile int*)8 = 1; }).detach();
     // Which windows were used last. The event alone is not enough: for a window that opens behind the others, because the user is busy in
