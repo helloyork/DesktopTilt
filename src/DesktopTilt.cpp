@@ -44,7 +44,7 @@ enum { WM_APP_STATE = WM_APP + 1, WM_APP_TRAY, WM_APP_CMD, WM_APP_ESC, WM_APP_PT
 // window message, which any program could send.
 static std::atomic<int> g_layoutSave{-1};
 enum { HK_TOGGLE = 1, HK_ESC, HK_LAYOUT, HK_NAV /* and the next seven */ IF_RECORDING(, HK_REC = HK_NAV + 8) };
-enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_NAV, CMD_PICK, CMD_STEP, CMD_DESKADD, CMD_DESKDEL, CMD_SIDE, CMD_BACK, CMD_PIN, CMD_DOWN, CMD_DRAGEND, CMD_ALT, CMD_FIND, CMD_MENU, CMD_MENUKEY IF_RECORDING(, CMD_REC) };
+enum { CMD_TOGGLE = 1, CMD_CLOSE, CMD_LAYOUT, CMD_CLICK, CMD_WHEEL, CMD_ABORT, CMD_DESK, CMD_QUIT, CMD_DESKS, CMD_DESKSYNC, CMD_NAV, CMD_PICK, CMD_STEP, CMD_DESKADD, CMD_DESKDEL, CMD_SIDE, CMD_BACK, CMD_PIN, CMD_DOWN, CMD_DRAGEND, CMD_ALT, CMD_FIND, CMD_MENU, CMD_MENUKEY IF_RECORDING(, CMD_REC), CMD_PARK };
 static_assert(WM_APP_CMD == WM_APP_COMMAND && CMD_TOGGLE == kCommandToggle && CMD_QUIT == kCommandQuit);   // the other programs send these
 static constexpr bool kWidgets = false;   // the second layout, with cards for a clock, music and volume: only placeholders so far, so not in the first version
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
@@ -1210,11 +1210,20 @@ struct Renderer {
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); MenuClose(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
         Queue(1);
-        ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
+        // On Windows 11, not ShowWindow(SW_HIDE): once a window with WDA_EXCLUDEFROMCAPTURE has been hidden and shown
+        // again, DWM leaves its place black in the duplicated desktop (the desktop preview goes black, the window
+        // cards stay), from the second opening on, and setting the affinity again does not help. A window that stays
+        // shown and is moved out of the way keeps the desktop picture; the next opening moves it back on screen (Open).
+        // Windows 10 keeps hiding it: there the affinity is forgotten instead, which Open sets again.
+        if (Windows11()) Park(); else ShowWindow(g_hwnd, SW_HIDE);
+        g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         animNext = 0;
         if (g_altView.exchange(false)) grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
         if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(std::move(sess)); }
     }
+    // Out of the virtual screen, but still shown (see Hide). Again after a display change: the virtual screen can grow
+    // to where the window was parked, which would leave it on top of the new monitor.
+    void Park() { SetWindowPos(g_hwnd, nullptr, GetSystemMetrics(SM_XVIRTUALSCREEN) - W - 8, GetSystemMetrics(SM_YVIRTUALSCREEN) - H - 8, W, H, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER); }
     void Report() {   // usual: the longest a frame stays when none is late
         for (const auto& s : sess.switches) Log(L"on desktop %d: %.1f ms to switch, %.1f ms until live", s.desk + 1, s.shell - s.start, s.ready - s.start);
         if (sess.f.size() < 3) return; std::vector<double> iv; int over = 0; const double usual = t.animFps > 0 ? std::max(1., std::ceil(Gap() / period - .01)) * period : period; for (size_t i = 1; i < sess.f.size(); ++i) if (sess.f[i].anim && !sess.f[i].gap && sess.f[i - 1].anim) { double d = sess.f[i].start - sess.f[i - 1].start; iv.push_back(d); if (d > usual + .5 * period) ++over; }
@@ -1294,6 +1303,7 @@ struct Renderer {
     }
     void Handle(Cmd c) {
         IF_RECORDING(if (c.id == CMD_REC) { ToggleRecording(); return; })
+        if (c.id == CMD_PARK) { if (!open) Park(); return; }
         if (c.id == CMD_ALT) {
             using alt_switch::Action; const auto action = static_cast<Action>(c.a);
             if (action == Action::Begin) {

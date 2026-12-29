@@ -271,7 +271,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_RBUTTONDOWN: g_menuFrom = -1; if (!g_held && !g_altView && ((w & MK_SHIFT) || (GetAsyncKeyState(VK_SHIFT) & 0x8000))) { g_menuFrom = (int)l; g_shiftUsed = true; } return 0;
     case WM_RBUTTONUP: if (g_menuFrom == -1) Post(CMD_BACK, 2); else if (Inside(h, l)) Post(CMD_MENU, g_menuFrom, (int)l); g_menuFrom = -1; return 0;
     case WM_MOUSEWHEEL: Post(CMD_WHEEL, GET_WHEEL_DELTA_WPARAM(w)); return 0;
-    case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); return 0;
+    case WM_DISPLAYCHANGE: traymenu::Close(true); if (g_visible) Post(CMD_ABORT); else Post(CMD_PARK); return 0;
     case WM_ERASEBKGND: return 1; case WM_PAINT: ValidateRect(h, nullptr); return 0; case WM_CLOSE: Post(CMD_CLOSE); return 0;
     }
     return DefWindowProcW(h, m, w, l);
