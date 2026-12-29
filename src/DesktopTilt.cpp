@@ -959,7 +959,7 @@ struct Renderer {
         std::vector<CB> rings;   // around what is to be seen of a card, so over the one that covers the rest of it
         for (size_t n = 0; n < cards.size(); ++n) { const int q = cards[n].first; Card* c = cards[n].second; roof = c->carry ? 0 : BarIn();
             Plane cp = c->pin ? pinP : colP; float a = std::clamp(c->in.x * 1.5f, 0.f, 1.f) * vis * tilt * (1 - .6f * c->dim.x); if (a <= .001f) continue; float y = c->pos.x - scroll[q].x; const float lim = ColH() * S * .5f;
-            a *= (c->carry ? 1 : Smooth(lim + 60 * S, lim - 10 * S, std::fabs(y) + c->h * .5f - c->h * .35f)) * (c->si > 2 ? 1 - c->stk.x : 1); if (a <= .001f) continue;
+            a *= (c->carry ? 1 : EndFade(*c, y, lim)) * (c->si > 2 ? 1 - c->stk.x : 1); if (a <= .001f) continue;
             float x = ((1 - c->in.x) * (c->pinned ? -.8f : c->pin ? .5f : 1) + gs) * t.slide * S + c->ox.x, g = grow(*c), size = 1, whole = a;   // whole: for its picture, which is what is left when it has landed on a desktop
             if (c->carry) { const Held p = Hold(*c, c->pin ? PinPose() : ColPose(), x, y, c->tw > 0 ? c->tw : c->w, c->ty); cp = p.pl; x = p.x; y = p.y; g *= size = p.g; whole = a *= p.a; a *= 1 - Smooth(.3f, .9f, p.fly); }
             const float w = c->w * .5f * g, h = c->h * .5f * g, rr = (c->pin ? 11 : 16) * S * size;   // to and from the pinned column
@@ -1016,13 +1016,22 @@ struct Renderer {
     bool HitCard(float mx, float my, int& set, std::shared_ptr<Card>& c, int& part) {
         if (OnBar(mx, my)) return false; if (grid) return !layout && gridS.x > .5f && main.x > .5f && HitGrid(mx, my, set, c, part);
         for (int k = 0; k < (layout ? 1 : 2); ++k) {
-            set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > ColH() * S * .5f + 20) continue;
+            set = k ? kSetPin : layout ? kSetB : curDesk; float x, y; if (!Unproject(k ? PinPlane() : ColPlane(), mx, my, (float)W, (float)H, x, y) || std::fabs(y) > ColH() * S * .5f + (Peeks(k == 1) ? kPeek * S : 20)) continue;
             for (auto& q : sets[set]) { const float dy = y - (q->pos.x - scroll[set].x);
                 if (q->pinned || q->carry || !q->hit || q->in.x <= .5f || std::fabs(dy) >= q->h * .5f) continue;
                 const bool many = q->gn > 1, out = many && q->stk.target < .5f; if (many && !out && q->si) continue; const float at = q->ox.target, l = at - q->w * .5f - (many && !out ? 26 * S : 0), r = out && q->si ? at - q->w * .5f + q->vis : at + q->w * .5f; if (x <= l || x >= r) continue;   // of each card in a stack that is spread out, what is to be seen of it
                 c = q; part = 0; if (q->hwnd && HasButtons(*q)) for (int i = 1; i <= 2; ++i) { const Btn b = Button(*q, i); if (std::fabs(x - at - b.x) < b.h + 2 * S && std::fabs(dy - b.y) < b.h + 2 * S) part = i; } return true; }
         }
         return false;
+    }
+    // What is left of a card at an end of its column (y: from the middle of it, lim: half its height). The next window shows there,
+    // faded, down to the edge of the screen, so that one can see that there are more. Not in the pinned column, and not on a narrow
+    // screen, where the desktops are right below: there a card is gone soon after the end.
+    static constexpr float kPeek = 130;
+    bool Peeks(bool pin) const { return !pin && W / S >= Places::kWide; }
+    float EndFade(const Card& c, float y, float lim) const {
+        y = std::fabs(y) - lim; if (!Peeks(c.pin)) return Smooth(60 * S, -10 * S, y + c.h * .15f);
+        const float t = std::clamp((c.h * .5f + kPeek * S - y) / (std::min(c.h, 292 * S) * .65f + (kPeek + 10) * S), 0.f, 1.f); return t * (2 - t);   // by how much of it is inside: a high one counts as an ordinary one
     }
     // The height of the columns, at a height of 1440. With the field of the search at the top they end below it, also at their right edge, which comes closer.
     float ColH() const { const Places at = At(); if (W / S < Places::kWide) return at.colH; const float d = t.eye * W; return Seeking() && d > 0 ? std::min(t.colH, (1440 - 2 * kRoof) * (1 - t.colW * .5f * S * std::fabs(std::sin(t.colYaw * 3.14159265f / 180)) / d)) : t.colH; }

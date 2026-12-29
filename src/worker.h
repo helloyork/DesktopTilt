@@ -25,7 +25,7 @@ static void LayoutSet(CardSet& v, float S, float colH, float gap) {   // cards c
 }
 static RECT MonitorOf(HWND h) { MONITORINFO m{sizeof m}; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m); return m.rcMonitor; }   // of a minimized window: where it will be again
 struct CardPainter {
-    Painter& p; float S, W; float ss() const { return S * 1.5f; }
+    Painter& p; float S, W; bool narrow = false; float ss() const { return S * 1.5f; }
     using C = Painter::Canvas;
     template <class F> std::shared_ptr<Card> Make(float h, F draw) {
         auto c = std::make_shared<Card>(); C k; if (!p.Begin(k, W, h, ss())) return c; k.rt->Clear(D2D1::ColorF(0x1f2126)); draw(k); c->base = p.End(k); c->w = W * S; c->h = h * S; return c;
@@ -34,10 +34,10 @@ struct CardPainter {
     void Title(Card& c, const std::wstring& s, float x, float w, float h, float size) { C k; if (!p.Begin(k, w, h, ss())) return; k.Text(s, 0, 0, w, h, size, 0xffffff); c.tlab = p.End(k); c.tlx = x * S; c.tlw = w * S; c.tlh = h * S; }
     // bare: only what it is and where, nothing drawn. That takes no time, and is all the grid needs to let the windows go.
     std::shared_ptr<Card> Blank(const WinInfo& w, float h) { auto c = std::make_shared<Card>(); c->w = W * S; c->h = h * S; c->bare = true; Shape(*c, w); return c; }
-    // A card has the shape of its window, so all of the window is to be seen and nothing is cut off. One that is taller than an ordinary
-    // wide window is shown smaller in a card as high as that one's, or a few tall windows would fill the column.
-    float High(const WinInfo& w) const { return 56 + std::round((W - 20) / std::max(Aspect(w), 16 / 9.f)); }
-    float Seen(const WinInfo& w) const { const float a = Aspect(w); return std::min(W - 20, (High(w) - 56) * a); }   // how wide the window is in it
+    // A card has the shape of its window, so all of the window is to be seen and nothing is cut off. On a narrow screen, where the column
+    // is short, one that is taller than 16:9 is shown smaller in a card of that shape, or a single tall window would fill the column.
+    float High(const WinInfo& w) const { return 56 + std::round((W - 20) / std::max(Aspect(w), narrow ? 16 / 9.f : 0)); }
+    float Seen(const WinInfo& w, float high) const { const float a = Aspect(w); return std::min(W - 20, (high - 56) * a); }   // how wide the window is in it
     std::shared_ptr<Card> Window(const WinInfo& w, float h, bool bare = false) {
         ComPtr<IWICBitmap> icon; if (!bare) icon = WindowIcon(p, w.h); IWICBitmap* ic = icon.Get();
         auto c = bare ? Blank(w, h) : Make(h, [&](C& k) { if (ic) k.Icon(ic, 14, 11, 22); else k.Box(14, 11, 22, 22, 6, 0x5b6170); k.Box(10, 46, W - 20, h - 56, 9, 0x16171b); k.Icon(ic, W / 2 - 24, 46 + (h - 56) / 2 - (w.minimized ? 36 : 24), 48); if (w.minimized) k.Text(TR(L"已最小化", L"Minimized"), 10, 46 + (h - 56) / 2 + 18, W - 20, 26, 13, 0xffffff, .5f, 1); });
@@ -184,7 +184,7 @@ static void WorkerMain() {
         if (!g_visible && !g_r.open) { if (host && (host->used || host->Gone())) helper(); continue; }   // the view has closed: its captures end with their process, and the next one waits
         if (!host || host->Gone()) helper();
         { RECT m; { std::lock_guard<std::mutex> l(g_r.setM); m = g_r.mon; } if (!EqualRect(&m, &mon)) { mon = m; wp.On(m); if (const float s = (m.bottom - m.top) / 1440.f; s != S) { S = cp.S = sp.S = s; layoutB(); } } }   // on another monitor than the last time, or it has changed
-        { const Places at = g_r.t.At(wideOf()); sp.W = at.pinW; if (cp.W != at.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = at.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); } }   // settings changed since the last opening, or the monitor is of another shape
+        { const Places at = g_r.t.At(wideOf()); sp.W = at.pinW; cp.narrow = wideOf() < Places::kWide; if (cp.W != at.colW || gap != g_r.t.colGap || colH != g_r.t.colH) { cp.W = at.colW; gap = g_r.t.colGap; colH = g_r.t.colH; layoutB(); } }   // settings changed since the last opening, or the monitor is of another shape
         DeskList dl; int gen; { std::lock_guard<std::mutex> l(g_desks.m); dl = g_desks.list; gen = g_desks.listGen; } const int n = (int)dl.d.size(); if (!n) continue;
         auto valid = [&] { if (!g_r.open || gen <= g_r.openGen || g_r.dev.Get() != dev.Get() || !EqualRect(&g_r.mon, &mon)) return false; if (const int ig = g_r.instGen; ig && ig != gen) return false; std::lock_guard<std::mutex> l(g_desks.m); return gen == g_desks.listGen; };   // setM held: still the same opening, the same device, the same monitor and the same desktops, and after the first list only one the scene has been laid out for (it wakes this thread then)
         // Start off the render thread. Use the existing desktop texture, including its mip chain.
@@ -207,8 +207,13 @@ static void WorkerMain() {
         // How often the picture of a window can be halved and still be as sharp as its card can show it. In the grid, and in Alt+Tab, a
         // window leaves its place on the desktop as it is there: not at all. A window on another desktop is also seen in the picture of
         // that desktop, which comes in large when one goes there: once.
+        // The cards of a stack are all as high as that of the window in front, so that they lie even and the stack has its shape.
+        auto high = [&](const WinInfo& w, int q) {
+            if (stacks && !w.app.empty() && !isPin(w.h)) for (auto& o : ws) if (o.here && (o.desk == q || o.desk < 0) && o.app == w.app && !isPin(o.h)) return cp.High(o);
+            return cp.High(w);
+        };
         auto halves = [&](const WinInfo& w) {
-            if (g_r.grid || alt) return 0; const float wide = (float)(w.r.right - w.r.left); int k = 0; if (wide > 0) for (const float need = cp.Seen(w) * S * 1.08f; k < 3 && wide / float(2 << k) >= need; ) ++k;   // a card under the mouse is a little larger, and so is the side of the column that comes closer
+            if (g_r.grid || alt) return 0; const float wide = (float)(w.r.right - w.r.left); int k = 0; if (wide > 0) for (const float need = cp.Seen(w, high(w, w.desk < 0 ? dl.current : w.desk)) * S * 1.08f; k < 3 && wide / float(2 << k) >= need; ) ++k;   // a card under the mouse is a little larger, and so is the side of the column that comes closer
             return w.desk == dl.current || w.desk < 0 || isPin(w.h) ? k : std::min(k, 1);
         };
         auto halvesOf = [&](HWND h) { for (auto& w : ws) if (w.h == h) return halves(w); return 0; };
@@ -217,11 +222,9 @@ static void WorkerMain() {
         // Brings one set of cards in line with the windows it should show. False: the view has closed.
         auto sync = [&](int q, const std::vector<const WinInfo*>& mine, bool bare = false) {
             CardSet old; bool fresh; { std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; fresh = !g_r.setReady[q] || g_r.setGen[q] != gen; old = g_r.sets[q]; }   // fresh with cards: the desktops changed while the view is up, and these stayed
-            std::map<std::wstring, float> stackH; if (stacks && q != kSetPin) for (auto* w : mine) if (!w->app.empty() && !isPin(w->h)) { float& h = stackH[w->app]; h = std::max(h, cp.High(*w)); }   // the cards of a stack are all as high as the highest
-            auto high = [&](const WinInfo& w) { const auto i = isPin(w.h) ? stackH.end() : stackH.find(w.app); return i != stackH.end() ? i->second : cp.High(w); };
             Tex lab, wall; if (fresh && q != kSetPin) { const float nw = g_r.t.NameW(n, wideOf()); lab = cp.Label(dl.d[q].name.empty() ? (nw < 76 && wideOf() < Places::kWide ? L"" : TR(L"桌面 ", L"Desktop ")) + std::to_wstring(q + 1) : dl.d[q].name, nw);   // only its number, where there is no room for more
                 wall = wp.Get(dl.d[q].wallpaper); }
-            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized || std::fabs(now[i]->ga - cp.Aspect(w)) > .01f || now[i]->w != (q == kSetPin ? sp : cp).W * S || (q != kSetPin && now[i]->h != high(w) * S)) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, high(w), bare); }   // also when its window has another shape now
+            std::vector<std::shared_ptr<Card>> now(mine.size()); for (size_t i = 0; i < mine.size(); ++i) { const WinInfo& w = *mine[i]; for (auto& o : old) if (o->hwnd == w.h) now[i] = o; if (!now[i] || (now[i]->bare && !bare) || now[i]->title != w.title || now[i]->minimized != w.minimized || std::fabs(now[i]->ga - cp.Aspect(w)) > .01f || now[i]->w != (q == kSetPin ? sp : cp).W * S || (q != kSetPin && now[i]->h != high(w, q) * S)) now[i] = q == kSetPin ? sp.Small(w, bare) : cp.Window(w, high(w, q), bare); }   // also when its window has another shape now
             std::lock_guard<std::mutex> l(g_r.setM); if (!valid()) return false; CardSet v; std::vector<bool> used(mine.size()); bool change = fresh;
             for (auto& o : old) {
                 size_t i = 0; while (i < mine.size() && mine[i]->h != o->hwnd) ++i;
