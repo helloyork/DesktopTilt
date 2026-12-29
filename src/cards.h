@@ -45,7 +45,7 @@ struct Carry {   // of one card, or of the cards of one stack
 };
 
 struct Card {
-    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap; double capT = 0;   // cap: shared when a window is on every desktop
+    HWND hwnd = nullptr; std::wstring title; Tex base; std::shared_ptr<WinCap> cap, next; double capT = 0;   // cap: shared when a window is on every desktop. next: one with a picture of another size, which takes its place once it has one
     RECT rect{}; bool minimized = false, maximized = false;
     float y = 0, w = 0, h = 0;               // plane px, y = centre
     float tx = 0, ty = 0, tw = 0, th = 0;    // picture area inside the card, centre-relative
@@ -71,7 +71,10 @@ struct Card {
     std::shared_ptr<Carry> carry; float rx = 0, ry = 0; bool loose = false;
     int num = 0;                             // a pinned window: its key, 1 to 10 (10 is the 0), or 0
     // What a card made anew, for another title or picture, takes over from the one it replaces.
-    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; carry = o.carry; rx = o.rx; ry = o.ry; loose = o.loose; }
+    void Follow(const Card& o) { ox = o.ox; stk = o.stk; top = o.top; vis = o.vis; ghm = o.ghm; oplaced = o.oplaced; up = o.up; high = o.high; gn = o.gn; si = o.si; gs = o.gs; num = o.num; carry = o.carry; rx = o.rx; ry = o.ry; loose = o.loose; hit = o.hit; sought = o.sought; }
+    // The search: hit is 0 for a window that does not have what was typed, above 0 how well it fits, and -1 while nothing is looked for.
+    // keyLow, keyIni: its title made ready for that, once. sought: it has been left out before, so it fades in when it is back.
+    int hit = -1; std::wstring keyLow, keyIni; bool sought = false;
 };
 using CardSet = std::vector<std::shared_ptr<Card>>;
 
@@ -101,6 +104,12 @@ struct Painter {
             f->SetTextAlignment(align == 0 ? DWRITE_TEXT_ALIGNMENT_LEADING : align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
             DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER}; ComPtr<IDWriteInlineObject> e; p->dw->CreateEllipsisTrimmingSign(f.Get(), &e); f->SetTrimming(&t, e.Get());
             Col(rgb, a); rt->DrawText(s.c_str(), (UINT)s.size(), f.Get(), D2D1::RectF(x, y, x + bw, y + bh), br.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        float Measure(const std::wstring& s, float size, int weight = 400, const wchar_t* font = L"Microsoft YaHei UI") {   // how wide it comes out, same settings as Text
+            ComPtr<IDWriteTextFormat> f; if (FAILED(p->dw->CreateTextFormat(font, nullptr, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &f))) return 0;
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); ComPtr<IDWriteTextLayout> l;
+            if (FAILED(p->dw->CreateTextLayout(s.c_str(), (UINT)s.size(), f.Get(), 1e5f, size * 2, &l))) return 0;
+            DWRITE_TEXT_METRICS m{}; return l && SUCCEEDED(l->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0;
         }
         void Icon(IWICBitmap* b, float x, float y, float s) {
             if (!b) return; ComPtr<IWICFormatConverter> c; p->wic->CreateFormatConverter(&c);
@@ -159,6 +168,16 @@ inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {
 // ---- window list, in Alt+Tab terms
 struct WinInfo { HWND h; std::wstring title; bool minimized, maximized; RECT r; int desk; std::wstring app; bool here = true; };   // here: on the monitor the view is on (worker.h). desk: -1 = on all of them. app: filled in by who needs it (AppOf)
 // deskOf gives the desktop of a window (-1 unknown). Windows on other desktops are cloaked by the shell.
+// While a program does not answer, Windows hides its window and shows one of its own in that place, of the class "Ghost". That one is
+// of dwm.exe, which draws the whole desktop. This gives the program's own window for it, or nullptr. Not documented, but
+// there since Windows Vista. The other way round: whether this window has such a stand-in. It still counts as visible, but is not to be seen.
+inline HWND OwnWindow(HWND h) {
+    wchar_t c[16] = {}; if (!GetClassNameW(h, c, 16) || wcscmp(c, L"Ghost")) return h;
+    static const auto real = (HWND(WINAPI*)(HWND))(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "HungWindowFromGhostWindow"); const HWND r = real ? real(h) : nullptr; return r && r != h && IsWindow(r) ? r : nullptr;
+}
+inline bool HasGhost(HWND h) {
+    static const auto ghost = (HWND(WINAPI*)(HWND))(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GhostWindowFromHungWindow"); if (!ghost || !IsHungAppWindow(h)) return false; const HWND g = ghost(h); return g && g != h && IsWindowVisible(g);
+}
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
@@ -166,7 +185,7 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
         const LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW))) continue;
         if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) continue;
         DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof cl); if (cl && cl != DWM_CLOAKED_SHELL) continue; const int desk = deskOf(h); if (cl && (desk < 0 || desk == current)) continue;
-        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW")) continue;
+        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW") || HasGhost(h)) continue;
         GetWindowTextW(h, t, 256); if (!t[0]) continue;
         RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
         const bool mn = IsIconic(h) != 0; if (!mn && (r.right - r.left < 40 || r.bottom - r.top < 40)) continue;
@@ -181,6 +200,7 @@ inline std::wstring AppId(HWND h) {
     if (SUCCEEDED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->GetValue(id, &v)) && v.vt == VT_LPWSTR && v.pwszVal) s = v.pwszVal; PropVariantClear(&v); return s;
 }
 inline std::wstring AppOf(HWND h, DWORD pid) {
+    if (const HWND own = OwnWindow(h); own && own != h) { h = own; GetWindowThreadProcessId(h, &pid); }   // or all programs that do not answer would be one
     std::wstring s = AppId(h); if (!s.empty()) s = L"id:" + s;
     if (s.empty()) if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { wchar_t b[1024]; DWORD n = 1024; if (QueryFullProcessImageNameW(p, 0, b, &n)) s = b; CloseHandle(p); }
     if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size()); const wchar_t host[] = L"\\applicationframehost.exe"; const size_t n = ARRAYSIZE(host) - 1;
