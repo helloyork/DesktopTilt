@@ -181,7 +181,8 @@ inline bool OwnerIsAdmin(const std::wstring& p) {
 inline bool AclSafe(const std::wstring& p, bool root) {
     PSECURITY_DESCRIPTOR sd = nullptr; PACL dacl = nullptr; bool ok = true;
     if (GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS) return false;
-    if (dacl) {
+    if (!dacl) { if (sd) LocalFree(sd); return false; }   // a NULL DACL lets everyone in
+    {
         ACL_SIZE_INFORMATION si{}; if (!GetAclInformation(dacl, &si, sizeof si, AclSizeInformation)) ok = false;
         const ACCESS_MASK danger = FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | (root ? 0 : DELETE);
         for (DWORD i = 0; ok && i < si.AceCount; ++i) {
@@ -189,7 +190,7 @@ inline bool AclSafe(const std::wstring& p, bool root) {
             const ACE_HEADER* h = (const ACE_HEADER*)ace; if (h->AceFlags & INHERIT_ONLY_ACE) continue;
             if (h->AceType == ACCESS_ALLOWED_ACE_TYPE || h->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE) {
                 const auto* a = (const ACCESS_ALLOWED_ACE*)ace; if ((a->Mask & danger) && !IsAdminSid((PSID)&a->SidStart)) ok = false;
-            } else if (h->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE) {
+            } else if (h->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE || h->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
                 const auto* a = (const ACCESS_ALLOWED_OBJECT_ACE*)ace; if (a->Mask & danger) ok = false;   // conditional: not worth trusting
             }
         }
@@ -219,7 +220,13 @@ inline std::wstring PathProblem(const std::wstring& d) {
 inline HRESULT PrepareFolder(const std::wstring& d, std::vector<std::wstring>& created) {
     for (const std::wstring& p : Components(d)) {
         const DWORD a = GetFileAttributesW(p.c_str());
-        if (a != INVALID_FILE_ATTRIBUTES) { if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_DIRECTORY); continue; }
+        if (a != INVALID_FILE_ATTRIBUTES) {
+            if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+            if (a & FILE_ATTRIBUTE_REPARSE_POINT) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            if (!OwnerIsAdmin(p)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            if (p.size() < d.size() && !AclSafe(p, p.size() == 3)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            continue;
+        }
         if (const HRESULT hr = CreateProtected(p); FAILED(hr)) return hr;
         if (p.size() < d.size()) created.push_back(p);
     }
@@ -365,6 +372,12 @@ inline Outcome Install(const Request& r, const Progress& at) {
     if (!PathProblem(d).empty()) { o.failed = Step::Files; o.error = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED); return o; }
     if (const HRESULT hr = PrepareFolder(d, created); FAILED(hr)) return fail(Step::Files, hr);
     if (const HRESULT hr = SecureFolder(d); FAILED(hr)) return fail(Step::Files, hr);
+    // Files that are already there keep their own owner and rights; the setup exe cannot be written over while it runs,
+    // so it is secured where it lies instead of being replaced.
+    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) {
+        const std::wstring f = d + L"\\" + n;
+        if (Exists(f)) if (const HRESULT hr = SecureFolder(f); FAILED(hr)) return fail(Step::Files, hr);
+    }
     const std::string exe = Resource(3), set = Resource(4), lic = Resource(5); std::string self; if (exe.empty() || set.empty() || lic.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = Same(Self(), d + L"\\" + kSetup);
     for (auto& f : {std::pair{kExe, &exe}, std::pair{kSet, &set}, std::pair{kLicenses, &lic}, std::pair{kSetup, (const std::string*)&self}}) if (f.first != kSetup || !own) if (const HRESULT hr = Put(d + L"\\" + f.first, *f.second); FAILED(hr)) return fail(Step::Files, hr);
     at(Step::Close); if (moving) { SetFolder(old); const bool ok = EndAll(&had); SetFolder(d); if (!ok) return fail(Step::Close, E_FAIL); } if (!EndAll(&had)) return fail(Step::Close, E_FAIL);
