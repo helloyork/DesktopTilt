@@ -75,6 +75,7 @@ struct Recent {
 static Recent g_recent;
 #include "desks.h"
 #include "alt_switch.h"
+#include "narrow.h"
 #ifdef DESKTOPTILT_RECORDING
 #include "record.h"
 static Recorder g_rec;
@@ -110,7 +111,11 @@ struct Tune {
     }
     // Many desktops: smaller tiles, one row. It keeps room for the button with the plus, which would otherwise reach
     // under the window cards; the desktops are centred, so the same is free on the left.
-    float TileW(int n) const { const bool plus = n < kMaxDesks; return std::max(24.f, std::min(rowW, (1900 - rowGap * (plus ? n + 1 : n - 1) - (plus ? 4 * kPlusHalf : 0)) / n)); }
+    Places At(float U, float roof = 0) const { Places p{eye, aS, aX, aYaw, colW, colX, colH, colYaw, pinW, pinX, rowY, rowW}; p.Fit(U, roof); return p; }   // U: how wide the screen is, at a height of 1440
+    static_assert(Places::kPlus == 4 * kPlusHalf);
+    float TileW(int n, float U) const { return At(U).Tile(U, n, n < kMaxDesks, rowGap); }
+    float RowGap(int n, float U) const { return At(U).Gap(U, n, n < kMaxDesks, rowGap); }
+    float NameW(int n, float U) const { return At(U).Name(U, n, n < kMaxDesks, rowGap); }
 };
 
 // ---------------------------------------------------------------- per-frame statistics
@@ -377,24 +382,28 @@ struct Renderer {
         for (int i = 0; i < 4; ++i) { CB k{}; const float st = i < 2 ? 1.f : 2.2f; k.uvx[i & 1] = st / (i & 1 ? 90.f : 160.f); k.prm[0] = i ? 0 : std::log2(W / 160.f); k.scr[0] = white; SetCB(k);
             ctx->PSSetShaderResources(0, 1, &none); ID3D11RenderTargetView* r = blurR[(i & 1) ? 0 : 1].Get(); ctx->OMSetRenderTargets(1, &r, nullptr); Bind(vsFull.Get(), psBlur.Get(), i ? blurS[(i & 1) ? 1 : 0].Get() : deskSrv.Get()); ctx->Draw(3, 0); }
     }
+    // Where everything is on this screen: as set, but fitted in where it is too narrow for that (narrow.h).
+    Places At() const { return t.At(W / S, Seeking() ? kRoof : 0); }
     Pose PoseA() const {
-        Pose p = MakePose(t.aX, t.aY, t.aS, t.aYaw, 0, (float)W, (float)H, D); if (!Seeking()) return p;
+        const Places at = At(); Pose p = MakePose(at.aX, t.aY, at.aS, t.aYaw, 0, (float)W, (float)H, D); if (!Seeking()) return p;
         const Plane pl = MakePlane(p, (float)W, (float)H, D); float down = 0; for (const float x : {-W * .5f, W * .5f}) { const float w = pl.a[3] + pl.b[3] * x; down = std::max(down, (kRoof * S - H * .5f) * w - p.y + H * .5f); } p.y += down; return p;   // one that is set to be large or high up stays clear of the field of the search
     }
     Pose PoseB() const { return MakePose(t.bX, t.bY, t.bS, t.bYaw, 0, (float)W, (float)H, D); }
-    Pose ColPose() const { return MakePose(t.colX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
-    Pose PinPose() const { return MakePose(t.pinX, .5f, 1, -t.colYaw, 0, (float)W, (float)H, D); }
+    Pose ColPose() const { const Places at = At(); return MakePose(at.colX, at.colY, 1, -t.colYaw, 0, (float)W, (float)H, D); }
+    Pose PinPose() const { const Places at = At(); return MakePose(at.pinX, at.colY, 1, -t.colYaw, 0, (float)W, (float)H, D); }
     Plane ColPlane() const { return MakePlane(ColPose(), (float)W, (float)H, D); }
     Plane PinPlane() const { return MakePlane(PinPose(), (float)W, (float)H, D); }
     Pose PoseG() const { return MakePose(.5f, .5f, GridScale(), 0, 0, (float)W, (float)H, D); }   // the grid layout: straight back
     float GridScale() const { return g_altView ? 1.f : Seeking() ? std::min(t.gScale, 1 - 2 * kRoof / 1440) : t.gScale; }
     Pose DeskPose() const { return Lerp(Lerp(PoseA(), PoseB(), layoutS.x), PoseG(), gridS.x); }   // where the desktop stands while the view is up
-    Pose RowPose() const { return Lerp(MakePose(t.aX, t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
+    Pose RowPose() const { return Lerp(MakePose(At().rowX, t.rowY, 1, 0, t.rowPitch, (float)W, (float)H, D), MakePose(.5f, t.rowY, 1, 0, 0, (float)W, (float)H, D), gridS.x); }
     Plane RowPlane() const { return MakePlane(RowPose(), (float)W, (float)H, D); }   // under the desktop; in the grid layout in the middle and upright
-    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (t.TileW(deskN) + t.rowGap) * S; }
-    float TileH() const { return t.TileW(deskN) * S * .5f * H / W; }   // half the height of a tile
+    float TileW() const { return t.TileW(deskN, W / S); }
+    float RowGap() const { return t.RowGap(deskN, W / S); }
+    float TileX(int i) const { return (i - (deskN - 1) * .5f) * (TileW() + RowGap()) * S; }
+    float TileH() const { return TileW() * S * .5f * H / W; }   // half the height of a tile
     float PlusH() const { return std::min(kPlusHalf * S, TileH() * .8f); }
-    float PlusX() const { return TileX(deskN - 1) + (t.TileW(deskN) * .5f + t.rowGap) * S + PlusH(); }
+    float PlusX() const { return TileX(deskN - 1) + (TileW() * .5f + RowGap()) * S + PlusH(); }
     bool CanAdd() const { return canEdit && deskN < kMaxDesks; }
     void AimRow() { for (int i = 0; i < kMaxDesks; ++i) tileX[i].target = TileX(i); plusX.target = PlusX(); }
     void SnapRow() { AimRow(); for (auto& s : tileX) s.Snap(); plusX.Snap(); }
@@ -724,7 +733,7 @@ struct Renderer {
         // the desktop
         const float p = main.x, pc = std::clamp(p, 0.f, 1.f); const Pose ps = Lerp(Pose{}, DeskPose(), p); const Plane pl = MakePlane(ps, (float)W, (float)H, D);
         const bool plain = g_altView && !t.altBack;   // the desktop stays as it is
-        const float size = t.aS + (GridScale() - t.aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
+        const float aS = At().aS, size = aS + (GridScale() - aS) * gs, soft = plain ? 0.f : Smooth(0, .3f, u) * joinS.x, lum = plain ? 1.f : 1 - (1 - t.gDim) * Smooth(0, .7f, u) * joinS.x;   // in the grid layout it goes out of focus and dark, once the windows have left it
         const float hw = W * .5f, hh = H * .5f, rad = plain ? 0.f : t.radius * S * Smooth(0, .5f, pc) / std::max(.3f, size);
         Shadow(pl, 0, 0, hw, hh, rad, 120 * S, 34 * S * pc, t.shadow * Smooth(0, .4f, pc));
         if (soft < .999f) for (int i = 0; i < deskN; ++i) {
@@ -735,13 +744,13 @@ struct Renderer {
         if (soft > .001f) { CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.col[0] = k.col[1] = k.col[2] = lum; k.col[3] = soft; Quad(k, softS[0].Get()); }
 
         const float vis = Smooth(.02f, .35f, pc), row = vis * (1 - .5f * findA.x);   // nothing extra is left on screen when the desktop lands; row: the desktops step back while a window is looked for, but not while one is dragged there
-        const Plane rp = RowPlane(); const float tw = t.TileW(deskN) * S * .5f, th = tw * H / W;
+        const Plane rp = RowPlane(); const float tw = TileW() * S * .5f, th = tw * H / W;
         for (int i = 0; i < deskN; ++i) {
             const float in = tile[i].x, a = std::clamp(in * 1.4f, 0.f, 1.f) * row * (Going(i) ? .4f : 1.f); if (a <= .001f) continue;
             const float x = tileX[i].x, y = (1 - in) * 90 * S, h = tileHover[i].x, g = 1 + .035f * h, w = tw * g, he = th * g, rr = 10 * S; const float act = std::clamp(1 - std::fabs(deskS.x - i), 0.f, 1.f);
             Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1); if (const float o = tileDrop[i].x; o > .01f) Ring(rp, x, y, w + 4 * S, he + 4 * S, rr + 4 * S, 4 * S, a * o);   // a window would go there
-            if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, tw, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
+            if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, t.NameW(deskN, W / S) * .5f * S, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
             if (canEdit && deskN > 1 && !drag && (h > .01f || tileShade[i].x > .01f) && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
                 const Btn b = TileButton(tw, th); const float v = a * h, bx = x + b.x * g, by = y + b.y * g, bh = b.h * g;
                 { CB k = Base(rp, x, y, w, he, rr, 2, 7); k.prm[3] = he * 1.7f; k.scr[3] = .3f; k.col[3] = a * tileShade[i].x; Quad(k, nullptr); }
@@ -826,7 +835,7 @@ struct Renderer {
         return false;
     }
     // The height of the columns, at a height of 1440. With the field of the search at the top they end below it, also at their right edge, which comes closer.
-    float ColH() const { const float d = t.eye * W; return Seeking() && d > 0 ? std::min(t.colH, (1440 - 2 * kRoof) * (1 - t.colW * .5f * S * std::fabs(std::sin(t.colYaw * 3.14159265f / 180)) / d)) : t.colH; }
+    float ColH() const { const Places at = At(); if (W / S < Places::kWide) return at.colH; const float d = t.eye * W; return Seeking() && d > 0 ? std::min(t.colH, (1440 - 2 * kRoof) * (1 - t.colW * .5f * S * std::fabs(std::sin(t.colYaw * 3.14159265f / 180)) / d)) : t.colH; }
     float MaxScroll(int q) const { float m = 0; for (auto& k : sets[q]) if (!k->pinned && k->hit) m = std::max(m, k->y + k->h * .5f - ColH() * S * .5f); return m > 1 ? m : 0; }
 
     // ---- the search (keyboard = search, shell.h)
@@ -882,10 +891,11 @@ struct Renderer {
     // columns (ColH) and the grid (GridRoom) begin below kRoof, and what is scrolled further up fades out there (roof).
     static constexpr float kBarY = 50, kBarW = 360, kBarH = 26, kRoof = 92;   // from the top to its middle, half its size, and from the top to all else, at a height of 1440
     float BarIn() const { return findS.x * Smooth(.4f, .85f, main.x); }   // it comes once the desktop has made room
-    bool OnBar(float mx, float my) const { return Seeking() && !layout && std::fabs(mx - W * .5f) < kBarW * S && std::fabs(my - kBarY * S) < kBarH * S; }   // a click there does nothing
+    float BarS() const { return std::min(S, (W - 32 * S) / (2 * kBarW)); }   // smaller only on a screen that is narrower than the field
+    bool OnBar(float mx, float my) const { return Seeking() && !layout && std::fabs(mx - W * .5f) < kBarW * BarS() && std::fabs(my - kBarY * S) < kBarH * BarS(); }   // a click there does nothing
     void DrawFind() {   // over all but the pointer
         if (findS.x <= .002f || Landed()) return; if (barDirty) BuildBar(); if (!findBar.srv) return;
-        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * S, hh0 = kBarH * S, y0 = kBarY * S - H * .5f, a0 = BarIn() * .97f;
+        const Plane sp = MakePlane(Pose{}, (float)W, (float)H, D); const float hw0 = kBarW * BarS(), hh0 = kBarH * BarS(), y0 = kBarY * S - H * .5f, a0 = BarIn() * .97f;
         Shadow(sp, 0, y0 + 3 * S, hw0, hh0, hh0, 34 * S, 12 * S, .30f * a0);
         CB k = Base(sp, 0, y0, hw0, hh0, 0, 0, 8); k.col[3] = a0; Quad(k, findBar.srv.Get());
     }
@@ -971,7 +981,7 @@ struct Renderer {
     Btn TileButton(float tw, float th) const { const float h = std::min(12 * S, th * .45f), m = h * 17 / 12; return {tw - m, -th + m, h}; }   // the cross of a tile, relative to its centre: as on a pinned card
     // The row: a desktop, or deskN for the button that adds one. part: 1 = the cross that removes it.
     int HitTile(float mx, float my, int* part = nullptr) {
-        if (part) *part = 0; if (g_altView || layout) return -1; float x, y; if (!Unproject(RowPlane(), mx, my, (float)W, (float)H, x, y)) return -1; const float tw = t.TileW(deskN) * S * .5f, th = TileH();
+        if (part) *part = 0; if (g_altView || layout) return -1; float x, y; if (!Unproject(RowPlane(), mx, my, (float)W, (float)H, x, y)) return -1; const float tw = TileW() * S * .5f, th = TileH();
         for (int i = 0; i < deskN; ++i) if (tile[i].x > .5f && std::fabs(x - tileX[i].x) < tw && y > -th && y < th + 40 * S) { const Btn b = TileButton(tw, th); if (part && canEdit && deskN > 1 && !Going(i) && std::fabs(x - tileX[i].x - b.x) < b.h + 2 * S && std::fabs(y - b.y) < b.h + 2 * S) *part = 1; return i; }
         return CanAdd() && plus.x > .5f && std::fabs(x - plusX.x) < PlusH() + 2 * S && std::fabs(y) < PlusH() + 2 * S ? deskN : -1; }
     // Where the cards of the column lie sideways. A stack is spread out towards the middle of the screen, in what room there is
@@ -979,8 +989,9 @@ struct Renderer {
     static constexpr float kGridR = 12;   // the corners in the grid layout: rounder than those of a window, so nothing of what lies outside its own is to be seen
     static constexpr float kStackLess = .045f;   // each card in a stack is that much smaller than the one before it
     void AimStacks() {   // setM held
+        const float far_ = At().fan * S;
         for (int q = 0; q < deskN; ++q) for (auto& c : sets[q]) {
-            const bool many = c->gn > 1 && !c->pinned, wide = many && !grid && q == curDesk && !fan.empty() && c->app == fan; const float step = std::min(.62f * c->w, 1300 * S / std::max(1, c->gn - 1)); const int k = std::min(c->si, 2);
+            const bool many = c->gn > 1 && !c->pinned, wide = many && !grid && q == curDesk && !fan.empty() && c->app == fan; const float step = std::min(.62f * c->w, far_ / std::max(1, c->gn - 1)); const int k = std::min(c->si, 2);
             c->vis = wide && c->si ? step : 0; c->ox.target = !many ? 0 : wide ? -c->si * step : -k * (12 * S + c->w * kStackLess * .5f); c->stk.target = many && !wide && !(grid && c->up) ? 1.f : 0.f; c->top.target = c->gs ? 0.f : 1.f; if (!c->oplaced) { c->ox.Snap(); c->stk.Snap(); c->top.Snap(); c->oplaced = true; } }
     }
     bool HitDesk(float mx, float my) { float x, y; return grid || Unproject(MakePlane(Lerp(Pose{}, DeskPose(), main.x), (float)W, (float)H, D), mx, my, (float)W, (float)H, x, y) && std::fabs(x) < W * .5f && std::fabs(y) < H * .5f; }
@@ -1192,7 +1203,7 @@ struct Renderer {
         case CMD_PICK: if (closing) break; if (!navQ.empty() || findNew) { pickPend = true; pickLeave = c.a != 0; pickKey = c.b != 0; if (g_altView) NavDue(); } else Pick(c.a != 0, c.b != 0); break;
         case CMD_DESKS: Install(); break;
         case CMD_DESKSYNC: if (live >= 0 && c.a >= 0 && c.a < deskN && c.a != live) { pic[live].stale = true; live = curDesk = c.a; pic[live].frozen = false; deskS = Spring{}; deskS.x = deskS.target = (float)live; } break;   // switched from outside: the picture is there already
-        case CMD_WHEEL: { std::lock_guard<std::mutex> l(setM); if (grid) { Spring& s = level.empty() ? gscroll : lscroll; if (!layout) s.target = std::clamp(s.target - c.a / 120.f * 170 * S, 0.f, level.empty() ? gMax : lMax); break; } float px, py; const bool op = !layout && Unproject(PinPlane(), (float)g_mx, (float)g_my, (float)W, (float)H, px, py) && std::fabs(px) < t.pinW * S * .5f + 8 * S; const int q = layout ? kSetB : op ? kSetPin : curDesk; scroll[q].target = std::clamp(scroll[q].target - c.a / 120.f * 160 * S, 0.f, MaxScroll(q)); break; }
+        case CMD_WHEEL: { std::lock_guard<std::mutex> l(setM); if (grid) { Spring& s = level.empty() ? gscroll : lscroll; if (!layout) s.target = std::clamp(s.target - c.a / 120.f * 170 * S, 0.f, level.empty() ? gMax : lMax); break; } float px, py; const bool op = !layout && Unproject(PinPlane(), (float)g_mx, (float)g_my, (float)W, (float)H, px, py) && std::fabs(px) < At().pinW * S * .5f + 8 * S; const int q = layout ? kSetB : op ? kSetPin : curDesk; scroll[q].target = std::clamp(scroll[q].target - c.a / 120.f * 160 * S, 0.f, MaxScroll(q)); break; }
         case CMD_DOWN: PressAt(c.a, c.b); break;
         case CMD_DRAGEND: DragEnd(); break;
         case CMD_CLICK: { if (DropHere(c.a, c.b) || closing || OnBar((float)c.a, (float)c.b)) break; int s, part = 0; std::shared_ptr<Card> k; bool hit; { std::lock_guard<std::mutex> l(setM); hit = HitCard((float)c.a, (float)c.b, s, k, part); if (hit && byKey && !Chosen(*k)) part = 0;   // its buttons are not to be seen

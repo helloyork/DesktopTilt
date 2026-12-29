@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The tilt layout fits a screen that is taller than it is wide, such as a monitor on its side: the cards, the pinned windows and the desktops along the bottom stay inside it, and the desktop keeps its own room on the left. Stacks and the search field keep inside, too.
 - A program that does not respond is listed once in the overview, not twice.
 - On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
 - No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
