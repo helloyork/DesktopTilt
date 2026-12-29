@@ -28,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
 - In the settings window, names, descriptions and the choices of drop-down lists are no longer cut off. A text that is too long goes on in the next line.
 - The icons on the taskbar no longer jump when you switch to another desktop in the overview and turn back halfway (#26).
+- On Windows 11, version 23H2, the desktop in the overview no longer turns black from the second time the overview is opened (#27).
 
 ## 0.4.0 - 2026-12-26
 
