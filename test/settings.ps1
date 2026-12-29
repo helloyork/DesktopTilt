@@ -6,12 +6,12 @@ function Tilt { @(gcim Win32_Process -Filter 'Name="DesktopTilt.exe"' | ? Comman
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;
 public static class N {
- [DllImport("user32")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+ [DllImport("user32")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
  [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int i, uint m, uint v); [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int i); [DllImport("user32")] static extern bool SetProcessDPIAware();
  public static bool Free(uint m, uint v) { bool f = RegisterHotKey(IntPtr.Zero, 5, m, v); if (f) UnregisterHotKey(IntPtr.Zero, 5); return f; }
  public static void Keys(params byte[] k) { foreach (var b in k) { keybd_event(b, 0, (uint)(b == 0x5B ? 1 : 0), UIntPtr.Zero); Thread.Sleep(30); } for (int i = k.Length - 1; i >= 0; i--) { keybd_event(k[i], 0, (uint)(2 | (k[i] == 0x5B ? 1 : 0)), UIntPtr.Zero); Thread.Sleep(30); } }
  public struct R { public int l, t, r, b; } [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
- public static bool Up() { return IsWindowVisible(FindWindow("DesktopTilt.overlay", null)); } public static IntPtr Win() { return FindWindow("DesktopTilt.settings", null); }
+ public static bool Up() { var h = FindWindow("DesktopTilt.overlay", null); return h != IntPtr.Zero && IsWindowVisible(h) && MonitorFromWindow(h, 0) != IntPtr.Zero; } public static IntPtr Win() { return FindWindow("DesktopTilt.settings", null); }
 }
 '@
 $rec = (gc C:\r\DesktopTilt.ini -raw) -match '(?m)^record_fps'   # the special build; both pass

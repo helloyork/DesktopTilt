@@ -20,11 +20,12 @@ public static class W{[DllImport("user32.dll")]public static extern void keybd_e
 [DllImport("user32.dll",EntryPoint="SystemParametersInfo")]public static extern bool Set(uint a,uint u,IntPtr p,uint f);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")]public static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
 [DllImport("user32.dll")]public static extern int GetSystemMetrics(int i);
 public static void Hot(){keybd_event(17,0,0,UIntPtr.Zero);keybd_event(18,0,0,UIntPtr.Zero);keybd_event(68,0,0,UIntPtr.Zero);keybd_event(68,0,2,UIntPtr.Zero);keybd_event(18,0,2,UIntPtr.Zero);keybd_event(17,0,2,UIntPtr.Zero);}
 public static uint Route(int set){if(set>=0)Set(0x201D,0,(IntPtr)set,0);uint v=9;SystemParametersInfo(0x201C,0,ref v,0);return v;}   // the value itself goes in the pointer; not kept across a restart
 public static void Wheel(int d){mouse_event(0x0800,0,0,unchecked((uint)d),UIntPtr.Zero);}
-public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",null));}}
+public static bool Up(){var h=FindWindow("DesktopTilt.overlay",null);return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}}
 "@
 $null = [W]::SetProcessDPIAware(); $was = [W]::Route(-1)
 $w = 1..10 | % { Start-Process charmap -PassThru }     # more cards than the column is high
