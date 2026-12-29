@@ -9,7 +9,8 @@ using System;using System.Runtime.InteropServices;using System.Threading;
 public static class K{[DllImport("user32.dll")]public static extern void keybd_event(byte v,byte s,uint f,UIntPtr e);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
-public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",null));}
+[DllImport("user32.dll")]public static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
+public static bool Up(){var h=FindWindow("DesktopTilt.overlay",null);return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}
 public static void Keys(params byte[] k){foreach(var b in k){keybd_event(b,0,0,UIntPtr.Zero);Thread.Sleep(30);}for(int i=k.Length-1;i>=0;i--){keybd_event(k[i],0,2,UIntPtr.Zero);Thread.Sleep(30);}}}
 "@
 $script:bad = 0; function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what $more" } }

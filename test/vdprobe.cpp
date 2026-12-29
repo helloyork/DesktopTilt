@@ -120,7 +120,7 @@ static void Window(Gpu& g, const wchar_t* cls) {   // does window capture work, 
 // ---- cards
 static void Hot() { INPUT in[6]{}; const WORD k[6] = {VK_CONTROL, VK_MENU, 'D', 'D', VK_MENU, VK_CONTROL}; for (int i = 0; i < 6; ++i) { in[i].type = INPUT_KEYBOARD; in[i].ki.wVk = k[i]; in[i].ki.dwFlags = i > 2 ? KEYEVENTF_KEYUP : 0; } SendInput(6, in, sizeof(INPUT)); }
 static void Click(int x, int y, bool right = false) { SetCursorPos(x, y); Sleep(120); INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE; in[0].mi.dwFlags = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN; in[1].mi.dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP; SendInput(2, in, sizeof(INPUT)); }
-static bool Up() { return IsWindowVisible(FindWindowW(L"DesktopTilt.overlay", nullptr)) != 0; }
+static bool Up() { const HWND h = FindWindowW(L"DesktopTilt.overlay", nullptr); return h && IsWindowVisible(h) && MonitorFromWindow(h, MONITOR_DEFAULTTONULL); }
 static bool Until(bool up, int ms) { const double s = NowMs(); while (Up() != up) { if (NowMs() - s > ms) return false; Sleep(5); } return true; }
 static constexpr float kCard = 292;   // how high the card of a window of 16:9 or a taller one is, as those of these tests are (CardPainter::High)
 static bool FindCard(VDesk& v, const wchar_t* cls, int& y, HWND& hwnd) {   // same list and layout as the program's
