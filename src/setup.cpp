@@ -6,6 +6,7 @@
 //       --no-start           do not start the program afterwards (one that was running is started again anyway)
 //       --no-autostart, --autostart   whether signing in starts it; without either an update leaves it as it is
 //       --user <SID>         for whom; without it, whoever is at the desktop
+//       --dir <path>         where to install it; without it, where it is now (or Program Files\DesktopTilt)
 //   --lang zh|en|auto        the language, of this program and in the settings
 //   --preview <state>        the window as it looks in that state; nothing in it does anything
 //   --do ...                 the part with administrator rights, started by the ones above
@@ -28,13 +29,21 @@ static std::vector<std::wstring> g_args;
 static bool Has(const wchar_t *a) { for (auto &x : g_args) if (x == a) return true; return false; }
 static std::wstring After(const wchar_t *a) { for (size_t i = 0; i + 1 < g_args.size(); ++i) if (g_args[i] == a) return g_args[i + 1]; return L""; }
 
-static std::wstring Line(const Request &r, HWND tell) { return std::wstring(L"--do ") + (r.uninstall ? L"uninstall" : L"install") + L" --user " + r.sid + (r.logon ? L" --autostart" : L" --no-autostart") + (r.start ? L"" : L" --no-start") + (r.lang.empty() ? L"" : L" --lang " + r.lang) + (tell ? L" --window " + std::to_wstring((ULONG_PTR)tell) : L""); }
+static std::wstring Line(const Request &r, HWND tell) { return std::wstring(L"--do ") + (r.uninstall ? L"uninstall" : L"install") + L" --user " + r.sid + (r.logon ? L" --autostart" : L" --no-autostart") + (r.start ? L"" : L" --no-start") + (r.lang.empty() ? L"" : L" --lang " + r.lang) + (r.dir.empty() ? L"" : L" --dir \"" + r.dir + L"\"") + (tell ? L" --window " + std::to_wstring((ULONG_PTR)tell) : L""); }
 // Asks for administrator rights and waits. False: it did not start; code says why.
 static bool RunElevated(const Request &r, HWND owner, DWORD &code) {
     const std::wstring self = inst::Self(), line = Line(r, owner); SHELLEXECUTEINFOW i{ sizeof i }; i.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; i.hwnd = owner; i.lpVerb = L"runas"; i.lpFile = self.c_str(); i.lpParameters = line.c_str(); i.nShow = SW_HIDE;
     if (!ShellExecuteExW(&i) || !i.hProcess) { code = GetLastError(); if (!code) code = ERROR_GEN_FAILURE; return false; } WaitForSingleObject(i.hProcess, INFINITE); GetExitCodeProcess(i.hProcess, &code); CloseHandle(i.hProcess); return true;
 }
 static Outcome Do(const Request &r, const inst::Progress &p) { return r.uninstall ? inst::Uninstall(p) : inst::Install(r, p); }
+// The folder picker: any drive and any folder on it, with "New folder" in it.
+static std::wstring PickFolder(HWND owner, const std::wstring &start) {
+    std::wstring out; IFileOpenDialog *d = nullptr; if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
+    DWORD o = 0; d->GetOptions(&o); d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    IShellItem *at = nullptr; if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&at)))) { d->SetFolder(at); at->Release(); }
+    IShellItem *i = nullptr; if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResult(&i))) { PWSTR p = nullptr; if (SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); } i->Release(); }
+    d->Release(); return out;
+}
 
 // ---------------------------------------------------------------- the window
 
@@ -55,7 +64,7 @@ struct Page : Layout {   // the body from the top, the buttons along the bottom
 };
 
 struct Setup : Window {
-    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid; Outcome out; Step step = Step::None; int steps = 0;
+    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid, installed, folder, folderError; Outcome out; Step step = Step::None; int steps = 0;
     View *body = nullptr, *foot = nullptr; std::function<void()> primary; std::shared_ptr<const ImagePixels> icon;
     const wchar_t *ClassName() const override { return kSetupClass; }
     const wchar_t *Title() const override { return uninstall ? TR(L"卸载 DesktopTilt", L"Uninstall DesktopTilt") : TR(L"安装 DesktopTilt", L"Install DesktopTilt"); }
@@ -87,7 +96,16 @@ struct Setup : Window {
         if (busy) { body->Add(new Blank(0, 2)); auto *b = body->Add(new ProgressBar()); b->indeterminate = steps == 0; b->value = (std::min)(1.0f, steps / (uninstall ? 5.0f : 7.0f)); Say(Doing(step, uninstall), TextRole::Caption, true); }
         if (phase == Phase::Declined) body->Add(new Mark(false, TR(L"需要管理员权限才能继续。未进行任何更改。", L"Administrator permission is needed to continue. Nothing has been changed.")));
         if (phase == Phase::Failed) body->Add(new Mark(false, inst::Problem(out, uninstall)));
-        if (phase == Phase::Ready && !uninstall) Say(TR(L"安装位置：", L"Location: ") + inst::Folder(), TextRole::Caption, true);
+        if (phase == Phase::Ready && !uninstall) {
+            body->Add(new Label(TR(L"安装位置", L"Install location"), TextRole::Caption))->secondary = true;
+            auto *row = body->Add(new View()); row->SetLayout(new RowLayout());
+            auto *box = new TextBox(); box->pathField = true; box->accessibleName = TR(L"安装位置", L"Install location"); box->SetText(folder);
+            box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); };
+            row->Add(box);
+            row->Add(new Button(TR(L"更改…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
+            if (!was.empty() && !inst::Same(inst::CleanFolder(folder), installed)) { auto *h = body->Add(new Label(TR(L"更新会把程序移到这里，原位置的文件会被删除；设置保留。", L"Updating moves the program here and removes the files at the old location. Your settings are kept."), TextRole::Caption)); h->secondary = true; h->wrap = true; }
+            if (!folderError.empty()) body->Add(new Mark(false, folderError));
+        }
         if (!done && !busy && !uninstall && !was.empty()) foot->Add(new Button(TR(L"卸载", L"Uninstall"), ButtonStyle::Standard, [this] { uninstall = true; phase = Phase::Ready; SetWindowTextW(hwnd, Title()); Show(); }));
         foot->Add(new Blank(0));
         if (done) { if (uninstall || out.restarted) Main(TR(L"完成", L"Done"), [this] { Close(); }); else { Main(TR(L"启动 DesktopTilt", L"Start DesktopTilt"), [this] { if (preview) return; const HRESULT hr = inst::StartProgram(); if (SUCCEEDED(hr)) { Close(); return; } out.failed = Step::Start; out.error = hr; phase = Phase::Failed; Show(); }); Other(TR(L"关闭", L"Close"), [this] { Close(); }); } }
@@ -95,8 +113,24 @@ struct Setup : Window {
         else { Main(busy ? (uninstall ? TR(L"正在卸载", L"Uninstalling") : TR(L"正在安装", L"Installing")) : phase == Phase::Failed || phase == Phase::Declined ? TR(L"重试", L"Try again") : uninstall ? TR(L"卸载", L"Uninstall") : was.empty() ? TR(L"安装", L"Install") : same ? TR(L"重新安装", L"Reinstall") : TR(L"更新", L"Update"), [this] { Go(); }); foot->children.back()->enabled = !busy; if (busy) primary = nullptr; Other(TR(L"取消", L"Cancel"), [this] { Close(); }); foot->children.back()->enabled = !busy; }
         content->InvalidateLayout(); Invalidate();
     }
+    void Browse() {
+        std::wstring start = folder; if (!inst::Exists(start)) start = start.size() >= 3 && start[1] == L':' ? start.substr(0, 3) : L"";
+        const std::wstring p = PickFolder(hwnd, start); if (p.empty()) return;
+        folder = inst::CleanFolder(p); folderError.clear(); Show();
+    }
     void Go() {
-        if (preview || phase == Phase::Working) return; phase = Phase::Working; step = Step::None; steps = 0; Show(); Request r; r.uninstall = uninstall; r.logon = logon; r.sid = sid; r.lang = lang;
+        if (preview || phase == Phase::Working) return;
+        if (uninstall) { const std::wstring at = inst::RegistryFolder(); inst::SetFolder(at.empty() ? installed : at); }
+        else {
+            const std::wstring p = inst::CleanFolder(folder), why = inst::FolderProblem(p);
+            if (!why.empty()) { folderError = why; Show(); return; }
+            const HRESULT fr = inst::FreeForUs(p);
+            if (FAILED(fr)) { folderError = fr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) ? TR(L"这个文件夹里已经有别的文件。请选择空文件夹，或在里面新建一个文件夹。", L"That folder already holds other files. Choose an empty folder, or make a new one in it.") : TR(L"无法使用这个文件夹", L"That folder cannot be used"); Show(); return; }
+            const std::wstring blocked = inst::PathProblem(p);
+            if (!blocked.empty()) { folderError = blocked; Show(); return; }
+            folder = p; folderError.clear(); inst::SetFolder(folder);
+        }
+        phase = Phase::Working; step = Step::None; steps = 0; Show(); Request r; r.uninstall = uninstall; r.logon = logon; r.sid = sid; r.lang = lang; r.dir = inst::Folder();
         const HWND h = hwnd; std::thread([r, h] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); DWORD code = 0; const bool ran = RunElevated(r, h, code); CoUninitialize(); PostMessageW(h, WM_APP_END, ran, code); }).detach();   // the prompt is waited for elsewhere, so that the window keeps drawing
     }
     bool OnAppMessage(UINT m, WPARAM w, LPARAM l) override {
@@ -109,7 +143,7 @@ struct Setup : Window {
     bool Open() {
         // The largest picture of the icon is a PNG, drawn for this size and larger.
         if (const HRSRC g = FindResourceW(nullptr, MAKEINTRESOURCEW(kAppIcon), RT_GROUP_ICON)) { const int id = LookupIconIdFromDirectoryEx((PBYTE)LockResource(LoadResource(nullptr, g)), TRUE, 256, 256, LR_DEFAULTCOLOR); if (const HRSRC i = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_ICON)) icon = DecodeImageFromMemory(LockResource(LoadResource(nullptr, i)), SizeofResource(nullptr, i)); }
-        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 376, false, nullptr)) return false; WindowIcon(hwnd); return true;
+        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 424, false, nullptr)) return false; WindowIcon(hwnd); return true;
     }
 };
 
@@ -126,8 +160,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
     // folder that is removed is not the one this stands in.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); SetCurrentDirectoryW(inst::SystemDir().c_str()); EnablePerMonitorDpi(); CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int n = 0; wchar_t **v = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; ++i) g_args.push_back(v[i]); LocalFree(v);
+    // Where: --dir says so; otherwise the place in the uninstall entry, so that an update or the uninstaller
+    // finds a copy that was put somewhere else; otherwise Program Files. The uninstaller never takes a folder from
+    // the command line: it removes the installed copy.
+    { const bool uninstalling = After(L"--do") == L"uninstall" || Has(L"--uninstall"); const std::wstring d = uninstalling ? std::wstring() : After(L"--dir");
+      if (!d.empty()) inst::SetFolder(inst::CleanFolder(d)); else if (const std::wstring at = inst::RegistryFolder(); !at.empty()) inst::SetFolder(inst::CleanFolder(at)); }
     std::wstring lang = After(L"--lang"); if (lang != L"zh" && lang != L"en" && lang != L"auto") lang.clear(); { std::string t, l = "auto"; if (IniFile::Read(inst::Folder() + L"\\" + inst::kIni, t, nullptr)) IniFile::Find(IniFile::Lines(t), "language", l); if (!lang.empty()) l = lang == L"zh" ? "zh" : lang == L"en" ? "en" : "auto"; g_zh = ZhFor(l); }
-    Request r; r.lang = lang; r.sid = After(L"--user"); if (!inst::IsSid(r.sid)) r.sid = inst::Person(); r.start = !Has(L"--no-start"); r.logon = Has(L"--autostart") || (!Has(L"--no-autostart") && inst::AtLogon()); const std::wstring what = After(L"--do"); r.uninstall = what == L"uninstall" || Has(L"--uninstall");
+    Request r; r.lang = lang; r.sid = After(L"--user"); if (!inst::IsSid(r.sid)) r.sid = inst::Person(); r.start = !Has(L"--no-start"); r.logon = Has(L"--autostart") || (!Has(L"--no-autostart") && inst::AtLogon()); const std::wstring what = After(L"--do"); r.uninstall = what == L"uninstall" || Has(L"--uninstall"); r.dir = inst::Folder();
     if (!what.empty()) { HWND w = (HWND)(ULONG_PTR)_wcstoui64(After(L"--window").c_str(), nullptr, 10); wchar_t cls[64] = L""; if (w && (!GetClassNameW(w, cls, 64) || wcscmp(cls, kSetupClass))) w = nullptr;   // told to the installer's window only: this part has administrator rights, and whoever started it chose the number
         return (int)inst::Code(!inst::Elevated() ? Outcome{ Step::Files, E_ACCESSDENIED } : Do(r, [w](Step s) { if (w) PostMessageW(w, WM_APP_STEP, (WPARAM)s, 0); })); }
     if (Has(L"--silent")) {
@@ -136,5 +175,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
         return o.Ok() ? 0 : HRESULT_FACILITY(o.error) == FACILITY_WIN32 && HRESULT_CODE(o.error) ? HRESULT_CODE(o.error) : 1;
     }
     if (HWND h = FindWindowW(kSetupClass, nullptr); h && !Has(L"--preview")) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); AllowSetForegroundWindow(pid); PostMessageW(h, WM_APP_RAISE, 0, 0); return 0; }
-    if (g_zh) SetTextLocale(L"zh-CN"); int code = 1; { Setup w; w.was = inst::Installed(); w.uninstall = r.uninstall; w.logon = r.logon; w.sid = r.sid; w.lang = lang; if (Has(L"--preview") && !Stage(w, After(L"--preview"))) return 2; if (w.Open()) { ChangeWindowMessageFilterEx(w.hwnd, WM_APP_RAISE, MSGFLT_ALLOW, nullptr); SetForegroundWindow(w.hwnd); code = w.Run(); } } CoUninitialize(); return code;
+    if (g_zh) SetTextLocale(L"zh-CN"); int code = 1; { Setup w; w.was = inst::Installed(); w.uninstall = r.uninstall; w.logon = r.logon; w.sid = r.sid; w.lang = lang; w.installed = inst::Folder(); w.folder = inst::Folder(); if (Has(L"--preview") && !Stage(w, After(L"--preview"))) return 2; if (w.Open()) { ChangeWindowMessageFilterEx(w.hwnd, WM_APP_RAISE, MSGFLT_ALLOW, nullptr); SetForegroundWindow(w.hwnd); code = w.Run(); } } CoUninitialize(); return code;
 }

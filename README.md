@@ -65,7 +65,7 @@ The single keys belong to DesktopTilt only while the overview is open. To have W
 Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/helloyork/DesktopTilt/releases/latest). Run it, select **Install**, answer **Yes** when Windows asks for administrator permission, then select **Start DesktopTilt**. It has no main window, only an icon in the notification area at the right of the taskbar: right-click it for **Settings** and **Exit**.
 
 - The installer isn't signed yet, so Windows may say **Windows protected your PC**: select **More info**, then **Run anyway**. The administrator prompt shows an unknown publisher for the same reason. `SHA256SUMS.txt` in each release has the checksum of the installer.
-- The files go to `%ProgramFiles%\DesktopTilt`; DesktopTilt appears in the Start menu and in Settings > Apps.
+- By default the files go to `%ProgramFiles%\DesktopTilt`. The installer window lets you choose another drive and folder (for example `D:\Apps\DesktopTilt`; the folder is created if it does not exist, and an existing one must be empty or hold only DesktopTilt). An update can change it too: the program and its settings move to the new place. DesktopTilt appears in the Start menu and in Settings > Apps.
 - Once installed, it starts at sign-in with administrator rights and without a prompt, so that Win+Tab also works while an app that runs as administrator is in front. To keep it from starting with Windows, turn off **Start at sign-in** in the installer.
 - Update: run the installer of the new version and select **Update**. Your settings stay.
 - Uninstall: in Settings > Apps. This also removes the settings.
