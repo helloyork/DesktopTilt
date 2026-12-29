@@ -1261,8 +1261,7 @@ struct Renderer {
         const double a = NowMs(); if (g_testHangRender) Sleep(INFINITE);
         const int q = qn++ & 7; bool tq = false; if (qbusy[q]) { D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; UINT64 x0, x1; if (ctx->GetData(qd[q].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(q0[q].Get(), &x0, 8, 1) == S_OK && ctx->GetData(q1[q].Get(), &x1, 8, 1) == S_OK) { qbusy[q] = false; if (!dj.Disjoint && dj.Frequency) sess.gpu.push_back(float((x1 - x0) * 1000.0 / dj.Frequency)); } }
         if ((g_bench || (anim && !fgDone)) && !qbusy[q]) { tq = true; ctx->Begin(qd[q].Get()); ctx->End(q0[q].Get()); }
-        const bool switching = slide && swSeq && !closing;
-        if (switching) Pictures(1);   // the monitor is paused
+        if (slide && swSeq && !closing) Pictures(1);   // the monitor is paused
         if (sess.firstPresent && !slide && !captured) {
             const bool fresh = t.live && Capture(0, false) == CAP_NEW;
             if (!closing && (dup || !fresh)) Pictures(t.live && !dup ? 1 : grid && main.x < .98f ? 4 : 2);   // alternate monitor and card copies
@@ -1273,7 +1272,7 @@ struct Renderer {
         Draw(); if (tq) { ctx->End(q1[q].Get()); ctx->End(qd[q].Get()); qbusy[q] = true; }
         if (!dumpNext.empty()) { SaveTexture(bb.Get(), dumpNext); dumpNext.clear(); }
         IF_RECORDING(if (g_rec.Wants()) { RecordPicture(bb.Get()); recNew = recFresh = true; })
-        const double c = NowMs(); swap->Present(switching && !t.animFps && period <= 7 ? 2 : 1, 0); mustWait = true; echo = std::min(echo + 1, 3); echoT = NowMs(); const double e = NowMs(); UINT id = 0;
+        const double c = NowMs(); swap->Present(1, 0); mustWait = true; echo = std::min(echo + 1, 3); echoT = NowMs(); const double e = NowMs(); UINT id = 0;
         if (g_bench) {
             swap->GetLastPresentCount(&id); DXGI_FRAME_STATISTICS fs;
             if (SUCCEEDED(swap->GetFrameStatistics(&fs)) && (sess.s.empty() || sess.s.back().id != fs.PresentCount)) sess.s.push_back({fs.PresentCount, fs.PresentRefreshCount, QpcToMs(fs.SyncQPCTime.QuadPart)});
