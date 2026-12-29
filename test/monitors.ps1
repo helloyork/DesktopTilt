@@ -9,6 +9,7 @@ public static class M{[DllImport("user32.dll")]static extern void keybd_event(by
 [DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")]static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
 [DllImport("user32.dll")]public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
 [DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);
 [DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();
@@ -21,7 +22,7 @@ public static void Click(){mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0
 [DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
 public static void Menu(){keybd_event(160,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(8,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);mouse_event(16,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(40);keybd_event(160,0,2,UIntPtr.Zero);}
 public static void ClickTitle(IntPtr h){R r;GetWindowRect(h,out r);SetCursorPos(r.l+200,r.t+16);System.Threading.Thread.Sleep(60);Click();}
-static IntPtr V(){return FindWindow("DesktopTilt.overlay",null);} public static bool Up(){return IsWindowVisible(V());}
+static IntPtr V(){return FindWindow("DesktopTilt.overlay",null);} public static bool Up(){var h=V();return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}
 public static string Where(){R r;GetWindowRect(V(),out r);return r.l+","+r.t+","+r.r+","+r.b;}}
 "@
 $null=[M]::SetProcessDpiAwarenessContext([IntPtr](-4)); $all=[M]::All(); $bad=0; $log="$PSScriptRoot\DesktopTilt.log"

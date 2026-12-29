@@ -16,14 +16,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - In the tilt layout the cards have the shape of their windows and show all of them: nothing is cut off at the sides any more, and windows are larger to look at. A window that is taller than 16:9 is shown whole in a card of that shape, so that tall ones do not fill the column. There is room for about four cards; the mouse wheel shows the others (#18).
 - In the tilt layout the overview takes less graphics memory: pictures of windows are kept only as large as their cards need them (#18).
 - The menu of the tray icon has a new, dark design.
+- Switching to another desktop in the overview is smoother. The desktop slides over as a picture, Windows switches while it does, and the live picture comes back a moment after the slide has ended (#26).
+- Ctrl+Win+Left and Ctrl+Win+Right slide to the next desktop while the overview is open, as Q and E do. Until now the overview jumped there (#26).
 
 ### Fixed
 
+- The tilt layout fits a screen that is taller than it is wide, such as a monitor on its side: the cards, the pinned windows and the desktops along the bottom stay inside it, and the desktop keeps its own room on the left. Stacks and the search field keep inside, too.
 - A program that does not respond is listed once in the overview, not twice.
 - On Windows 10, the animations no longer drop to about 30 frames per second when Windows limits the frame rate of the overview. The overview takes the keyboard focus while that lasts and returns it when it closes.
 - No second mouse pointer appears in the desktop preview any more while a window or a file is dragged onto the overview from another display, or while the overview is opened in the middle of such a drag. It happened on PCs where Windows paints the pointer into the desktop picture (#17).
 - The pictures of the other desktops at the bottom of the overview no longer turn black when the file of their wallpaper has been deleted or is just being written, as programs that change the wallpaper by themselves do. They keep the picture they had, or show the common wallpaper (#22).
 - In virtual machines whose display driver ends most new captures of the screen at once, as seen with QEMU/KVM and a virtual display driver, Win+Tab opens the overview every time. Without a live picture of the desktop it opens on a still one and turns live as soon as a capture lasts; that capture is then kept while the overview is closed, so that the next opening is live at once. PCs on which captures work are not affected. `vm_standby` in the settings file turns this off, or on for every PC (#24).
+- In the settings window, names, descriptions and the choices of drop-down lists are no longer cut off. A text that is too long goes on in the next line.
+- The icons on the taskbar no longer jump when you switch to another desktop in the overview and turn back halfway (#26).
+- On Windows 11, version 23H2, the desktop in the overview no longer turns black from the second time the overview is opened (#27).
 
 ## 0.4.0 - 2026-12-26
 

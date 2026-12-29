@@ -4,12 +4,13 @@ using System;using System.Text;using System.Runtime.InteropServices;
 public static class K{[DllImport("user32.dll")]public static extern void keybd_event(byte v,byte s,uint f,UIntPtr e);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")]public static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
 [DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")]public static extern bool RegisterHotKey(IntPtr h,int id,uint m,uint k);
 [DllImport("user32.dll")]public static extern bool UnregisterHotKey(IntPtr h,int id);
 public struct R{public int l,t,r,b;} [DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r); public static void Hot(){keybd_event(17,0,0,UIntPtr.Zero);keybd_event(18,0,0,UIntPtr.Zero);keybd_event(68,0,0,UIntPtr.Zero);keybd_event(68,0,2,UIntPtr.Zero);keybd_event(18,0,2,UIntPtr.Zero);keybd_event(17,0,2,UIntPtr.Zero);}
 public static void Tap(byte v){keybd_event(v,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(60);keybd_event(v,0,2,UIntPtr.Zero);}
-public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",null));}}
+public static bool Up(){var h=FindWindow("DesktopTilt.overlay",null);return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}}
 "@
 function Go($a){ $s=@{FilePath='C:\r\DesktopTilt.exe';PassThru=$true}; if($a){$s.ArgumentList=$a}; $p=Start-Process @s; $null=$p.Handle; Start-Sleep -Milliseconds 1500; $p }
 function Gone($p,$ms){ $w=[Diagnostics.Stopwatch]::StartNew(); while([K]::Up() -and $w.ElapsedMilliseconds -lt $ms){Start-Sleep -Milliseconds 20}; if([K]::Up()){'STILL UP'}else{"gone after $($w.ElapsedMilliseconds) ms"} }

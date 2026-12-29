@@ -16,8 +16,9 @@ using System;using System.Runtime.InteropServices;
 public static class K{[DllImport("user32.dll")]public static extern void keybd_event(byte v,byte s,uint f,UIntPtr e);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")]public static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
 public static void Hot(){keybd_event(17,0,0,UIntPtr.Zero);keybd_event(18,0,0,UIntPtr.Zero);keybd_event(68,0,0,UIntPtr.Zero);keybd_event(68,0,2,UIntPtr.Zero);keybd_event(18,0,2,UIntPtr.Zero);keybd_event(17,0,2,UIntPtr.Zero);}
-public static bool Up(){return IsWindowVisible(FindWindow("DesktopTilt.overlay",null));}}
+public static bool Up(){var h=FindWindow("DesktopTilt.overlay",null);return h!=IntPtr.Zero&&IsWindowVisible(h)&&MonitorFromWindow(h,0)!=IntPtr.Zero;}}
 "@
 function On($n, $f) { .\vdprobe.exe go $n | Out-Null; Start-Sleep -Milliseconds 600; .\vdprobe.exe paper $f }
 function Tilt { gps DesktopTilt -ea 0 | spps -force; Start-Sleep -Milliseconds 300; Start-Process C:\r\DesktopTilt.exe; Start-Sleep 2 }

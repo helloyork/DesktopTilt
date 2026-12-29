@@ -26,7 +26,11 @@ static const int kCapSlots = 256;
 enum : LONG { SLOT_FREE, SLOT_ASKED, SLOT_ON, SLOT_FAILED, SLOT_STOP };
 // gen: odd while the helper writes tex, w and h, and another number for every new texture (the window changed its size).
 // frames: counts the frames copied into the texture.
-struct CapSlot { volatile LONG state; LONG hdr, interval, err; UINT64 hwnd, tex; volatile LONG gen; LONG w, h; volatile LONG frames; LONG half; };   // half: how many times the picture is halved before it is handed over
+struct CapSlot {
+    volatile LONG state; LONG hdr, interval, err; UINT64 hwnd, tex; volatile LONG gen; LONG w, h; volatile LONG frames;
+    LONG half;   // number of halvings for a window, zero for a monitor
+    HMONITOR monitor; volatile LONG paused, still; volatile double at;   // at: when Windows made the newest picture of the monitor, also if that was no different and is not counted
+};
 struct CapShare { volatile LONG ready; LONG err, sealed, pad; LUID adapter; CapSlot slot[kCapSlots]; };   // ready: 1 the helper has its device, -1 it could not make one
 inline bool g_capSealed = false;   // this process loads signed files only (shell.h), and so shall the helper
 
@@ -65,10 +69,11 @@ struct WinCap {
     ComPtr<ID3D11Texture2D> from, tex; ComPtr<IDXGIKeyedMutex> lock; ComPtr<ID3D11ShaderResourceView> srv; int fw = 0, fh = 0, tw = 0, th = 0; int frames = 0;   // from: the helper's texture. tex: a copy with smaller versions of itself, to draw from
 
     // Worker thread. Waits for the helper's answer, which takes as long as starting the capture did here.
-    bool Start(const std::shared_ptr<CapHost>& to, HWND h, bool hdr, int minIntervalMs, int half = 0) {
+    bool Start(const std::shared_ptr<CapHost>& to, HWND h, bool hdr, int minIntervalMs, int half = 0, HMONITOR monitor = nullptr) {
         if (!to || !to->Ready(3000)) return false; hwnd = h; f16 = hdr; int at = -1;
         for (int i = 0; i < kCapSlots && at < 0; ++i) if (to->sh->slot[i].state == SLOT_FREE) at = i;
         if (at < 0) return false; CapSlot& s = to->sh->slot[at];
+        s.monitor = monitor; s.paused = monitor != nullptr; s.still = 0;
         s.hwnd = (UINT64)(UINT_PTR)h; s.hdr = hdr; s.interval = minIntervalMs; s.err = 0; s.half = half; gen = s.gen; seen = s.frames; s.state = SLOT_ASKED; SetEvent(to->wake);
         for (const double t0 = NowMs(); s.state == SLOT_ASKED; ) { if (to->Gone() || NowMs() - t0 > 1500) break; WaitForSingleObject(to->done, 5); }
         if (InterlockedCompareExchange(&s.state, SLOT_STOP, SLOT_ASKED) == SLOT_ASKED) { SetEvent(to->wake); Log(L"window capture: no answer from the helper"); return false; }   // it clears up when it gets there
@@ -76,16 +81,25 @@ struct WinCap {
         host = to; slot = at; to->used = true; return true;
     }
     int Half() const { return slot >= 0 ? (int)host->sh->slot[slot].half : 0; }
+    void Pause() const { host->sh->slot[slot].paused = 1; }
+    bool MonitorActive(HANDLE wake, DWORD timeout, bool still) const {   // still: nothing moves in the view
+        CapSlot& s = host->sh->slot[slot]; s.still = still;
+        if (s.err || host->Gone()) return false;
+        if (s.paused) { s.paused = 0; SetEvent(host->wake); }
+        if (timeout && s.frames == seen) { HANDLE wait[] = {wake, host->done}; WaitForMultipleObjects(2, wait, FALSE, timeout); }
+        return true;
+    }
     // Render thread. True when there is a new picture.
-    bool Update(ID3D11Device* d, ID3D11DeviceContext* c) {
+    bool Update(ID3D11Device* d, ID3D11DeviceContext* c, double after = 0) {
         if (slot < 0) return false; CapSlot& s = host->sh->slot[slot];
         if (const LONG g = s.gen; g != gen && !(g & 1)) {
             const HANDLE t = (HANDLE)(UINT_PTR)s.tex; const int w = s.w, h = s.h; if (s.gen != g) return false;   // being written: the next time
             gen = g; from.Reset(); lock.Reset(); ComPtr<ID3D11Texture2D> x; HRESULT hr = t && w > 0 && h > 0 ? d->OpenSharedResource(t, IID_PPV_ARGS(&x)) : E_HANDLE; if (SUCCEEDED(hr)) hr = x.As(&lock);
             if (SUCCEEDED(hr)) { from = x; fw = w; fh = h; } else if (!told) { told = true; Log(L"window picture: the helper's texture cannot be opened 0x%08X", (unsigned)hr); }
         }
-        const LONG f = s.frames; if (!from || f == seen) return false;
+        const LONG f = s.frames; if (!from || (f == seen && !after)) return false;   // after: also one that has not changed will do, if it is new enough
         if (!tex || tw != fw || th != fh) {
+            if (s.monitor) return false;   // the view closes on a display change
             tex.Reset(); srv.Reset(); tw = th = 0;
             CD3D11_TEXTURE2D_DESC td(f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_TYPELESS, fw, fh, 1, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
             CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, (UINT)-1);
@@ -93,6 +107,7 @@ struct WinCap {
         }
         // Not while the helper is writing it: then the next time. (Abandoned: the helper ended while it had it.)
         if (const HRESULT hr = lock->AcquireSync(0, 0); hr != S_OK && hr != (HRESULT)WAIT_ABANDONED) return false;
+        if (after && s.at < after) { lock->ReleaseSync(0); seen = f; return false; }
         D3D11_BOX b{0, 0, 0, (UINT)fw, (UINT)fh, 1}; c->CopySubresourceRegion(tex.Get(), 0, 0, 0, 0, from.Get(), 0, &b); lock->ReleaseSync(0); c->GenerateMips(srv.Get()); seen = f; ++frames; return true;
     }
     void Stop() {
@@ -124,7 +139,7 @@ struct CapStage {   // Windows 10: the window that is captured in place of the r
     void Plain(bool yes) { SetWindowLongPtrW(own, GWL_EXSTYLE, yes ? kEx & ~(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : kEx); }
     void Close() { if (th) DwmUnregisterThumbnail(th); if (own) DestroyWindow(own); th = nullptr; own = nullptr; at = {}; }   // on the thread that opened it
 };
-struct CapSame {   // Windows 10: is a new picture any different from the last one. Asked of the graphics card, which counts the blocks of 8 x 8 pixels that differ
+struct CapSame {   // Windows 10, and the whole monitor: is a new picture any different from the last one. Asked of the graphics card, which counts the blocks of 8 x 8 pixels that differ
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11RenderTargetView> rt; UINT tw = 0, th = 0;
     bool Init(ID3D11Device* d) {
         static const char code[] = "Texture2D<float4> a : register(t0); Texture2D<float4> b : register(t1);"
@@ -175,6 +190,8 @@ struct CapHalf {
     }
 };
 struct CapShot {   // one capture
+    wgc::Direct3D11CaptureFrame held{nullptr};   // keep the only monitor buffer checked out during a slide
+    void ReleaseHeld() { if (held) { held.Close(); held = nullptr; } }
     CapStage stage; ComPtr<ID3D11Query> same; double last = -1e9;   // last: when a picture was taken
     CapSlot* s = nullptr; wgc::GraphicsCaptureItem item{nullptr}; wgc::Direct3D11CaptureFramePool pool{nullptr}; wgc::GraphicsCaptureSession session{nullptr};
     winrt::Windows::Graphics::SizeInt32 size{}; DXGI_FORMAT fmt{}; ComPtr<ID3D11Texture2D> tex, low; ComPtr<IDXGIKeyedMutex> lock; int tw = 0, th = 0;   // tex: what the program reads. low: the halved picture, before it goes there
@@ -182,7 +199,7 @@ struct CapShot {   // one capture
     // So what is to be closed is taken out with it first. A frame that comes after that finds no pool and leaves.
     void Halt(std::mutex& m) {
         wgc::Direct3D11CaptureFramePool p{nullptr}; wgc::GraphicsCaptureSession c{nullptr}; { std::lock_guard<std::mutex> l(m); std::swap(p, pool); std::swap(c, session); item = nullptr; }
-        try { if (c) c.Close(); } catch (...) {} try { if (p) p.Close(); } catch (...) {}
+        try { ReleaseHeld(); } catch (...) {} try { if (c) c.Close(); } catch (...) {} try { if (p) p.Close(); } catch (...) {}
     }
     void Close(std::mutex& m) { Halt(m); { std::lock_guard<std::mutex> l(m); tex.Reset(); low.Reset(); lock.Reset(); } stage.Close(); }
 };
@@ -211,6 +228,7 @@ inline int CaptureMain(const std::wstring& args) {
     CapHalf halves; if (!halves.Init(dev.Get())) Log(L"capture helper: the pictures are handed over as large as the windows");
     struct Got { std::shared_ptr<CapShot> k; wgc::Direct3D11CaptureFrame f{nullptr}; ComPtr<ID3D11Texture2D> src; int w = 0, h = 0; bool asked = false; };
     auto fetch = [&](CapShot& k, Got& g) {   // the newest frame there is
+        if (k.s->paused) { if (!k.held) k.held = k.pool.TryGetNextFrame(); return false; }
         wgc::Direct3D11CaptureFrame n{nullptr}; while ((n = k.pool.TryGetNextFrame())) { if (g.f) g.f.Close(); g.f = n; } if (!g.f) return false; k.last = NowMs();
         const auto cs = g.f.ContentSize(); winrt::check_hresult(g.f.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(&g.src)));
         D3D11_TEXTURE2D_DESC sd; g.src->GetDesc(&sd); g.w = std::min<int>(cs.Width, sd.Width); g.h = std::min<int>(cs.Height, sd.Height); halves.Make(dev.Get(), ctx.Get(), k.fmt, k.s->half, g.src, g.w, g.h, k.low); return true;
@@ -223,25 +241,37 @@ inline int CaptureMain(const std::wstring& args) {
             ComPtr<ID3D11Texture2D> t; ComPtr<IDXGIResource> r; ComPtr<IDXGIKeyedMutex> l; winrt::check_hresult(dev->CreateTexture2D(&td, nullptr, &t)); winrt::check_hresult(t.As(&r)); winrt::check_hresult(t.As(&l)); winrt::check_hresult(r->GetSharedHandle(&share));
             k.tex = t; k.lock = l; k.tw = w; k.th = h; fresh = true;
         }
+        D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1};
+        const double at = k.s->monitor ? g.f.SystemRelativeTime().count() / 10000. : 0;
         if (const HRESULT hr = k.lock->AcquireSync(0, 250); hr == S_OK || hr == (HRESULT)WAIT_ABANDONED) {
-            D3D11_BOX b{0, 0, 0, (UINT)w, (UINT)h, 1}; ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, g.src.Get(), 0, &b); k.lock->ReleaseSync(0); ctx->Flush();
+            ctx->CopySubresourceRegion(k.tex.Get(), 0, 0, 0, 0, g.src.Get(), 0, &b);
+            k.s->at = at; k.lock->ReleaseSync(0); ctx->Flush();
             if (fresh) { InterlockedIncrement(&k.s->gen); k.s->tex = (UINT64)(UINT_PTR)share; k.s->w = w; k.s->h = h; InterlockedIncrement(&k.s->gen); }
-            InterlockedIncrement(&k.s->frames);
+            InterlockedIncrement(&k.s->frames); if (k.s->monitor) SetEvent(done);
         } else if (fresh) { k.tex.Reset(); k.lock.Reset(); k.tw = k.th = 0; }   // made again with the next frame
     };
     auto finish = [&](CapShot& k, Got& g) {
-        const auto cs = g.f.ContentSize(); g.f.Close(); if ((cs.Width != k.size.Width || cs.Height != k.size.Height) && cs.Width > 0 && cs.Height > 0) { k.size = cs; k.pool.Recreate(wdev, (wgd::DirectXPixelFormat)k.fmt, 2, k.size); }
+        const auto cs = g.f.ContentSize(); g.f.Close(); if ((cs.Width != k.size.Width || cs.Height != k.size.Height) && cs.Width > 0 && cs.Height > 0) { k.size = cs; k.pool.Recreate(wdev, (wgd::DirectXPixelFormat)k.fmt, k.s->monitor ? 1 : 2, k.size); }
     };
-    auto frame = [&](CapShot& k) { try { Got g; if (fetch(k, g)) { publish(k, g); finish(k, g); } } catch (winrt::hresult_error const& e) { k.s->err = e.code(); } };
+    // On some displays each Present of the view makes Windows send the whole monitor again, the view itself left out. If that were a new
+    // picture, a view at rest would draw it, and so on for as long as it is open. So only the time goes on then: the picture is right as of now.
+    auto changed = [&](CapShot& k, Got& g) {
+        if (!k.s->monitor || !k.s->still || !k.tex || k.tw != g.w || k.th != g.h || k.lock->AcquireSync(0, 250) != S_OK) return true;
+        const bool asked = same.Ask(dev.Get(), ctx.Get(), g.src.Get(), k.tex.Get(), g.w, g.h, k.same); k.lock->ReleaseSync(0); if (!asked || CapSame::Differs(ctx.Get(), k.same.Get())) return true;
+        k.s->at = g.f.SystemRelativeTime().count() / 10000.; return false;
+    };
+    auto frame = [&](CapShot& k) { try { Got g; if (fetch(k, g)) { if (changed(k, g)) publish(k, g); finish(k, g); } } catch (winrt::hresult_error const& e) { k.s->err = e.code(); } };
     auto open = [&](const std::shared_ptr<CapShot>& k) {   // throws
         CapSlot& s = *k->s;
         auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         HWND from = stages ? k->stage.own : (HWND)(UINT_PTR)s.hwnd; if (stages) k->stage.Plain(true);
-        HRESULT got = E_FAIL; const double t0 = NowMs(); do { if (got != E_FAIL) Sleep(3); got = interop->CreateForWindow(from, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item)); } while (FAILED(got) && stages && NowMs() - t0 < 1000);   // a window made a moment ago may not be known yet: some 20 ms, and more on a busy computer
+        HRESULT got = E_FAIL; const double t0 = NowMs();
+        if (s.monitor) got = interop->CreateForMonitor(s.monitor, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item));
+        else do { if (got != E_FAIL) Sleep(3); got = interop->CreateForWindow(from, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(k->item)); } while (FAILED(got) && stages && NowMs() - t0 < 1000);   // a window made a moment ago may not be known yet: some 20 ms, and more on a busy computer
         if (stages) k->stage.Plain(false); winrt::check_hresult(got);
         k->size = k->item.Size(); winrt::check_hresult(k->size.Width < 1 || k->size.Height < 1 ? E_INVALIDARG : S_OK);
         k->fmt = s.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
-        k->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(wdev, (wgd::DirectXPixelFormat)k->fmt, 2, k->size);
+        k->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(wdev, (wgd::DirectXPixelFormat)k->fmt, s.monitor ? 1 : 2, k->size);
         // Paced: only a call to the thread below. Were the frame taken here, the two could wait for each other, this one in Windows 10's lock of the pool.
         if (paced) k->pool.FrameArrived([come](auto&&, auto&&) { SetEvent(come); });
         else k->pool.FrameArrived([&, weak = std::weak_ptr<CapShot>(k)](auto&&, auto&&) { const auto p = weak.lock(); if (!p) return; std::lock_guard<std::mutex> l(m); if (p->pool) frame(*p); });
@@ -256,7 +286,10 @@ inline int CaptureMain(const std::wstring& args) {
     auto start = [&](CapSlot& s) -> std::shared_ptr<CapShot> {
         auto k = std::make_shared<CapShot>(); k->s = &s;
         try {
-            if (stages) winrt::check_hresult(k->stage.Open((HWND)(UINT_PTR)s.hwnd)); open(k); return k;
+            if (stages) winrt::check_hresult(k->stage.Open((HWND)(UINT_PTR)s.hwnd));
+            if (!s.monitor) open(k);
+            else if (!same.ps && !same.Init(dev.Get())) Log(L"capture helper: pictures of the monitor that have not changed are not left out");
+            return k;
         } catch (winrt::hresult_error const& e) { s.err = e.code(); k->Close(m); return nullptr; }
     };
     auto stop = [&](int i) { std::shared_ptr<CapShot> k; { std::lock_guard<std::mutex> l(m); k.swap(shots[i]); } if (k) k->Close(m); CapSlot& s = sh->slot[i]; InterlockedIncrement(&s.gen); s.tex = 0; s.w = s.h = 0; InterlockedIncrement(&s.gen); };
@@ -285,6 +318,11 @@ inline int CaptureMain(const std::wstring& args) {
                 if (InterlockedCompareExchange(&s.state, k ? SLOT_ON : SLOT_FAILED, SLOT_ASKED) != SLOT_ASKED) { stop(i); s.state = SLOT_FREE; }   // the program has stopped waiting for it
                 SetEvent(done); if (paced) take();   // those that are running do not wait for the others to start
             } else if (st == SLOT_STOP) { stop(i); s.state = SLOT_FREE; }
+            else if (st == SLOT_ON && s.monitor && !s.paused && !s.err) try {
+                auto& k = shots[i];
+                if (!k->pool) open(k);
+                else { std::lock_guard<std::mutex> l(m); k->ReleaseHeld(); }
+            } catch (winrt::hresult_error const& e) { s.err = e.code(); }
         }
         SetEvent(done);
     }
