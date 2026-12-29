@@ -20,6 +20,7 @@
 #include <pdhmsg.h>
 #include <shellscalingapi.h>
 #include <thread>
+#include <utility>
 #include <windowsx.h>
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "d2d1.lib")
@@ -49,7 +50,7 @@ static constexpr bool kWidgets = false;   // the second layout, with cards for a
 static const int kMaxDesks = 16, kSetB = kMaxDesks, kSetPin = kMaxDesks + 1, kSetGone = kMaxDesks + 2, kSets = kMaxDesks + 3;   // card sets: one a desktop, layout B, the pinned column, cards on their way out
 
 static HWND g_hwnd; static HANDLE g_wake; static UINT g_hkMod, g_hkKey;
-static std::atomic<bool> g_quit{false}, g_visible{false}, g_closing{false}, g_altView{false};
+static std::atomic<bool> g_quit{false}, g_visible{false}, g_closing{false}, g_altView{false}, g_slideKeys{false};
 static std::atomic<double> g_renderBeat{0}, g_uiBeat{0}, g_openedAt{0}, g_escUsed{0};   // g_escUsed: when Esc last did something other than close the view
 static std::atomic<int> g_mx{-1}, g_my{-1}; static std::atomic<bool> g_hand{false};
 static std::atomic<bool> g_over{false}, g_ownPtr{false};   // the mouse is over the view; the view draws the pointer itself
@@ -122,17 +123,19 @@ struct Tune {
 struct FrameRec { double start, cpu, present; float p; UINT id; bool anim, gap; };   // gap: the scene was at rest before this frame
 struct StatRec { UINT id, refresh; double sync; };
 struct Session {   // one open..hide cycle
-    double hotkey = 0, inject = 0, dupReady = 0, captured = 0, firstPresent = 0, shown = 0, winAt = 0, picAt = 0; UINT firstId = 0, moveId = 0;   // winAt, picAt: the windows were known; there was a picture of each
+    double hotkey = 0, inject = 0, dupReady = 0, captured = 0, firstPresent = 0, shown = 0, winAt = 0, picAt = 0; UINT firstId = 0;   // winAt, picAt: the windows were known; there was a picture of each
+    struct Switch { int desk; double start, shell, ready; size_t frame; };
+    std::vector<Switch> switches; std::vector<double> grabs;   // tests only, written out after the view is hidden
     std::vector<FrameRec> f; std::vector<StatRec> s; std::vector<float> gpu;
 };
-static std::mutex g_sessM; static std::vector<Session> g_sessions; static bool g_keepSessions = false;
+static std::mutex g_sessM; static std::vector<Session> g_sessions; static bool g_keepSessions = false, g_bench = false;
 
 // Picture of a desktop that is not on screen: put together from its wallpaper and windows, or, once
 // it has been left during this visit, the last thing the screen showed (frozen).
 struct Pic { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11RenderTargetView> rtv; bool valid = false, frozen = false, stale = false; double t = 0; };
 static void Stack(CardSet& v, bool on); static void LayoutSet(CardSet& v, float S, float colH, float gap); static constexpr float kPinGap = 16;   // worker.h; between the cards of the pinned column
 struct Menu;   // menu.h
-struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4], clip[4], clr[4]; };
+struct CB { float A[4], B[4], D[4], rect[4], uvx[4], col[4], prm[4], scr[4], clip[4], clr[4], work[4]; };
 
 struct Renderer {
     Config cfg; Tune t{};
@@ -146,7 +149,7 @@ struct Renderer {
     ComPtr<ID3D11Texture2D> softT[2]; ComPtr<ID3D11ShaderResourceView> softS[2]; ComPtr<ID3D11RenderTargetView> softR[2]; int softW = 1, softH = 1;   // the desktop behind the grid, a quarter of its size
     ComPtr<ID3D11Query> qd[8], q0[8], q1[8]; int qn = 0; bool qbusy[8] = {};
     float white = 1; bool hdr = false, linear = false, fakeLinear = false; double period = 1000.0 / 60; float opacityAll = 1;
-    ComPtr<ID3D11RenderTargetView> rtv; Pointer ptr[2]; POINT ptrAt{-1, -1}; double ptrMoved = 0;   // arrow, hand; where it was last drawn
+    ComPtr<ID3D11Texture2D> bb; ComPtr<ID3D11RenderTargetView> rtv; Pointer ptr[2]; POINT ptrAt{-1, -1}; double ptrMoved = 0;   // arrow, hand; where it was last drawn
 
     // scene
     Spring main, layoutS, deskS; int layout = 0; bool open = false, closing = false;
@@ -172,6 +175,7 @@ struct Renderer {
     // The desktop under the windows, wallpaper and icons, as Windows draws it: what is left where a window has gone. iconAt: where
     // that picture lies on this screen. Until there is one, or if it cannot be had, the wallpaper alone stands in. setM
     std::shared_ptr<WinCap> iconCap; bool iconTried = false; RECT iconAt{}; Spring iconS;
+    std::shared_ptr<WinCap> screen; std::atomic<bool> wantScreen{false};   // the whole monitor, captured by the helper: from the first slide on in place of dup (Windows 11). wantScreen: the worker is to start it
     struct Pin { HWND h; DWORD pid; }; std::vector<Pin> pins; int openGen = 0; std::atomic<bool> poke{false};   // setM; poke: the worker changed something on show
     Tex icon[4], num[11];   // close, pin, unpin, add; the digits and a multiplication sign
     HWND navWin = nullptr; bool navPin = false, pickPend = false, pickKey = false; int navAt = -1, pinPend = 0; struct NavKey { int d, kind; }; std::deque<NavKey> navQ; bool byKey = false, holdNav = false, took = false; POINT keyAt{};   // byKey: see Hover. kind: 0 up and down, 1 Tab with Win kept down, 2 left and right
@@ -198,7 +202,7 @@ struct Renderer {
     Spring plus, plusHover, plusX; bool canEdit = false; int hotTile = -1, addPend = 0; std::vector<GUID> rmPend, rmSent; double rmAt = 0; std::atomic<int> instGen{0};
     // curDesk: where the view is going. live: the desktop the captured picture shows, -1 while a
     // switch is under way and it could be either.
-    std::vector<DeskInfo> desks; int deskN = 1, curDesk = 0, live = 0, backDesk = 0, swSeq = 0; double swT = 0; HWND selected = nullptr; std::shared_ptr<Card> selCard;
+    std::vector<DeskInfo> desks; int deskN = 1, curDesk = 0, backDesk = 0, swSeq = 0; std::atomic<int> live{0}; double swT = 0; HWND selected = nullptr; std::shared_ptr<Card> selCard;
     double last = 0, carry = 0, lastRender = 0; Session sess; bool dirty = false; std::wstring dumpNext;
     double animNext = 0; HANDLE paceTimer = nullptr;   // anim_max_fps: when the next animated frame is to be seen, 0 when nothing holds it back
 
@@ -261,10 +265,10 @@ struct Renderer {
     // with it. The worker sees the new one on its next round and draws its part again (worker.h).
     bool OnAdapter() const { DXGI_ADAPTER_DESC1 d{}; return SUCCEEDED(adapter->GetDesc1(&d)) && d.AdapterLuid.LowPart == devOn.LowPart && d.AdapterLuid.HighPart == devOn.HighPart; }
     void DropDevice() {   // setM held
-        dup.Reset(); rtv.Reset(); swap.Reset(); if (frameWait) CloseHandle(frameWait); frameWait = nullptr; mustWait = false; desk.Reset(); deskSrv.Reset(); under = Pic{}; for (auto& p : pic) p = Pic{};
+        dup.Reset(); rtv.Reset(); bb.Reset(); swap.Reset(); if (frameWait) CloseHandle(frameWait); frameWait = nullptr; mustWait = false; desk.Reset(); deskSrv.Reset(); under = Pic{}; for (auto& p : pic) p = Pic{};
         for (int i = 0; i < 2; ++i) { blurT[i].Reset(); blurS[i].Reset(); blurR[i].Reset(); softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); ptr[i] = Pointer{}; } theirs = Pointer{}; theirsIs = nullptr; psCopy.Reset(); for (int i = 0; i < 8; ++i) { qd[i].Reset(); q0[i].Reset(); q1[i].Reset(); qbusy[i] = false; }
         vs.Reset(); vsFull.Reset(); psMain.Reset(); psExact.Reset(); psBlur.Reset(); psBack.Reset(); psTurn.Reset(); cb.Reset(); smp.Reset(); blend.Reset(); rast.Reset(); IF_RECORDING(psRec.Reset(); recT.Reset(); recR.Reset(); sysPtr.clear();)
-        for (int q = 0; q < kSets; ++q) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; selCard = nullptr; menu = nullptr; iconCap = nullptr; iconTried = false; for (auto& i : icon) i = Tex{}; for (auto& i : num) i = Tex{}; for (int i = 0; i < kMaxDesks; ++i) label[i] = wall[i] = Tex{};
+        DropSets(true); selCard = nullptr; menu = nullptr; for (auto& i : icon) i = Tex{}; for (auto& i : num) i = Tex{}; for (int i = 0; i < kMaxDesks; ++i) label[i] = wall[i] = Tex{};
         findBar = Tex{}; barDirty = true;
         if (ctx) { ctx->ClearState(); ctx->Flush(); } ctx.Reset(); dev.Reset();   // the window can have one swap chain only: the old one has to be gone before the next is made
     }
@@ -274,20 +278,32 @@ struct Renderer {
         if (dropWindows) dropWindows(); return ok;
     }
     bool EnsureSwap(DXGI_FORMAT f, int w, int h) {   // f: what the desktop is composed in
-        if (swap && f == fmt && w == W && h == H) return true;
-        rtv.Reset(); IF_RECORDING(recT.Reset(); recR.Reset();) under = Pic{}; for (auto& p : pic) p = Pic{}; if (frameWait) CloseHandle(frameWait); frameWait = nullptr; swap.Reset(); ctx->ClearState(); ctx->Flush();
+        if (rtv && f == fmt && w == W && h == H) return true;
+        rtv.Reset(); bb.Reset(); IF_RECORDING(recT.Reset(); recR.Reset();) under = Pic{}; for (auto& p : pic) p = Pic{}; if (frameWait) CloseHandle(frameWait); frameWait = nullptr; swap.Reset(); ctx->ClearState(); ctx->Flush();
         fmt = f; W = w; H = h; S = H / 1440.f; const bool f16 = f == DXGI_FORMAT_R16G16B16A16_FLOAT;
         ComPtr<IDXGIFactory2> fac; adapter->GetParent(IID_PPV_ARGS(&fac)); DXGI_SWAP_CHAIN_DESC1 sd{}; sd.Width = W; sd.Height = H; sd.Format = f16 ? f : DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT; sd.BufferCount = 3; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE; sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        // Two frames may be queued while the compositor still owns the previous buffer.
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT; sd.BufferCount = 4; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE; sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         ComPtr<IDXGISwapChain1> s1; HRESULT hr = fac->CreateSwapChainForHwnd(dev.Get(), g_hwnd, &sd, nullptr, nullptr, &s1); if (FAILED(hr)) { Log(L"swap chain 0x%08X", hr); return false; }
         fac->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES); s1.As(&swap);
+        CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+        if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&bb))) || FAILED(dev->CreateRenderTargetView(bb.Get(), &rd, &rtv))) return false;
         swap->SetColorSpace1(f16 ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-        swap->SetMaximumFrameLatency(1); frameWait = swap->GetFrameLatencyWaitableObject(); mustWait = true;
+        swap->SetMaximumFrameLatency(queued = 1); frameWait = swap->GetFrameLatencyWaitableObject(); mustWait = true;
         CD3D11_TEXTURE2D_DESC td(f16 ? f : DXGI_FORMAT_B8G8R8A8_TYPELESS, W, H, 1, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
         desk.Reset(); deskSrv.Reset(); dev->CreateTexture2D(&td, nullptr, &desk);
         CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, f16 ? f : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, (UINT)-1); hr = dev->CreateShaderResourceView(desk.Get(), &vd, &deskSrv);
         softW = std::max(1, W / 4); softH = std::max(1, H / 4); for (int i = 0; i < 2; ++i) { softT[i].Reset(); softS[i].Reset(); softR[i].Reset(); CD3D11_TEXTURE2D_DESC st(DXGI_FORMAT_R16G16B16A16_FLOAT, softW, softH, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET); dev->CreateTexture2D(&st, nullptr, &softT[i]); dev->CreateShaderResourceView(softT[i].Get(), nullptr, &softS[i]); dev->CreateRenderTargetView(softT[i].Get(), nullptr, &softR[i]); }
         Log(L"output %dx%d desktop format %d hdr %d", W, H, (int)f, od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020); return SUCCEEDED(hr);
+    }
+    // How many frames may wait to be seen: two while the shell is busy with a switch or a restore, so that one late frame is not noticed.
+    // One otherwise, or everything, the mouse pointer too, would be seen a refresh later.
+    // Asking for one more lets one more wait begin at once; asking for less does not take that back, so it is waited for here. If not, every
+    // time would add a frame, for as long as the program runs.
+    UINT queued = 1;
+    void Queue(UINT n) {
+        if (n == queued || !swap) return; if (n < queued && frameWait && WaitForSingleObject(frameWait, 100) != WAIT_OBJECT_0) return;   // the next time
+        swap->SetMaximumFrameLatency(queued = n);
     }
     // ---- capture
     bool OpenDup() {
@@ -312,7 +328,20 @@ struct Renderer {
     }
     int dupW = 0, dupH = 0;
     enum { CAP_NONE, CAP_ECHO, CAP_NEW, CAP_LOST };
-    int Capture(DWORD timeout, bool first) {
+    std::shared_ptr<WinCap> Monitor() { std::lock_guard<std::mutex> l(setM); return screen; }
+    int Capture(DWORD timeout, bool first, double after = 0) {
+        // After a slide, get the composited desktop without forcing duplication on each Present.
+        if (!dup && open IF_RECORDING(&& !g_rec.Busy())) {
+            auto cap = Monitor();
+            if (cap && cap->MonitorActive(g_wake, timeout, rested)) {
+                if (cap->Update(dev.Get(), ctx.Get(), after)) {
+                    if (g_keepSessions) sess.grabs.push_back(NowMs());
+                    return CAP_NEW;
+                }
+                if (!after || deskS.x != curDesk || NowMs() - after < 160) return CAP_NONE;   // the first monitor frame can arrive after a short slide
+            }
+            if (cap) cap->Pause();   // let duplication take over
+        }
         if (!dup) { if (NowMs() < dupRetry) return CAP_LOST; if (!OpenDup()) { dupRetry = NowMs() + 200; return CAP_LOST; } }
         DXGI_OUTDUPL_FRAME_INFO fi; ComPtr<IDXGIResource> r; HRESULT hr = dup->AcquireNextFrame(timeout, &fi, &r);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) return CAP_NONE; if (FAILED(hr)) { Log(L"desktop duplication lost 0x%08X", hr); dup.Reset(); dupRetry = NowMs() + 50; return CAP_LOST; }
@@ -328,6 +357,7 @@ struct Renderer {
             bool full = true; if (fi.TotalMetadataBufferSize) { RECT rc[16]; UINT n = 0; if (SUCCEEDED(dup->GetFrameDirtyRects(sizeof rc, rc, &n))) full = n >= sizeof(RECT) && rc[0].left <= 0 && rc[0].top <= 0 && rc[0].right >= pw && rc[0].bottom >= ph; else full = false; }
             if (echo && NowMs() - echoT > 4 * period + 20) echo = 0;
             res = full && echo > 0 && fi.AccumulatedFrames <= 1 ? CAP_ECHO : CAP_NEW; if (full && echo > 0) --echo;
+            if (g_keepSessions) sess.grabs.push_back(NowMs());
             if (turned) Turn(src.Get()); else ctx->CopySubresourceRegion(desk.Get(), 0, 0, 0, 0, src.Get(), 0, nullptr); ctx->GenerateMips(deskSrv.Get());
         }
         dup->ReleaseFrame(); return res;
@@ -423,7 +453,7 @@ struct Renderer {
             const float off = (i - deskS.x) * 1.012f; if (std::fabs(off) >= 1) continue; ID3D11ShaderResourceView* sv = DeskPic(i); ComPtr<ID3D11ShaderResourceView> wl, ic; RECT ia{};
             if (bare > .001f || !sv) { std::lock_guard<std::mutex> l(setM); wl = wall[i].srv; if (i == live && sv && iconCap && iconS.x > .001f) { ic = iconCap->srv; ia = iconAt; } }
             CB k{}; k.uvx[0] = k.uvx[1] = 1; k.col[0] = k.col[1] = k.col[2] = k.col[3] = 1; k.prm[0] = 2;
-            if (sv) { D3D11_VIEWPORT vp{off * sw, 0, sw, sh, 0, 1}; ctx->RSSetViewports(1, &vp); SetCB(k); Bind(vsFull.Get(), psCopy.Get(), sv); ctx->Draw(3, 0); }
+            if (sv) { D3D11_VIEWPORT vp{off * sw, 0, sw, sh, 0, 1}; ctx->RSSetViewports(1, &vp); CB part = k; BlendTaskbar(i, part); SetCB(part); Bind(vsFull.Get(), psCopy.Get(), sv); ctx->Draw(3, 0); }
             if (wl && ww > 0 && wh > 0) { D3D11_VIEWPORT vp{(off + wx) * sw, wy * sh, ww * sw, wh * sh, 0, 1}; ctx->RSSetViewports(1, &vp); k.uvx[0] = ww; k.uvx[1] = wh; k.uvx[2] = wx; k.uvx[3] = wy; k.col[0] = k.col[1] = k.col[2] = white; k.col[3] = sv ? bare : 1; SetCB(k); Bind(vsFull.Get(), psCopy.Get(), wl.Get()); ctx->Draw(3, 0); }
             if (ic && ww > 0 && wh > 0 && ia.right > ia.left && ia.bottom > ia.top) { const float iw = (float)(ia.right - ia.left), ih = (float)(ia.bottom - ia.top), g = hdr ? t.hdrGain : 1;
                 D3D11_VIEWPORT vp{(off + wx) * sw, wy * sh, ww * sw, wh * sh, 0, 1}; ctx->RSSetViewports(1, &vp); k.uvx[0] = (work.right - work.left) / iw; k.uvx[1] = (work.bottom - work.top) / ih; k.uvx[2] = (work.left - ia.left) / iw; k.uvx[3] = (work.top - ia.top) / ih;
@@ -572,29 +602,71 @@ struct Renderer {
     }
 
     // ---- desktops that are not on screen
+    static constexpr float kShellSettle = 210, kTaskbarFade = 150;
+    float taskbarMs = 0, barTone = 0;
     ID3D11ShaderResourceView* DeskPic(int i) { return i == live ? deskSrv.Get() : pic[i].valid ? pic[i].srv.Get() : nullptr; }
+    // Blend before projecting the desktop so the taskbar shares its antialiased edge.
+    void BlendTaskbar(int i, CB& k) const {
+        if (!taskbarMs || i != live) return;
+        k.scr[3] = Smooth(0, kTaskbarFade, taskbarMs);
+        k.work[0] = work.left / float(W); k.work[1] = work.top / float(H);
+        k.work[2] = work.right / float(W); k.work[3] = work.bottom / float(H);
+    }
     bool EnsurePic(Pic& p) {
         if (p.tex) return true; const bool f16 = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT; D3D11_TEXTURE2D_DESC td; desk->GetDesc(&td); if (FAILED(dev->CreateTexture2D(&td, nullptr, &p.tex))) return false;
         const DXGI_FORMAT vf = f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, vf, 0, (UINT)-1); CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, vf);
         if (FAILED(dev->CreateShaderResourceView(p.tex.Get(), &vd, &p.srv)) || FAILED(dev->CreateRenderTargetView(p.tex.Get(), &rd, &p.rtv))) { p = Pic{}; return false; } return true;
     }
-    void Freeze(int i) { if (EnsurePic(pic[i])) { ctx->CopyResource(pic[i].tex.Get(), desk.Get()); pic[i].valid = pic[i].frozen = true; } }
+    Plane BeginPic(const Pic& p) {
+        Bind(vs.Get(), psMain.Get(), nullptr);
+        ctx->OMSetRenderTargets(1, p.rtv.GetAddressOf(), nullptr);
+        D3D11_VIEWPORT vp{0, 0, (float)W, (float)H, 0, 1}; ctx->RSSetViewports(1, &vp); ctx->RSSetState(rast.Get()); ctx->OMSetBlendState(blend.Get(), nullptr, ~0u); ID3D11Buffer* b = cb.Get(); ctx->VSSetConstantBuffers(0, 1, &b); ctx->PSSetConstantBuffers(0, 1, &b); ID3D11SamplerState* s = smp.Get(); ctx->PSSetSamplers(0, 1, &s);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        return MakePlane(Pose{}, (float)W, (float)H, D);
+    }
+    void PaintTaskbar(const Plane& flat, ID3D11ShaderResourceView* image, float opacity = 1) {
+        for (const RECT& r : {RECT{0, 0, W, work.top}, RECT{0, work.bottom, W, H},
+                              RECT{0, work.top, work.left, work.bottom}, RECT{work.right, work.top, W, work.bottom}}) {
+            if (IsRectEmpty(&r)) continue;
+            const float w = (r.right - r.left) * .5f, h = (r.bottom - r.top) * .5f;
+            CB k = Base(flat, r.left + w - W * .5f, r.top + h - H * .5f, w, h, 0, 0, image ? 10 : 5);
+            k.col[3] = opacity;
+            if (!image) k.col[0] = k.col[1] = k.col[2] = barTone;
+            Quad(k, image);
+        }
+    }
+    void Freeze(int i) {
+        Pic& p = pic[i]; if (!EnsurePic(p)) return;
+        if (taskbarMs) {   // A reversal must start at the opacity last drawn.
+            D3D11_BOX b{(UINT)work.left, (UINT)work.top, 0, (UINT)work.right, (UINT)work.bottom, 1};
+            ctx->CopySubresourceRegion(p.tex.Get(), 0, b.left, b.top, 0, desk.Get(), 0, &b);
+            if (taskbarMs < kTaskbarFade) {
+                PaintTaskbar(BeginPic(p), deskSrv.Get(), 1 - Smooth(0, kTaskbarFade, taskbarMs));
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            }
+            ctx->GenerateMips(p.srv.Get());
+        } else ctx->CopyResource(p.tex.Get(), desk.Get());
+        p.valid = p.frozen = true;
+    }
+    bool Covered(int q) const {   // setM held. A full-screen window is there, and no taskbar
+        for (auto& c : sets[q]) if (!c->minimized && !c->maximized && c->rect.left <= 0 && c->rect.top <= 0 && c->rect.right >= W && c->rect.bottom >= H) return true;
+        return false;
+    }
     void Compose(int q) {   // setM held
         Pic& p = pic[q]; p.stale = false; p.t = NowMs(); if (!EnsurePic(p)) return;
-        ID3D11ShaderResourceView* none = nullptr; ctx->PSSetShaderResources(0, 1, &none); ID3D11RenderTargetView* r = p.rtv.Get(); ctx->OMSetRenderTargets(1, &r, nullptr); const float bg[4] = {.02f * white, .02f * white, .025f * white, 1}; ctx->ClearRenderTargetView(r, bg);
-        D3D11_VIEWPORT vp{0, 0, (float)W, (float)H, 0, 1}; ctx->RSSetViewports(1, &vp); ctx->RSSetState(rast.Get()); ctx->OMSetBlendState(blend.Get(), nullptr, ~0u); ID3D11Buffer* b = cb.Get(); ctx->VSSetConstantBuffers(0, 1, &b); ctx->PSSetConstantBuffers(0, 1, &b); ID3D11SamplerState* s = smp.Get(); ctx->PSSetSamplers(0, 1, &s);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); Bind(vs.Get(), psMain.Get(), nullptr); const Plane flat = MakePlane(Pose{}, (float)W, (float)H, D); bool covered = false;
+        const Plane flat = BeginPic(p);
+        const float bg[4] = {.02f * white, .02f * white, .025f * white, 1}; ctx->ClearRenderTargetView(p.rtv.Get(), bg);
         if (wall[q].srv) Picture(flat, 0, 0, W * .5f, H * .5f, 0, 1, wall[q].srv.Get(), true);
         std::vector<Card*> zs; for (auto& c : sets[q]) zs.push_back(c.get()); std::stable_sort(zs.begin(), zs.end(), [](Card* a, Card* b) { return a->z > b->z; });
         for (Card* cz : zs) {   // back to front
-            Card& c = *cz; if (c.minimized || !c.cap || !c.cap->srv) continue; const RECT& k = c.rect; const float hw = (k.right - k.left) * .5f, hh = (k.bottom - k.top) * .5f, x = k.left + hw - W * .5f, y = k.top + hh - H * .5f, rr = c.maximized ? 0 : WinR();
-            if (!c.maximized) Shadow(flat, x, y, hw, hh, rr, 36 * S, 12 * S, .35f); Picture(flat, x, y, hw, hh, rr, 1, c.cap->srv.Get(), false, 0, hdr ? t.hdrGain : 1); if (k.left <= 0 && k.top <= 0 && k.right >= W && k.bottom >= H && !c.maximized) covered = true;
+            Card& c = *cz; if (c.minimized || !c.cap || !c.cap->srv) continue; const RECT& k = c.rect;
+            const float hw = (k.right - k.left) * .5f, hh = (k.bottom - k.top) * .5f, x = k.left + hw - W * .5f, y = k.top + hh - H * .5f, rr = c.maximized ? 0 : WinR();
+            if (!c.maximized) Shadow(flat, x, y, hw, hh, rr, 36 * S, 12 * S, .35f); Picture(flat, x, y, hw, hh, rr, 1, c.cap->srv.Get(), false, 0, hdr ? t.hdrGain : 1);
         }
+        // The taskbar is the same everywhere but for the buttons of the windows, and those are faded in after the switch: take it from
+        // the desktop on screen. If that has none to be seen, a plain one.
+        if (!Covered(q)) PaintTaskbar(flat, live >= 0 && !Covered(live) ? deskSrv.Get() : nullptr);
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
-        // The taskbar is the same everywhere: take it from the desktop on screen.
-        MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top};
-        if (live >= 0 && !covered && GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) for (const RECT& e : {RECT{0, 0, W, m.rcWork.top - o.y}, RECT{0, m.rcWork.bottom - o.y, W, H}, RECT{0, 0, m.rcWork.left - o.x, H}, RECT{m.rcWork.right - o.x, 0, W, H}})
-            if (e.right > e.left && e.bottom > e.top && e.left >= 0 && e.top >= 0 && e.right <= W && e.bottom <= H) { D3D11_BOX bx{(UINT)e.left, (UINT)e.top, 0, (UINT)e.right, (UINT)e.bottom, 1}; ctx->CopySubresourceRegion(p.tex.Get(), 0, e.left, e.top, 0, desk.Get(), 0, &bx); }
         ctx->GenerateMips(p.srv.Get()); p.valid = true;
     }
     // Takes new window pictures: at full rate for the cards on show, twice a second for windows on
@@ -602,38 +674,81 @@ struct Renderer {
     bool Pictures(int most) {
         std::lock_guard<std::mutex> l(setM); const double now = NowMs(); bool fresh = false; int n = 0;
         for (int q = 0; q < kSets; ++q) for (auto& c : sets[q]) if (c->next && n < most) { if (!c->next->srv) n += c->next->Update(dev.Get(), ctx.Get()); if (c->next->srv) { c->cap = std::move(c->next); c->next = nullptr; dirty = true; if (q < kMaxDesks) pic[q].stale = true; } }
-        for (int q = 0; q < deskN; ++q) for (auto& c : sets[q]) {
-            if (!c->cap || n >= most) continue; const bool shown = q == curDesk && !layout && c->want && !c->pinned; if (!shown && ((layout && q == curDesk) || (c->cap->srv && now - c->capT < 500))) continue;
-            if (!c->cap->Update(dev.Get(), ctx.Get())) continue; ++n; c->capT = now; pic[q].stale = true; if (c->fade.x < 1 || c->rdy.x < 1) dirty = true; fresh |= shown;
+        auto update = [&](Card& c, int interval) {
+            if (n >= most || !c.cap || (c.cap->srv && now - c.capT < interval) || !c.cap->Update(dev.Get(), ctx.Get())) return false;
+            ++n; c.capT = now; if (c.fade.x < 1 || c.rdy.x < 1) dirty = true; return true;
+        };
+        for (int q = 0; q < deskN; ++q) if (q == curDesk ? !layout : !(slide || pic[q].frozen)) for (auto& c : sets[q]) {
+            const bool shown = q == curDesk && c->want && !c->pinned;
+            if (update(*c, shown ? t.cardMs : 500)) { pic[q].stale = true; fresh |= shown; }
         }
-        if (iconCap && iconCap->Update(dev.Get(), ctx.Get())) dirty = true;
-        if (!layout) for (auto& c : sets[kSetPin]) if (c->cap && c->want && n < most && c->cap->Update(dev.Get(), ctx.Get())) { ++n; c->capT = now; fresh = true; if (c->fade.x < 1 || c->rdy.x < 1) dirty = true; for (int q = 0; q < deskN; ++q) if (c->desk < 0 || c->desk == q) pic[q].stale = true; }
-        for (int q = 0; q < deskN; ++q) if (pic[q].stale && !pic[q].frozen && q != live && setReady[q] && setGen[q] == instGen && (!pic[q].valid || now - pic[q].t > 250)) { Compose(q); fresh |= !layout; break; }   // one a frame, once its wallpaper and windows are known
+        if (!layout) for (auto& c : sets[kSetPin]) if (c->want && update(*c, t.cardMs)) { fresh = true; for (int q = 0; q < deskN; ++q) if (c->desk < 0 || c->desk == q) pic[q].stale = true; }
+        if (slide) return fresh;   // leave both snapshots intact
+        if (n < most && iconCap && iconCap->Update(dev.Get(), ctx.Get())) dirty = true;
+        for (int q = 0; q < deskN; ++q) if (pic[q].stale && !pic[q].frozen && q != live && setReady[q] && setGen[q] == instGen && (!pic[q].valid || (!taskbarMs && now - pic[q].t > 250))) { Compose(q); fresh |= !layout; break; }   // one a frame, once its wallpaper and windows are known
         return fresh;
     }
     // ---- switching
+    bool slide = false;   // keep both snapshots while the shell moves its windows
+    void SendSwitch() { swSeq = g_desks.Switch(desks[curDesk].id); }
+    bool StillOnDesktop() const {
+        std::lock_guard<std::mutex> l(g_desks.m);
+        return g_desks.seq == g_desks.res.seq && instGen == g_desks.listGen && g_desks.list.current == curDesk;
+    }
     void SwitchTo(int i) {
         i = std::clamp(i, 0, deskN - 1); if (i == curDesk || !t.live || (int)desks.size() != deskN) return;
-        if (live >= 0) { Freeze(live); backDesk = live; } live = -1; curDesk = i; level.clear(); findNew = !needle.empty(); swT = NowMs(); swSeq = g_desks.Switch(desks[i].id);
+        if (live >= 0) { Freeze(live); backDesk = live; } live = -1; curDesk = i; level.clear(); findNew = !needle.empty(); taskbarMs = 0; swT = NowMs();
+        slide = pic[i].valid IF_RECORDING(&& !g_rec.Busy());
+        if (!slide) { SendSwitch(); return; }
+        swSeq = 0; Queue(2);
+        if (dup) { dup.Reset(); wantScreen = true; WorkSoon(); }
+        else if (auto cap = Monitor()) cap->Pause();
     }
-    void CheckSwitch() {   // has the captured picture arrived at the new desktop
-        if (live >= 0) return; const double now = NowMs(); const auto r = g_desks.Last();
-        if (r.seq == swSeq && r.ok) { if (now - r.at < std::max(40.0, 2 * period)) return; live = curDesk; pic[live].frozen = false; if (g_keepSessions) Log(L"on desktop %d: %.1f ms to switch, %.1f ms until live", live + 1, r.at - swT, now - swT); }
-        else if (r.seq == swSeq || now - swT > 1500) { live = r.seq == swSeq && r.current >= 0 && r.current < deskN ? r.current : backDesk; curDesk = live; pic[live].frozen = false; Log(L"still on desktop %d", live + 1); }
-        else return;
-        dirty = true;
+    bool CheckSwitch() {   // true when this pass already took a monitor frame
+        if (live >= 0) return false;
+        const double now = NowMs();
+        if (!swSeq) {
+            // Cancel a quick reversal only if no earlier request is in flight.
+            if (curDesk == backDesk && StillOnDesktop()) {
+                live = curDesk; pic[live].frozen = false; slide = false; taskbarMs = kTaskbarFade; dirty = true; return false;
+            }
+            if (!closing && now - swT < std::min(110.f, .25f * t.desk) && std::fabs(deskS.x - curDesk) > .015f) return false;
+            SendSwitch();
+        }
+        const auto r = g_desks.Last();
+        if (r.seq == swSeq && r.ok) {
+            const double settle = slide && !closing ? std::clamp(.45f * t.desk, 40.f, kShellSettle) : 40.;
+            const double after = r.at + std::max(settle, 2 * period);
+            if (now < after || (slide && now < animNext - period)) return false;
+            if (slide) {
+                const int frame = Capture(0, false, after);
+                if (frame != CAP_NEW && frame != CAP_ECHO) { if (now - after > 1500) Post(CMD_ABORT); return false; }
+                std::lock_guard<std::mutex> l(setM);
+                if (!closing && !Covered(curDesk)) taskbarMs = kTaskbarFade + std::max(kTaskbarFade, kShellSettle - float(now - r.at));   // a full-screen window goes on down there at once
+            }
+            if (g_keepSessions) sess.switches.push_back({curDesk, swT, r.at, NowMs(), sess.f.size()});
+        } else {
+            if (r.seq != swSeq && now - swT <= 1500) return false;
+            curDesk = r.seq == swSeq && r.current >= 0 && r.current < deskN ? r.current : backDesk;
+            Log(L"still on desktop %d", curDesk + 1);
+            slide = false;
+        }
+        live = curDesk; pic[live].frozen = false; dirty = true;
+        return std::exchange(slide, false);
     }
     template <class T> static void Remap(T* a, const int* from) { T old[kMaxDesks]; for (int i = 0; i < kMaxDesks; ++i) { old[i] = std::move(a[i]); a[i] = T{}; } for (int i = 0; i < kMaxDesks; ++i) if (from[i] >= 0) a[i] = std::move(old[from[i]]); }
     void Install() {   // a new list of desktops: the first after opening, or one was added or removed
         {
             std::lock_guard<std::mutex> l(setM); std::lock_guard<std::mutex> k(g_desks.m); const std::vector<DeskInfo> was = std::move(desks); desks = g_desks.list.d; deskN = std::max(1, (int)desks.size()); canEdit = g_desks.real && t.live;
-            live = curDesk = backDesk = std::clamp(g_desks.list.current, 0, deskN - 1); deskS = Spring{}; deskS.x = deskS.target = (float)live; instGen = g_desks.listGen; dirty = true; hotTile = -1;
+            g_slideKeys = canEdit && deskN > 1;
+            const int previous = live; slide = false; live = curDesk = backDesk = std::clamp(g_desks.list.current, 0, deskN - 1); deskS = Spring{}; deskS.x = deskS.target = (float)live; instGen = g_desks.listGen; dirty = true; hotTile = -1;
             if (was.empty()) { for (int q = 0; q < kMaxDesks; ++q) { pic[q].valid = pic[q].frozen = false; pic[q].stale = q < deskN; if (q >= deskN) pic[q] = Pic{}; if (setGen[q] != g_desks.listGen) { sets[q].clear(); setReady[q] = false; } } SnapRow(); return; }
             // While the view is up: the desktops that were there keep their cards, their picture and their tile,
             // which glides to its new place. The worker draws the names again and finds the windows that moved.
             int from[kMaxDesks]; for (int q = 0; q < kMaxDesks; ++q) { from[q] = -1; if (q < (int)desks.size()) for (int o = 0; o < (int)was.size() && o < kMaxDesks; ++o) if (was[o].id == desks[q].id) from[q] = o; }
             Remap(sets, from); Remap(setReady, from); Remap(setGen, from); Remap(scroll, from); Remap(label, from); Remap(wall, from); Remap(pic, from); Remap(tile, from); Remap(tileHover, from); Remap(tileShade, from); Remap(tileHot, from); Remap(tileDelay, from); Remap(tileX, from);
-            AimRow(); for (int q = 0; q < kMaxDesks; ++q) { pic[q].frozen = false; pic[q].stale = q < deskN; if (from[q] < 0) { tileX[q].Snap(); if (q < deskN && open && !closing && !layout) tileDelay[q] = 120; } }   // a new one: when its picture is likely to be there
+            if (from[live] != previous) taskbarMs = 0;
+            AimRow(); for (int q = 0; q < kMaxDesks; ++q) { if (deskN < (int)was.size()) pic[q].frozen = false; pic[q].stale = q < deskN; if (from[q] < 0) { tileX[q].Snap(); if (q < deskN && open && !closing && !layout) tileDelay[q] = 120; } }   // a new one: when its picture is likely to be there
             auto there = [&](const GUID& id) { return std::any_of(desks.begin(), desks.end(), [&](const DeskInfo& d) { return d.id == id; }); };
             for (auto* v : {&rmPend, &rmSent}) v->erase(std::remove_if(v->begin(), v->end(), [&](const GUID& id) { return !there(id); }), v->end());
         }
@@ -715,12 +830,14 @@ struct Renderer {
     bool recNew = false, recFresh = false;
 #endif
 
-    void Draw() { DrawScene(); DrawFind(); MenuDraw(); DrawPointer(); }
+    void Draw() {
+        if (taskbarMs) ctx->PSSetShaderResources(1, 1, pic[live].srv.GetAddressOf());
+        DrawScene(); DrawFind(); MenuDraw(); DrawPointer();
+        if (taskbarMs) { ID3D11ShaderResourceView* none = nullptr; ctx->PSSetShaderResources(1, 1, &none); }
+    }
     void DrawScene() {
         if (drag) drag->m = dragAt = MouseAt();   // as late as the pointer itself, so they stay together
         const float gs = gridS.x, u = std::clamp(main.x, 0.f, 1.f) * gs; if (u > .0005f && !Landed()) Soften(u, Smooth(0, .12f, u) * bareS.x);   // how far out the grid is
-        ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); const bool f16 = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
-        CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, f16 ? fmt : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB); rtv.Reset(); dev->CreateRenderTargetView(bb.Get(), &rd, &rtv);
         ID3D11RenderTargetView* r = rtv.Get(); ID3D11ShaderResourceView* none = nullptr; ctx->PSSetShaderResources(0, 1, &none); ctx->OMSetRenderTargets(1, &r, nullptr);
         D3D11_VIEWPORT vp{0, 0, (float)W, (float)H, 0, 1}; ctx->RSSetViewports(1, &vp); ctx->RSSetState(rast.Get()); ctx->OMSetBlendState(nullptr, nullptr, ~0u);
         ID3D11Buffer* b = cb.Get(); ctx->VSSetConstantBuffers(0, 1, &b); ctx->PSSetConstantBuffers(0, 1, &b); ID3D11SamplerState* s = smp.Get(); ctx->PSSetSamplers(0, 1, &s);
@@ -738,7 +855,7 @@ struct Renderer {
         Shadow(pl, 0, 0, hw, hh, rad, 120 * S, 34 * S * pc, t.shadow * Smooth(0, .4f, pc));
         if (soft < .999f) for (int i = 0; i < deskN; ++i) {
             const float off = (i - deskS.x) * 1.012f; if (std::fabs(off) >= 1) continue; ID3D11ShaderResourceView* sv = DeskPic(i); if (!sv) continue;
-            CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.uvx[2] = -off; k.col[0] = k.col[1] = k.col[2] = lum; Quad(k, sv);
+            CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.uvx[2] = -off; k.col[0] = k.col[1] = k.col[2] = lum; BlendTaskbar(i, k); Quad(k, sv);
         }
         if (u > .0005f && soft < .999f) { std::lock_guard<std::mutex> l(setM); Unpaint(pl, u, lum, rad); }
         if (soft > .001f) { CB k = Base(pl, 0, 0, hw, hh, rad, 2, 0); k.col[0] = k.col[1] = k.col[2] = lum; k.col[3] = soft; Quad(k, softS[0].Get()); }
@@ -748,7 +865,9 @@ struct Renderer {
         for (int i = 0; i < deskN; ++i) {
             const float in = tile[i].x, a = std::clamp(in * 1.4f, 0.f, 1.f) * row * (Going(i) ? .4f : 1.f); if (a <= .001f) continue;
             const float x = tileX[i].x, y = (1 - in) * 90 * S, h = tileHover[i].x, g = 1 + .035f * h, w = tw * g, he = th * g, rr = 10 * S; const float act = std::clamp(1 - std::fabs(deskS.x - i), 0.f, 1.f);
-            Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a); if (auto* sv = DeskPic(i)) Picture(rp, x, y, w, he, rr, a, sv, false, h); else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
+            Shadow(rp, x, y, w, he, rr, 30 * S, 8 * S, .35f * a);
+            if (auto* sv = DeskPic(i)) { CB k = Base(rp, x, y, w, he, rr, 2, 0); k.col[3] = a; k.prm[3] = h; BlendTaskbar(i, k); Quad(k, sv); }
+            else { CB k = Base(rp, x, y, w, he, rr, 2, 5); k.col[0] = k.col[1] = k.col[2] = .02f; k.col[3] = a; Quad(k, nullptr); }
             if (act > 0) Ring(rp, x, y, w + 3 * S, he + 3 * S, rr + 3 * S, 3 * S, a * act, 1, 1, 1); if (const float o = tileDrop[i].x; o > .01f) Ring(rp, x, y, w + 4 * S, he + 4 * S, rr + 4 * S, 4 * S, a * o);   // a window would go there
             if (label[i].srv) { CB k = Base(rp, x, y + he + 24 * S, t.NameW(deskN, W / S) * .5f * S, 15 * S, 0, 0, 4); k.col[3] = a * (.6f + .4f * act); Quad(k, label[i].srv.Get()); }
             if (canEdit && deskN > 1 && !drag && (h > .01f || tileShade[i].x > .01f) && !Going(i)) {   // the cross. The picture under it can be of any colour: its top is darkened, to keep the icon readable
@@ -953,7 +1072,10 @@ struct Renderer {
     void SetClosing(bool x) { if (x && !closing && g_altView && main.x < .5f) main = Spring{}; closing = x; g_closing = x; PostMessageW(g_hwnd, WM_APP_NAV, !x, 0); }   // the letters go back to the window at once
     // The window comes to the front underneath while the desktop flies back. If it is gone by now, look again.
     void Choose(const Card& k) {
-        if (!IsWindow(k.hwnd)) { WorkSoon(); if (g_altView) SetClosing(true); return; } if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk); chosen = k.hwnd; chosenAt = NowMs(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
+        if (!IsWindow(k.hwnd)) { WorkSoon(); if (g_altView) SetClosing(true); return; }
+        if (k.pin && k.desk >= 0 && k.desk < deskN && k.desk != curDesk) SwitchTo(k.desk);
+        if (k.minimized) Queue(2);
+        chosen = k.hwnd; chosenAt = NowMs(); if (slide && !swSeq) SendSwitch(); g_desks.Front(k.hwnd); SetClosing(true); if (grid) WorkSoon(1500);   // it flies back to where the window now is, in front
     }
     void Pick(bool leave, bool key) {   // leave: with nothing chosen, go back. key: a key of its own, not Win let go of: that one opens a stack first, and also takes what the mouse is on, once it has been moved there; Tab only if it took over from the keys
         std::shared_ptr<Card> k; if (!(leave && layout)) { std::lock_guard<std::mutex> l(setM); for (auto& c : NavList()) if (c->hwnd == navWin && c->pin == navPin) k = c; if (!k && key && !byKey && hotCard && hotCard->hwnd && (leave ? took : Moved())) k = hotCard; if (!k && key && !needle.empty()) k = Best(); if (k && key && grid && level.empty() && k->gn > 1) { OpenLevel(k->app); return; } }
@@ -1006,7 +1128,7 @@ struct Renderer {
         if (grid || gridS.x > 0) LayoutGrid(); else gMax = 0; bool all = setReady[curDesk] && setReady[kSetPin], pics = all; const bool late = NowMs() - g_openedAt > 450, shot = live == curDesk;   // late: no picture by now, it goes as its icon. shot: the screen's picture has it
         if ((all && !desks.empty()) || late) { joined = true; if (all && !sess.winAt) sess.winAt = NowMs(); } joinS.target = joined ? 1.f : 0.f;
         if (g_altView && joined && !altShow) { bool have = true; for (auto& c : sets[curDesk]) have &= !c->hwnd || c->minimized || (c->cap ? c->cap->srv != nullptr : c->capTried); altShow = have || NowMs() - g_openedAt > 120; }   // with the pictures of the windows, or they would come in one by one
-        for (int q : {curDesk, (int)kSetPin}) for (auto& c : sets[q]) { if (shot || late || c->minimized || (c->cap ? c->cap->srv != nullptr : c->capTried)) c->rdy.target = 1; if (!c->hwnd || c->pinned || !Homed(*c, q)) continue; if (c->rdy.target < 1) all = false; if (!c->cap || !c->cap->srv) pics = false; }
+        for (int q : {curDesk, (int)kSetPin}) for (auto& c : sets[q]) { if (slide && grid && main.x > .99f) { c->rdy.target = 1; c->rdy.Snap(); } else if (shot || late || c->minimized || (c->cap ? c->cap->srv != nullptr : c->capTried)) c->rdy.target = 1; if (!c->hwnd || c->pinned || !Homed(*c, q)) continue; if (c->rdy.target < 1) all = false; if (!c->cap || !c->cap->srv) pics = false; }
         if (pics && !desks.empty() && !sess.picAt) sess.picAt = NowMs();
         bareS.target = all && !g_altView ? 1.f : 0.f; iconS.target = iconCap && iconCap->srv ? 1.f : 0.f;
     }
@@ -1025,6 +1147,11 @@ struct Renderer {
         ease(plus, Spring::Omega(plus.target > .5f ? t.card : t.card * .6f)); ease(plusHover, 34); auto glide = [&](Spring& s) { s.Step(dt, Spring::Omega(t.card)); if (s.Rest(.05f, 2.f)) s.Snap(); else mv = true; }; for (auto& s : tileX) glide(s); glide(plusX);
         findS.target = Seeking() && open && !closing && !layout ? 1.f : 0.f; ease(findS, 24); findA.target = query.empty() || drag ? 0.f : 1.f; ease(findA, 30);
         std::lock_guard<std::mutex> l(setM);
+        if (taskbarMs) {
+            const float limit = std::max(kTaskbarFade / 10, t.animFps ? (float)Gap() : 0.f);
+            taskbarMs = std::max(0.f, taskbarMs - std::min(limit, ms)); mv |= taskbarMs > 0;
+            if (!taskbarMs) for (int q = 0; q < deskN; ++q) pic[q].stale = true;   // their taskbar is that of this desktop: Compose
+        }
         for (int q = 0; q < kSets; ++q) { ease(scroll[q], 24); for (auto& c : sets[q]) { if (c->want) { if (c->delay > 0) { c->delay -= ms; mv = true; } if (c->delay <= 0) c->in.target = 1; } else if (!(grid && closing && Homed(*c, q)) && !(q == kSetGone && Flying(*c))) c->in.target = 0;   // a window of the grid stays to be seen until it has landed
             if (cut) { c->in.Snap(); if (c->cap && c->cap->srv) { c->fade.target = 1; c->fade.Snap(); } } ease(c->in, grid && c->in.target > .5f ? 40.f : Spring::Omega(c->in.target > .5f ? t.card : t.card * .6f)); glide(c->gx); glide(c->gy); glide(c->gw); ease(c->rdy, 45); ease(c->stk, 20); ease(c->top, 24); c->ox.Step(dt, Spring::Omega(300)); if (c->ox.Rest(.05f, 2.f)) c->ox.Snap(); else mv = true; if (!c->up && lv.x <= .01f) c->high = false; ease(c->hover, 34); for (int b = 0; b < 2; ++b) { c->hot[b].target = hotBtn == b + 1 && c == hotCard && c->hover.target > .5f ? 1.f : 0.f; ease(c->hot[b], 34); } c->dim.target = c->closeAt && !c->stuck ? 1.f : 0.f; ease(c->dim, 22); if (c->cap && c->cap->srv) { c->fade.target = 1; ease(c->fade, 22); }
             c->pos.Step(dt, Spring::Omega(t.card)); if (c->pos.Rest(.05f, 2.f)) c->pos.Snap(); else mv = true; } }
@@ -1049,12 +1176,19 @@ struct Renderer {
     }
     // ---- lifecycle
     std::function<void()> askWindows, dropWindows;
-    void DropSets() { for (int q = 0; q < kSets; ++q) if (q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; } hotCard = nullptr; iconCap = nullptr; iconTried = false; }   // setM held
+    void DropSets(bool all = false) {   // setM held. Keep layout B until the device goes.
+        for (int q = 0; q < kSets; ++q) if (all || q != kSetB) { sets[q].clear(); setReady[q] = false; setGen[q] = 0; }
+        hotCard = nullptr; iconCap = nullptr; iconTried = false;
+        screen = nullptr; wantScreen = false; slide = false; taskbarMs = 0; g_slideKeys = false;
+    }
     bool Open(const Cmd& c) {
         sess = Session{}; sess.hotkey = c.t; sess.inject = g_injectAt.exchange(0); if (cfg.Reload()) { t.Load(cfg); grid = t.gridDef; place = t.placeDef; Log(L"settings reloaded"); } if (g_altView) grid = true;
         if (!OpenDup()) return false; sess.dupReady = NowMs(); const int r = FirstPicture();
         if (r != CAP_NEW && r != CAP_ECHO) { Log(L"no desktop picture (%d)", r); dup.Reset(); return false; }
         sess.captured = NowMs(); D = t.eye * W; if (!t.live) dup.Reset();
+        DWORD light = 0, bytes = sizeof light;
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
+        barTone = light ? .70f : .02f;
         { MONITORINFO m{sizeof m}; const POINT o{od.DesktopCoordinates.left, od.DesktopCoordinates.top}; work = RECT{0, 0, W, H}; if (GetMonitorInfoW(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), &m)) { RECT k = m.rcWork; OffsetRect(&k, -o.x, -o.y); IntersectRect(&work, &k, &work); } }
         gridS = Spring{}; gridS.x = gridS.target = grid ? 1.f : 0.f; bareS = iconS = joinS = gscroll = lv = lscroll = Spring{}; joined = altShow = false; gMax = lMax = 0; level.clear(); fan.clear(); fanAt = 0; spotDesk = -1; spotKey.clear(); spots.clear(); spotted = false;
         Pointers(); if (onLast != od.DeviceName) { onLast = od.DeviceName; Log(L"on %ls: %dx%d at %ld,%ld, %u dpi, turned %d", od.DeviceName, W, H, od.DesktopCoordinates.left, od.DesktopCoordinates.top, ptrDpi, (int)od.Rotation - 1); }
@@ -1075,17 +1209,16 @@ struct Renderer {
         if (ptrHid) HidePointer(false);
         if (g_ownPtr.exchange(false)) { DWORD_PTR r; SendMessageTimeoutW(g_hwnd, WM_APP_PTR, 0, 0, SMTO_ABORTIFHUNG, 50, &r); }   // the system pointer is back before the view goes
         SendMoves(true); DropDrag(); MenuClose(); for (const GUID& id : rmPend) g_desks.Remove(id); rmPend.clear(); for (; addPend > 0; --addPend) g_desks.Create();   // asked for, and still waiting for a slide to end
+        Queue(1);
         ShowWindow(g_hwnd, SW_HIDE); g_visible = false; open = closing = false; g_ownPtr = g_over = false; ptrAt = {-1, -1}; dup.Reset(); { std::lock_guard<std::mutex> l(setM); DropSets(); selCard = nullptr; } ctx->Flush(); dropWindows(); g_hand = false;   // Flush: what the cards held goes back now, not at the next opening
         animNext = 0;
         if (g_altView.exchange(false)) grid = t.gridDef; PostMessageW(g_hwnd, WM_APP_STATE, 0, 0); Report();
-        if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(sess); }
+        if (g_keepSessions) { std::lock_guard<std::mutex> l(g_sessM); g_sessions.push_back(std::move(sess)); }
     }
     void Report() {   // usual: the longest a frame stays when none is late
+        for (const auto& s : sess.switches) Log(L"on desktop %d: %.1f ms to switch, %.1f ms until live", s.desk + 1, s.shell - s.start, s.ready - s.start);
         if (sess.f.size() < 3) return; std::vector<double> iv; int over = 0; const double usual = t.animFps > 0 ? std::max(1., std::ceil(Gap() / period - .01)) * period : period; for (size_t i = 1; i < sess.f.size(); ++i) if (sess.f[i].anim && !sess.f[i].gap && sess.f[i - 1].anim) { double d = sess.f[i].start - sess.f[i - 1].start; iv.push_back(d); if (d > usual + .5 * period) ++over; }
         if (iv.empty()) return; std::sort(iv.begin(), iv.end()); Log(L"cycle: hotkey->first present %.1f ms (dup %.1f, capture %.1f), %zu animated frames, interval median %.2f p99 %.2f max %.2f ms, %d late; windows known after %.0f ms, a picture of each after %.0f ms", sess.firstPresent - sess.hotkey, sess.dupReady - sess.hotkey, sess.captured - sess.hotkey, iv.size(), iv[iv.size() / 2], iv[(size_t)(iv.size() * .99)], iv.back(), over, sess.winAt ? sess.winAt - sess.hotkey : -1., sess.picAt ? sess.picAt - sess.hotkey : -1.);
-    }
-    void SaveDump(const std::wstring& path) {
-        ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); SaveTexture(bb.Get(), path);
     }
     std::vector<uint8_t> Read(ID3D11Texture2D* tx, int& w, int& h, DXGI_FORMAT& f) {
         D3D11_TEXTURE2D_DESC d; tx->GetDesc(&d); f = d.Format; w = d.Width; h = d.Height; const UINT bpp = f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4; CD3D11_TEXTURE2D_DESC sd(d.Format, w, h, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ); ComPtr<ID3D11Texture2D> s; dev->CreateTexture2D(&sd, nullptr, &s); ctx->CopySubresourceRegion(s.Get(), 0, 0, 0, 0, tx, 0, nullptr);
@@ -1132,24 +1265,30 @@ struct Renderer {
         DWORD away = 0; const bool here = IsWindow(fgWas) && IsWindowVisible(fgWas) && !IsIconic(fgWas) && (FAILED(DwmGetWindowAttribute(fgWas, DWMWA_CLOAKED, &away, sizeof away)) || !away);
         SetForegroundWindow(here ? GetLastActivePopup(fgWas) : TopHere([](HWND) { return false; }));
     }
-    void Frame(bool anim) {
+    void Frame(bool anim, bool captured = false) {
         const double w = NowMs(); if (mustWait && frameWait) { WaitForSingleObjectEx(frameWait, 200, TRUE); mustWait = false; }
         if (g_testHold && anim && (g_testHold == 2 || (g_testHold == 1 && GetForegroundWindow() != g_hwnd) || (g_testHold == 3 && qn % 4 == 0))) while (NowMs() - lastRender < 33) Sleep(1);
         { const double n = NowMs(), since = n - lastRender; Late(anim, anim && n - w > 1 && since > std::max(20., .5 * period + (t.animFps > 0 ? std::max(period, Gap()) : period)) && (sess.gpu.empty() || sess.gpu.back() * 2 < since)); }
         const double a = NowMs(); if (g_testHangRender) Sleep(INFINITE);
         const int q = qn++ & 7; bool tq = false; if (qbusy[q]) { D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; UINT64 x0, x1; if (ctx->GetData(qd[q].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(q0[q].Get(), &x0, 8, 1) == S_OK && ctx->GetData(q1[q].Get(), &x1, 8, 1) == S_OK) { qbusy[q] = false; if (!dj.Disjoint && dj.Frequency) sess.gpu.push_back(float((x1 - x0) * 1000.0 / dj.Frequency)); } }
-        if (!qbusy[q]) { tq = true; ctx->Begin(qd[q].Get()); ctx->End(q0[q].Get()); }
-        if (sess.firstPresent && t.live && dup) { const int r = Capture(0, false); (void)r; }   // the newest desktop there is
-        if (sess.firstPresent) Pictures(grid && !closing && main.x < .98f ? 4 : 2);   // the windows of the grid wait for their pictures
+        if ((g_bench || (anim && !fgDone)) && !qbusy[q]) { tq = true; ctx->Begin(qd[q].Get()); ctx->End(q0[q].Get()); }
+        if (slide && swSeq && !closing) Pictures(1);   // the monitor is paused
+        if (sess.firstPresent && !slide && !captured) {
+            const bool fresh = t.live && Capture(0, false) == CAP_NEW;
+            if (!closing && (dup || !fresh)) Pictures(t.live && !dup ? 1 : grid && main.x < .98f ? 4 : 2);   // alternate monitor and card copies
+        }
         if (anim) { const double now = NowMs(); double el = now - last + carry; last = now; double step = std::max(1, (int)std::lround(el / period)) * period; if (el < 0) step = el + period;   // a whole refresh ahead already: another monitor refreshes faster and Windows takes the frames at its pace. From here on as fast as time passes
             carry = std::clamp(el - step, -period, period); const double most = animNext > 0 ? std::max(60., Gap() + period) : 60;   // frames that are far apart on purpose take long steps
             if (step > most) { step = std::max(1, (int)(most / period)) * period; carry = 0; } dirty = Step(float(step / 1000)); }
         Draw(); if (tq) { ctx->End(q1[q].Get()); ctx->End(qd[q].Get()); qbusy[q] = true; }
-        if (!dumpNext.empty()) { SaveDump(dumpNext); dumpNext.clear(); }
-        IF_RECORDING(if (g_rec.Wants()) { ComPtr<ID3D11Texture2D> bb; swap->GetBuffer(0, IID_PPV_ARGS(&bb)); RecordPicture(bb.Get()); recNew = recFresh = true; })
-        const double c = NowMs(); swap->Present(1, 0); mustWait = true; echo = std::min(echo + 1, 3); echoT = NowMs(); const double e = NowMs(); UINT id = 0; swap->GetLastPresentCount(&id);
-        if (!sess.firstPresent) { sess.firstPresent = e; sess.firstId = id; } else if (!sess.moveId && main.x > 0) sess.moveId = id;
-        DXGI_FRAME_STATISTICS fs; if (SUCCEEDED(swap->GetFrameStatistics(&fs)) && (sess.s.empty() || sess.s.back().id != fs.PresentCount)) sess.s.push_back({fs.PresentCount, fs.PresentRefreshCount, QpcToMs(fs.SyncQPCTime.QuadPart)});
+        if (!dumpNext.empty()) { SaveTexture(bb.Get(), dumpNext); dumpNext.clear(); }
+        IF_RECORDING(if (g_rec.Wants()) { RecordPicture(bb.Get()); recNew = recFresh = true; })
+        const double c = NowMs(); swap->Present(1, 0); mustWait = true; echo = std::min(echo + 1, 3); echoT = NowMs(); const double e = NowMs(); UINT id = 0;
+        if (g_bench) {
+            swap->GetLastPresentCount(&id); DXGI_FRAME_STATISTICS fs;
+            if (SUCCEEDED(swap->GetFrameStatistics(&fs)) && (sess.s.empty() || sess.s.back().id != fs.PresentCount)) sess.s.push_back({fs.PresentCount, fs.PresentRefreshCount, QpcToMs(fs.SyncQPCTime.QuadPart)});
+        }
+        if (!sess.firstPresent) { sess.firstPresent = e; sess.firstId = id; }
         sess.f.push_back({a, c - a, e, main.x, id, anim, rested}); rested = false; lastRender = e; g_renderBeat = NowMs();
         if (!anim || t.animFps <= 0) animNext = 0; else animNext = animNext > 0 && lastRender - animNext < Gap() ? animNext + Gap() : lastRender + Gap();   // from one due time to the next, so that a cap between two divisors of the refresh rate is met on average
     }
@@ -1202,7 +1341,7 @@ struct Renderer {
         case CMD_NAV: if (!closing && !layout) { navQ.push_back({c.a, c.b ? 1 : 0}); NavDue(); } break;
         case CMD_PICK: if (closing) break; if (!navQ.empty() || findNew) { pickPend = true; pickLeave = c.a != 0; pickKey = c.b != 0; if (g_altView) NavDue(); } else Pick(c.a != 0, c.b != 0); break;
         case CMD_DESKS: Install(); break;
-        case CMD_DESKSYNC: if (live >= 0 && c.a >= 0 && c.a < deskN && c.a != live) { pic[live].stale = true; live = curDesk = c.a; pic[live].frozen = false; deskS = Spring{}; deskS.x = deskS.target = (float)live; } break;   // switched from outside: the picture is there already
+        case CMD_DESKSYNC: if (live >= 0 && c.a >= 0 && c.a < deskN && c.a != live) { pic[live].stale = true; taskbarMs = 0; live = curDesk = c.a; pic[live].frozen = false; deskS = Spring{}; deskS.x = deskS.target = (float)live; } break;   // switched from outside: the picture is there already
         case CMD_WHEEL: { std::lock_guard<std::mutex> l(setM); if (grid) { Spring& s = level.empty() ? gscroll : lscroll; if (!layout) s.target = std::clamp(s.target - c.a / 120.f * 170 * S, 0.f, level.empty() ? gMax : lMax); break; } float px, py; const bool op = !layout && Unproject(PinPlane(), (float)g_mx, (float)g_my, (float)W, (float)H, px, py) && std::fabs(px) < At().pinW * S * .5f + 8 * S; const int q = layout ? kSetB : op ? kSetPin : curDesk; scroll[q].target = std::clamp(scroll[q].target - c.a / 120.f * 160 * S, 0.f, MaxScroll(q)); break; }
         case CMD_DOWN: PressAt(c.a, c.b); break;
         case CMD_DRAGEND: DragEnd(); break;
@@ -1227,22 +1366,23 @@ struct Renderer {
         while (!g_quit) {
             if (!open) { IF_RECORDING(if (g_rec.On()) RecordDesktop(); else if (g_rec.Busy()) Sleep(5); else) { dup.Reset(); const bool cold = !swap && again > 0; if (WaitForSingleObject(g_wake, cold ? 2000 : INFINITE) == WAIT_TIMEOUT) { --again; Warm(); } } }
             for (;;) { Cmd c; { std::lock_guard<std::mutex> l(g_cmdM); if (g_cmds.empty()) break; c = g_cmds.front(); g_cmds.pop_front(); } if (c.id == CMD_QUIT) return; Handle(c); }
-            if (!open) continue; g_renderBeat = NowMs(); CheckSwitch(); OthersPointer(); EditDue(); NavDue(); Aim(); DragDue(); MenuDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
+            if (!open) continue; g_renderBeat = NowMs(); const bool captured = CheckSwitch(); OthersPointer(); EditDue(); NavDue(); Aim(); DragDue(); MenuDue(); Hover(); dirty |= DragMoving(); if (poke.exchange(false)) dirty = true;
             if (!dirty) for (int i = 0; i < deskN; ++i) dirty |= !tileHover[i].Rest() || tileX[i].x != tileX[i].target; if (!dirty) dirty = !plus.Rest() || !plusHover.Rest() || plusX.x != plusX.target || gridS.x != gridS.target || bareS.x != bareS.target || iconS.x != iconS.target || joinS.x != joinS.target || gscroll.x != gscroll.target || lv.x != lv.target || lscroll.x != lscroll.target; if (!dirty) { std::lock_guard<std::mutex> l(setM); for (auto& q : sets) for (auto& c : q) dirty |= !c->hover.Rest() || !c->in.Rest() || !c->dim.Rest() || c->pos.x != c->pos.target || (c->want && c->in.target < .5f) || c->gx.x != c->gx.target || c->gy.x != c->gy.target || c->gw.x != c->gw.target || c->rdy.x != c->rdy.target || c->ox.x != c->ox.target || c->stk.x != c->stk.target || c->top.x != c->top.target; }
             if (dirty) {
                 if (animNext > 0 && animNext - period > NowMs()) { WaitUntil(animNext - period); continue; }   // one refresh ahead: that is when a frame starts
                 if (NowMs() - last > 100 + (animNext > 0 ? Gap() : 0)) { last = NowMs() - period; carry = 0; }
-                Frame(true);
+                Frame(true, captured);
                 if (closing && Landed() && g_hold != 2) Hide();
                 continue;
             }
-            animNext = 0;
+            animNext = 0; if (!slide) Queue(1);
             // settled: draw only for new content, at most idle_max_fps
             rested = true; if (PointerDue()) { Frame(false); if (dirty) last = NowMs(); continue; }   // follows the mouse at full rate
-            const bool quick = g_ownPtr && NowMs() - ptrMoved < 200; if (quick) WaitForSingleObject(g_wake, 8);
-            bool fresh = false; if (t.live) { const int r = Capture(quick ? 0 : 8, false); fresh = r == CAP_NEW; if (r == CAP_LOST) Sleep(8); } else WaitForSingleObject(g_wake, 8);
-            fresh |= Pictures(99);
-            pending |= fresh; if (pending && NowMs() - lastRender >= 1000.0 / t.idleFps - .5 * period) { pending = false; Frame(false); }
+            const bool quick = !slide && g_ownPtr && NowMs() - ptrMoved < 200; if (quick) WaitForSingleObject(g_wake, 8);
+            bool fresh = false; if (slide) WaitForSingleObject(g_wake, 4);   // the slide is over before the shell: CheckSwitch looks for the picture of the screen
+            else if (t.live) { const int r = Capture(quick ? 0 : 8, false); fresh = r == CAP_NEW; if (r == CAP_LOST) Sleep(8); } else WaitForSingleObject(g_wake, 8);
+            fresh |= Pictures(slide ? 1 : 99);
+            pending |= fresh; if (pending && NowMs() - lastRender >= 1000.0 / t.idleFps - .5 * period) { pending = false; Frame(false, true); }
             if (dirty) last = NowMs();
         }
     }
