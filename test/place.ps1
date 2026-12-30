@@ -1,8 +1,8 @@
 # Where the installer puts the program, in the VM, from this PC: other drives and folders, moving, and what an ordinary program can
 # do to the place. Needs bin\ built and obj\placeprobe.exe (build.ps1 placeprobe). Takes 600 MB from C: of the guest for a drive T:,
 # and gives them back at the end.
-#   -Do install,short,refuse,attack,fail     each part starts clean and can run in a VM of its own
-param([string]$Do = 'install,short,refuse,attack,fail')
+#   -Do install,window,short,refuse,attack,fail     each part starts clean and can run in a VM of its own
+param([string]$Do = 'install,window,short,refuse,attack,fail')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8; . $PSScriptRoot\vm.ps1; $root = "$PSScriptRoot\.."; $script:bad = 0; $parts = $Do -split '[,+]'
 function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what   [$more]" } }
 # In the guest, as an administrator.
@@ -45,6 +45,28 @@ if ($parts -contains 'install') {   # what a person does with it
   $t = Adm '$null = sc T:\Chosen\note.txt x; Setup; Is-At T:\Chosen; $u = (gp $key).QuietUninstallString; $null = $u -match "^`"(.*?)`" (.*)$"; (Start-Process $Matches[1] $Matches[2] -PassThru -Wait).ExitCode; Start-Sleep 3; "left=$((ls T:\Chosen -Force | % Name) -join ",")"; "temp=$(@(ls C:\Windows\Temp, T:\ -Filter DesktopTilt-* -Force -ea 0).Count)"'
   Check 'a file of an administrator in there does not stop an update, and stays after uninstalling' ($t -match '(?s)^0\s+at=True\s+0\s+left=note.txt\s+temp=0') $t; $t = Gone; Check 'nothing else left' ($t -match 'gone=True') $t
 }
+if ($parts -contains 'window') {   # the drives that the window offers, and what comes of choosing one
+  $tpf = 'T:\Program Files\DesktopTilt'
+  $t = Adm 'subst S: C:\; C:\r\placeprobe.exe drives; subst S: /d; "end"'; Check 'the drives, each with its place; not the one of subst' ($t -match '(?s)^\S[^|]*\(C:\) \| C:\\Program Files\\DesktopTilt\s+\S[^|]*\(T:\) \| T:\\Program Files\\DesktopTilt\s+end$') $t
+  # Program Files on that drive as Windows leaves it, with something in it; then one that ordinary programs can change
+  $t = Adm "Setup '--dir `"$tpf`"'; Is-At '$tpf'; Tight 'T:\Program Files'; Tight '$tpf'; `$null = md 'T:\Program Files\Other'; Setup '--uninstall'; `"other=`$(Test-Path 'T:\Program Files\Other') tilt=`$(Test-Path '$tpf')`"; rd 'T:\Program Files\Other'; Setup '--dir `"$tpf`"'; Setup '--uninstall'; `"left=`$(Test-Path 'T:\Program Files')`""
+  Check 'Program Files on the other drive: made tight, and goes with the last thing in it' ($t -match '(?s)^0\s+at=True\s+tight-end\s+tight-end\s+0\s+other=True tilt=False\s+0\s+0\s+left=False$') $t
+  $null = Low "md 'T:\Program Files\Other'"; $t = Adm '$a = (Get-Acl "T:\Program Files").Sddl; C:\r\placeprobe.exe drives; Setup "--dir T:\DesktopTilt"; Is-At T:\DesktopTilt; Setup "--uninstall"; "same=$($a -eq (Get-Acl "T:\Program Files").Sddl) other=$(Test-Path "T:\Program Files\Other")"; ri "T:\Program Files" -recurse'
+  Check 'one that ordinary programs can change stays as it is, and is not used' ($t -match '(?s)\(T:\) \| T:\\DesktopTilt\s+0\s+at=True\s+0\s+same=True other=True$') $t
+  # by hand: the window is not elevated, the prompt is answered with the keyboard
+  $ui = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]
+Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); }'
+function All { for ($i = 0; $i -lt 50; $i++) { $h = [W]::FindWindow('DesktopTilt.setup', [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $null = [W]::SetForegroundWindow($h); return $A::FromHandle($h).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) }; Start-Sleep -m 100 } }
+function Look { (@(All | % { $_.Current.Name } | ? { $_ }) -join ' / ') + ' chosen=' + $(All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | % { $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }) }
+function Choose($d) { $c = All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | select -First 1; $c.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); Start-Sleep -m 500; All | ? { $_.Current.ControlType.ProgrammaticName -match 'ListItem' -and $_.Current.Name -match "\($d\:\)" } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }; Start-Sleep -m 700 }
+function Click($n) { All | ? { $_.Current.Name -eq $n -and $_.Current.ControlType.ProgrammaticName -match 'Button' } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } }
+'@
+  function Key($hid, $mod = 0) { $null = & $cli $x MKS sendKeyEvent ('0x{0:X}' -f ($hid * 65536 + 7)) $mod 2>&1; Start-Sleep -m 60 }
+  function Press-Yes { for ($i = 0; $i -lt 12 -and (PSG '@(gps consent -ea 0).Count') -eq '0'; $i++) { Start-Sleep -m 300 }; Start-Sleep -m 1200; Key 80; Key 40; Start-Sleep 6 }
+  $null = Adm 'Setup; Set-Mine $pf'; $a = Low "$ui; Start-Process C:\r\DesktopTiltSetup.exe '--lang en'; Start-Sleep 2; Look"; $b = Low "$ui; Choose T; Look; Click Reinstall"; Press-Yes; $e = Low "$ui; Look; Click Done"; $t = Adm "Is-At '$tpf'; Mine '$tpf'; `"old=`$(Test-Path `$pf)`""
+  Check 'the window starts with the drive where it is' ($a -match 'chosen=\S.*\(C:\)$') $a; Check 'and says what choosing another one does' ($b -match 'will be moved to this location.*chosen=\S.*\(T:\)') $b; Check 'moved there from the window, with the settings' ($t -match '(?s)^at=True\s+mine=True\s+old=False$') "$e $t"
+}
 if ($parts -contains 'short') {   # the same folder, written in another way
   $t = Adm 'Setup "--dir C:\DesktopTilt"; Set-Mine C:\DesktopTilt; $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder("C:\DesktopTilt").ShortPath; "short=$s"; Setup "--dir $s"; Is-At C:\DesktopTilt; Mine C:\DesktopTilt; subst S: C:\; Setup "--dir S:\DesktopTilt"; subst S: /d; Is-At C:\DesktopTilt; Mine C:\DesktopTilt; Setup "--dir c:/desktoptilt/"; Is-At C:\DesktopTilt; Mine C:\DesktopTilt'
   Check 'the short name of its folder: an update, nothing is lost' ($t -match '(?s)^0\s+short=C:\\DESKTO~\d\s+0\s+at=True\s+mine=True') $t
@@ -54,7 +76,7 @@ if ($parts -contains 'short') {   # the same folder, written in another way
 }
 if ($parts -contains 'refuse') {   # places it does not take. The installed copy stays as it is and goes on running
   $null = Low 'md T:\Loose, T:\Loose\in, T:\Files; sc T:\Files\a.txt x; md T:\Ours; sc T:\Ours\DesktopTilt.ini "enter_ms = 1"; md T:\Dll; sc T:\Dll\dwmapi.dll x'
-  $null = Adm 'Setup; Set-Mine $pf; md T:\Real; cmd /c "mklink /J T:\link T:\Real"; sc T:\file x; $a = New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"); [IO.Directory]::CreateDirectory("T:\Admin", $a); [IO.Directory]::CreateDirectory("T:\Sub", $a); md T:\Sub\DesktopTilt.exe; [IO.Directory]::CreateDirectory("T:\Full", $a); sc T:\Full\a.txt x; "create vdisk file=C:\r\v.vhd maximum=100 type=expandable`r`nselect vdisk file=C:\r\v.vhd`r`nattach vdisk`r`ncreate partition primary`r`nformat fs=ntfs quick`r`nassign letter=V" | sc C:\r\dv.txt; $null = diskpart /s C:\r\dv.txt; Start-Sleep 2; ls V:\'
+  $null = Adm 'Setup; Set-Mine $pf; md T:\Real; cmd /c "mklink /J T:\link T:\Real"; sc T:\file x; $a = New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"); [IO.Directory]::CreateDirectory("T:\Admin", $a); [IO.Directory]::CreateDirectory("T:\Sub", $a); md T:\Sub\DesktopTilt.exe; [IO.Directory]::CreateDirectory("T:\Full", $a); sc T:\Full\a.txt x; "create vdisk file=C:\r\v.vhd maximum=100 type=expandable`r`nselect vdisk file=C:\r\v.vhd`r`nattach vdisk`r`ncreate partition primary`r`nformat fs=ntfs quick`r`nassign letter=V" | sc C:\r\dv.txt; $null = diskpart /s C:\r\dv.txt; Start-Sleep 2; ls V:\'; $t = Adm 'C:\r\placeprobe.exe drives'; Check 'a drive made from a file is not offered' ($t -match '\(T:\)' -and $t -notmatch '\(V:\)') $t
   $list = 'T:\Loose\DesktopTilt', 'T:\Files', 'T:\Ours', 'T:\Dll', 'T:\link', 'T:\link\DesktopTilt', 'T:\file\DesktopTilt', 'T:\Sub', 'T:\Full', 'V:\DesktopTilt', 'T:\a \DesktopTilt', 'C:\Users\lab\Apps\DesktopTilt', 'C:\Users\Public\Documents\x', 'T:\%x%\DesktopTilt', 'T:\x:y', '\\localhost\c$\DesktopTilt', '\\?\T:\DesktopTilt', 'Q:\DesktopTilt', ('T:\' + 'a' * 190)
   $t = Adm (($list | % { '"$(Setup ''--dir "{0}"'') $(@(C:\r\placeprobe.exe why ''{0}'')[0])"' -f $_ }) -join "`r`n"); $rows = @($t -split "`r?`n" | ? { $_ }); Check 'an answer for each' ($rows.Count -eq $list.Count) $t; $t = Adm '"v=$(Test-Path V:\)"; "select vdisk file=C:\r\v.vhd`r`ndetach vdisk" | sc C:\r\dv.txt; $null = diskpart /s C:\r\dv.txt; ri C:\r\dv.txt, C:\r\v.vhd -ea 0'; Check 'the drive made from a file was there' ($t -match 'v=True') $t
   for ($i = 0; $i -lt $list.Count; $i++) { $r = "$($rows[$i])"; $c = ($r -split ' ')[0]; Check "refused ($c): $($list[$i].Substring(0, [Math]::Min(40, $list[$i].Length)))" ($c -match '^\d+$' -and $c -ne '0' -and $r -match "^$c $c \| .* \| .+") $r }
@@ -66,7 +88,7 @@ if ($parts -contains 'refuse') {   # places it does not take. The installed copy
 if ($parts -contains 'attack') {   # an ordinary program of the same person against the installed copy
   $try = 'whoami /groups | sls "S-1-16-8192" | % { "medium" }; $d = "{0}"; $null = icacls $d /grant "${env:USERNAME}:(OI)(CI)F" 2>&1; "grant=$LASTEXITCODE"; $null = icacls "$d\DesktopTilt.exe" /grant "${env:USERNAME}:F" 2>&1; "grant file=$LASTEXITCODE"; try { sc "$d\new.dll" x -ea Stop; "wrote" } catch { "write refused" }; try { ren $d other -ea Stop; "renamed" } catch { "rename refused" }; try { sc "$d\DesktopTilt.ini" x -ea Stop; "wrote ini" } catch { "ini refused" }'
   $safe = '(?s)^medium\s+grant=[1-9]\d*\s+grant file=[1-9]\d*\s+write refused\s+rename refused\s+ini refused$'
-  foreach ($d in 'T:\DesktopTilt', 'C:\Program Files\DesktopTilt') { $null = Adm "Setup '--dir `"$d`"'"; $t = Low $try.Replace('{0}', $d); Check "it cannot change $d" ($t -match $safe) $t }
+  foreach ($d in 'T:\DesktopTilt', 'T:\Program Files\DesktopTilt', 'C:\Program Files\DesktopTilt') { $null = Adm "Setup '--dir `"$d`"'"; $t = Low $try.Replace('{0}', $d); Check "it cannot change $d" ($t -match $safe) $t }
   # a folder that it opened before the installation, with the right to rename it
   $null = Low 'md T:\Held; Start-Process C:\r\placeprobe.exe "grab T:\Held C:\r\go" -WindowStyle Hidden -RedirectStandardOutput C:\r\grab.txt; Start-Sleep 1'
   $t = Adm '"$(gc C:\r\grab.txt)"; $c = Setup "--dir T:\Held"; "code=$c"; if ($c -eq 0) { Is-At T:\Held } else { Is-At $pf }; sc C:\r\go x; Start-Sleep 2; "$(gc C:\r\grab.txt)"; if ($c -eq 0) { Is-At T:\Held; "there=$(Test-Path T:\Held\DesktopTilt.exe)"; Tight T:\Held } else { Is-At $pf; "there=True"; "tight-end" }'

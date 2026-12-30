@@ -36,15 +36,6 @@ static bool RunElevated(const Request &r, HWND owner, DWORD &code) {
     if (!ShellExecuteExW(&i) || !i.hProcess) { code = GetLastError(); if (!code) code = ERROR_GEN_FAILURE; return false; } WaitForSingleObject(i.hProcess, INFINITE); GetExitCodeProcess(i.hProcess, &code); CloseHandle(i.hProcess); return true;
 }
 static Outcome Do(const Request &r, const inst::Progress &p) { return r.uninstall ? inst::Uninstall(p) : inst::Install(r, p); }
-// The folder picker: any drive and any folder on it, with "New folder" in it.
-static std::wstring PickFolder(HWND owner, const std::wstring &start) {
-    std::wstring out; IFileOpenDialog *d = nullptr; if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
-    DWORD o = 0; d->GetOptions(&o); d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    IShellItem *at = nullptr; if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&at)))) { d->SetFolder(at); at->Release(); }
-    IShellItem *i = nullptr; if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResult(&i))) { PWSTR p = nullptr; if (SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); } i->Release(); }
-    d->Release(); return out;
-}
-
 // ---------------------------------------------------------------- the window
 
 enum class Phase { Ready, Working, Done, Declined, Failed };
@@ -58,13 +49,16 @@ struct Mark : Widget {   // done, or not
     const wchar_t *AccessibleName() const override { return text.c_str(); } int AccessibleType() const override { return UIA_TextControlTypeId; }
     void Paint(const Painter &p) override { p.Text(ok ? glyph::kCheck : glyph::kWarning, { rect.left, rect.top, rect.left + 20, rect.top + 20 }, p.font->icon, ok ? p.pal->ok : p.pal->bad); p.TextWrapped(text, { rect.left + 30, rect.top, rect.right, rect.bottom }, p.font->body, p.pal->textPrimary); }
 };
+struct Drives : DropDown {   // as wide as its longest choice, within reason
+    using DropDown::DropDown; micula::Want Measure(const Room &r) const override { float w = 0; for (auto &o : options) w = (std::max)(w, std::ceil(r.fonts->Measure(r.fonts->body, o)) + 46.0f); return micula::Want(Axis::Fixed((std::min)(w, 180.0f)), Axis::Fixed(RowH())); }
+};
 struct Page : Layout {   // the body from the top, the buttons along the bottom
     Want Measure(const Room &) const override { return Want(Axis::Fill(), Axis::Fill()); }
     void Arrange(const Room &, const D2D1_RECT_F &b) override { int i = 0; for (auto &c : host_->children) { if (c->AsLayer()) continue; c->rect = i++ == 0 ? D2D1_RECT_F{ b.left + 28, b.top + 44, b.right - 28, b.bottom - 76 } : D2D1_RECT_F{ b.left + 28, b.bottom - 60, b.right - 28, b.bottom - 28 }; } }
 };
 
 struct Setup : Window {
-    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid, installed, folder, folderError; Label *moves = nullptr; Mark *wrong = nullptr; Outcome out; Step step = Step::None; int steps = 0;
+    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid, installed, folder, folderError; std::vector<inst::Drive> drives; Card *place = nullptr; Label *moves = nullptr; Mark *wrong = nullptr; Outcome out; Step step = Step::None; int steps = 0;
     View *body = nullptr, *foot = nullptr; std::function<void()> primary; std::shared_ptr<const ImagePixels> icon;
     const wchar_t *ClassName() const override { return kSetupClass; }
     const wchar_t *Title() const override { return uninstall ? TR(L"卸载 DesktopTilt", L"Uninstall DesktopTilt") : TR(L"安装 DesktopTilt", L"Install DesktopTilt"); }
@@ -81,7 +75,7 @@ struct Setup : Window {
     void Main(const wchar_t *t, std::function<void()> f) { primary = f; foot->Add(new Button(t, ButtonStyle::Accent, std::move(f))); }
     void Other(const wchar_t *t, std::function<void()> f) { foot->Add(new Button(t, ButtonStyle::Standard, std::move(f))); }
     void Show() {
-        if (body) content->Remove(body); if (foot) content->Remove(foot); primary = nullptr; moves = nullptr; wrong = nullptr; body = Add(new View()); foot = Add(new View()); auto *st = new StackLayout(); st->padX = 0; body->SetLayout(st); foot->SetLayout(new RowLayout());
+        if (body) content->Remove(body); if (foot) content->Remove(foot); primary = nullptr; place = nullptr; moves = nullptr; wrong = nullptr; body = Add(new View()); foot = Add(new View()); auto *st = new StackLayout(); st->padX = 0; body->SetLayout(st); foot->SetLayout(new RowLayout());
         const bool same = was == L"" DT_VERSION, busy = phase == Phase::Working, done = phase == Phase::Done;
         auto *head = body->Add(new View()); head->SetLayout(new RowLayout()); auto *pic = head->Add(new ImageView(L"", 56, 56)); pic->SetPixels(icon); head->Add(new Blank(6)); auto *names = head->Add(new View()); auto *ns = new StackLayout(); ns->padX = 0; ns->gaps = false; names->SetLayout(ns); names->Add(new Label(L"DesktopTilt", TextRole::Subtitle)); names->Add(new Label(std::wstring(TR(L"版本 ", L"Version ")) + (uninstall && was.size() > 1 ? was : L"" DT_VERSION), TextRole::Caption))->secondary = true;
         body->Add(new Blank(0, 6));
@@ -93,18 +87,16 @@ struct Setup : Window {
         else Say(was.empty() ? TR(L"按 Win+Tab，桌面后退一步，所有窗口和虚拟桌面一目了然。", L"Press Win+Tab and the desktop steps back to show all your windows and virtual desktops.") : same ? TR(L"已安装此版本。重新安装将保留现有设置。", L"This version is already installed. Reinstalling keeps your settings.") : was == L"?" ? TR(L"将更新已安装的版本，并保留现有设置。", L"The installed version will be updated. Your settings are kept.") : g_zh ? (L"将从 " + was + L" 更新到 " DT_VERSION L"，并保留现有设置。").c_str() : (L"Version " + was + L" will be updated to " DT_VERSION L". Your settings are kept.").c_str(), TextRole::Body, true);
         body->Add(new Blank(0, 4));
         if (!done && !uninstall) { auto *c = body->Add(new Card(TR(L"登录时启动", L"Start at sign-in"), TR(L"以管理员权限运行，无需每次确认", L"Runs as administrator without asking each time"))); auto *t = c->Set(new ToggleSwitch(L"", logon, [this](bool on) { logon = on; })); t->enabled = !busy; }
+        if (!done && !uninstall) {   // where: one of the drives, the folder on it is ours to choose
+            place = body->Add(new Card(TR(L"安装位置", L"Install location"), folder)); std::vector<std::wstring> names; int at = 0; for (size_t i = 0; i < drives.size(); ++i) { names.push_back(drives[i].name); if (inst::Same(drives[i].place, folder)) at = (int)i; }
+            if (drives.size() > 1) { auto *d = place->Set(new Drives(names, at, [this](int i) { folder = drives[i].place; folderError = inst::SameFolder(folder, installed) ? std::wstring() : inst::Refused(folder).why; place->detail = folder; About(); })); d->enabled = !busy; }
+        }
+        if (phase == Phase::Ready && !uninstall) {
+            moves = Say(TR(L"程序和设置将移动到此位置，并从原位置删除。", L"The program and its settings will be moved to this location and removed from the previous one."), TextRole::Caption, true); wrong = body->Add(new Mark(false, folderError)); About();
+        }
         if (busy) { body->Add(new Blank(0, 2)); auto *b = body->Add(new ProgressBar()); b->indeterminate = steps == 0; b->value = (std::min)(1.0f, steps / (uninstall ? 5.0f : 7.0f)); Say(Doing(step, uninstall), TextRole::Caption, true); }
         if (phase == Phase::Declined) body->Add(new Mark(false, TR(L"需要管理员权限才能继续。未进行任何更改。", L"Administrator permission is needed to continue. Nothing has been changed.")));
         if (phase == Phase::Failed) body->Add(new Mark(false, inst::Problem(out, uninstall)));
-        if (phase == Phase::Ready && !uninstall) {
-            body->Add(new Label(TR(L"安装位置", L"Install location"), TextRole::Caption))->secondary = true;
-            auto *row = body->Add(new View()); row->SetLayout(new RowLayout());
-            auto *box = new TextBox(); box->pathField = true; box->accessibleName = TR(L"安装位置", L"Install location"); box->SetText(folder);
-            box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); About(); };
-            row->Add(box);
-            row->Add(new Button(TR(L"浏览…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
-            moves = Say(TR(L"程序和设置将移动到此位置，并从原位置删除。", L"The program and its settings will be moved to this location and removed from the previous one."), TextRole::Caption, true); wrong = body->Add(new Mark(false, folderError)); About();
-        }
         if (!done && !busy && !uninstall && !was.empty()) foot->Add(new Button(TR(L"卸载", L"Uninstall"), ButtonStyle::Standard, [this] { uninstall = true; phase = Phase::Ready; SetWindowTextW(hwnd, Title()); Show(); }));
         foot->Add(new Blank(0));
         if (done) { if (uninstall || out.restarted) Main(TR(L"完成", L"Done"), [this] { Close(); }); else { Main(TR(L"启动 DesktopTilt", L"Start DesktopTilt"), [this] { if (preview) return; const HRESULT hr = inst::StartProgram(); if (SUCCEEDED(hr)) { Close(); return; } out.failed = Step::Start; out.error = hr; phase = Phase::Failed; Show(); }); Other(TR(L"关闭", L"Close"), [this] { Close(); }); } }
@@ -114,11 +106,6 @@ struct Setup : Window {
     }
     void About() {   // under the place: what is wrong with it, or that this moves the program
         if (!moves || !wrong) return; wrong->visible = !folderError.empty(); moves->visible = !wrong->visible && !was.empty() && !inst::Same(inst::CleanFolder(folder), installed); content->InvalidateLayout(); Invalidate();
-    }
-    void Browse() {
-        std::wstring start = folder; if (!inst::Exists(start)) start = start.size() >= 3 && start[1] == L':' ? start.substr(0, 3) : L"";
-        const std::wstring p = PickFolder(hwnd, start); if (p.empty()) return;
-        folder = inst::CleanFolder(p); folderError.clear(); Show();
     }
     void Go() {
         if (preview || phase == Phase::Working) return;
@@ -174,5 +161,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
         return o.Ok() ? 0 : HRESULT_FACILITY(o.error) == FACILITY_WIN32 && HRESULT_CODE(o.error) ? HRESULT_CODE(o.error) : 1;
     }
     if (HWND h = FindWindowW(kSetupClass, nullptr); h && !Has(L"--preview")) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); AllowSetForegroundWindow(pid); PostMessageW(h, WM_APP_RAISE, 0, 0); return 0; }
-    if (g_zh) SetTextLocale(L"zh-CN"); int code = 1; { Setup w; w.was = inst::Installed(); w.uninstall = r.uninstall; w.logon = r.logon; w.sid = r.sid; w.lang = lang; w.installed = inst::Folder(); w.folder = inst::Folder(); if (Has(L"--preview") && !Stage(w, After(L"--preview"))) return 2; if (w.Open()) { ChangeWindowMessageFilterEx(w.hwnd, WM_APP_RAISE, MSGFLT_ALLOW, nullptr); SetForegroundWindow(w.hwnd); code = w.Run(); } } CoUninitialize(); return code;
+    if (g_zh) SetTextLocale(L"zh-CN"); int code = 1; { Setup w; w.was = inst::Installed(); w.uninstall = r.uninstall; w.logon = r.logon; w.sid = r.sid; w.lang = lang; w.folder = inst::Folder(); w.installed = inst::RegistryFolder(); if (w.installed.empty()) w.installed = w.folder; w.drives = inst::Drives({ w.folder, w.installed }); if (Has(L"--preview") && !Stage(w, After(L"--preview"))) return 2; if (w.Open()) { ChangeWindowMessageFilterEx(w.hwnd, WM_APP_RAISE, MSGFLT_ALLOW, nullptr); SetForegroundWindow(w.hwnd); code = w.Run(); } } CoUninitialize(); return code;
 }

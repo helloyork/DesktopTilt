@@ -183,7 +183,7 @@ inline std::vector<std::wstring> Components(const std::wstring& d) {
 struct Refusal { std::wstring why; HRESULT code = S_OK; explicit operator bool() const { return FAILED(code); } };
 inline Refusal Refused(const std::wstring& d) {
     auto no = [](std::wstring why, DWORD e) { return Refusal{std::move(why), HRESULT_FROM_WIN32(e)}; }; if (std::wstring w = FolderProblem(d); !w.empty()) return no(std::move(w), ERROR_INVALID_NAME);
-    const std::wstring loose = TR(L"此位置的权限配置不符合安装要求。请指定驱动器根目录下的新文件夹", L"The permissions on this location do not meet the requirements. Specify a new folder in the root of a drive"); const auto parts = Components(d);
+    const std::wstring loose = TR(L"此位置的权限配置不符合安装要求。请选择其他位置", L"The permissions on this location do not meet the requirements. Select another location"); const auto parts = Components(d);
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法访问此位置", L"This location cannot be accessed"), e); }
         if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"存在同名文件，无法创建文件夹", L"The folder cannot be created because a file with the same name exists"), ERROR_DIRECTORY);
@@ -193,10 +193,33 @@ inline Refusal Refused(const std::wstring& d) {
             return no(i ? loose : std::wstring(TR(L"此驱动器根目录的权限配置不符合安装要求。请选择其他驱动器", L"The permissions on the root of this drive do not meet the requirements. Select another drive")), ERROR_ACCESS_DENIED);
         }
         Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法访问此位置", L"This location cannot be accessed"), hr}; if (!c.any) break;
-        const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"目标文件夹不为空。请选择空文件夹", L"The destination folder is not empty. Select an empty folder"), ERROR_DIR_NOT_EMPTY);
+        const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"目标文件夹不为空。请选择其他位置", L"The destination folder is not empty. Select another location"), ERROR_DIR_NOT_EMPTY);
         if (!tight && !Usual(d)) return no(loose, ERROR_ACCESS_DENIED);
     }
     return {};
+}
+// The place on a drive: in its Program Files, which is made when it is not there. One that ordinary programs can change stays as it
+// is, other programs may count on that; then it is a folder of its own in the root.
+inline std::wstring PlaceOn(const std::wstring& root) {
+    const std::wstring usual = DefaultFolder(); if (usual.size() < 4 || Same(root, usual.substr(0, 3))) return usual; const std::wstring in = root + usual.substr(3), own = root + L"DesktopTilt"; return Refused(in) && !Refused(own) ? own : in;
+}
+// An empty Program Files that we made on another drive goes with the last thing in it. Windows makes them, too, but those are owned by SYSTEM.
+inline void DropPlace(const std::wstring& d) {
+    const std::wstring up = Parent(d), usual = Parent(DefaultFolder()); if (up.size() < 4 || Same(up, usual) || !Same(up.substr(3), usual.substr(3)) || !Tight(up)) return;
+    bool ours; { Rights r; ours = RightsOf(up, r) && IsWellKnownSid(r.owner, WinBuiltinAdministratorsSid); } if (ours) RemoveDirectoryW(up.c_str());
+}
+// The drives the window offers, each with its place. A place that is known already (where it is installed, or --dir) stays the one
+// of its drive. Not those that cannot be used at all, nor a second letter that subst made.
+struct Drive { std::wstring name, place; };
+inline std::vector<Drive> Drives(const std::vector<std::wstring>& known) {
+    std::vector<Drive> v; const DWORD have = GetLogicalDrives();
+    for (wchar_t c = L'A'; c <= L'Z'; ++c) {
+        if (!(have & (1u << (c - L'A')))) continue; const std::wstring root = std::wstring(1, c) + L":\\"; if (!FolderProblem(root + L"DesktopTilt").empty()) continue; std::wstring place;
+        for (const std::wstring& k : known) if (Same(k.substr(0, 3), root)) { place = k; break; } if (place.empty()) place = PlaceOn(root);
+        const HANDLE h = OpenFolder(root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE); if (h == INVALID_HANDLE_VALUE) continue; const bool own = Same(PathOf(h), root); CloseHandle(h); if (!own) continue;
+        wchar_t label[MAX_PATH + 1] = L""; GetVolumeInformationW(root.c_str(), label, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0); v.push_back({std::wstring(*label ? label : TR(L"本地磁盘", L"Local Disk")) + L" (" + c + L":)", place});
+    }
+    return v;
 }
 // Makes what is missing, each folder tight from its first moment. An empty folder that was there is made anew: the old one may be
 // open somewhere, with rights from before. In Program Files the rights come from there.
@@ -386,7 +409,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
     at(Step::Task); { ComPtr<ITaskFolder> f; if (const HRESULT hr = Root(f); FAILED(hr)) return fail(Step::Scheduler, hr); } if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
     at(Step::Menu); if (const HRESULT hr = MakeLinks(); FAILED(hr)) return fail(Step::Menu, hr);
     at(Step::Entry); if (const HRESULT hr = MakeEntry(exe.size() + set.size() + self.size() + now.size()); FAILED(hr)) return fail(Step::Entry, hr);
-    if (moving) { SetFolder(old); DropFiles(); MoveSelfAway(); RemoveDirectoryW(old.c_str()); SetFolder(d); }   // everything points here now: the old copy goes
+    if (moving) { SetFolder(old); DropFiles(); MoveSelfAway(); RemoveDirectoryW(old.c_str()); DropPlace(old); SetFolder(d); }   // everything points here now: the old copy goes
     if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
 }
 // Goes on after a failure; the first one is told. Only a task that stays ends it: with the files gone, others
@@ -394,7 +417,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
 inline Outcome Uninstall(const Progress& at) {
     Outcome o; auto note = [&](Step s, HRESULT hr) { if (FAILED(hr) && o.Ok()) o.failed = s, o.error = hr; }; const std::wstring d = Folder(); if (d.empty()) { note(Step::Remove, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)); return o; }
     at(Step::Close); if (!EndAll(nullptr)) { note(Step::Close, E_FAIL); return o; } at(Step::Task); note(Step::Task, DropTask()); if (!o.Ok()) return o; at(Step::Menu); note(Step::Menu, DropLinks()); at(Step::Remove); note(Step::Remove, DropFiles()); note(Step::Remove, MoveSelfAway());
-    if (!RemoveDirectoryW(d.c_str())) { const DWORD e = GetLastError(); if (e != ERROR_DIR_NOT_EMPTY && e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) note(Step::Remove, HRESULT_FROM_WIN32(e)); }
+    if (!RemoveDirectoryW(d.c_str())) { const DWORD e = GetLastError(); if (e != ERROR_DIR_NOT_EMPTY && e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) note(Step::Remove, HRESULT_FROM_WIN32(e)); } DropPlace(d);
     if (o.Ok()) { at(Step::Entry); note(Step::Entry, DropEntry()); } return o;   // while something is left, it can be uninstalled again
 }
 
