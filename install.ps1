@@ -11,6 +11,6 @@ $a = @('--silent'); if ($Uninstall) { $a += '--uninstall' }; if ($Lang) { $a += 
 if ($User) { $a += '--user', ([Security.Principal.NTAccount]$User).Translate([Security.Principal.SecurityIdentifier]).Value }
 $code = (Start-Process $setup $a -PassThru -Wait).ExitCode
 $at = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DesktopTilt' -ErrorAction SilentlyContinue).InstallLocation
-Write-Host $(if ($code -eq 0) { if ($Uninstall) { '已卸载。' } else { "已安装到 $at 并启动，以后登录时自动启动。右键点托盘图标可以打开设置。" } } elseif ($code -eq 1223) { '没有得到管理员确认，什么都没改。' } else { "失败（代码 $code）：$(([ComponentModel.Win32Exception]$code).Message)" })
+Write-Host $(if ($code -eq 0) { if ($Uninstall) { '已卸载。' } else { "已安装到 $at 并启动，登录时将自动启动。右键单击托盘图标可打开设置。" } } elseif ($code -eq 1223) { '未获得管理员确认，未进行任何更改。' } else { "失败（代码 $code）：$(([ComponentModel.Win32Exception]$code).Message)" })
 if (!$Quiet) { $null = Read-Host '按回车关闭' }
 exit $code

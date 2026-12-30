@@ -102,8 +102,8 @@ struct Setup : Window {
             auto *box = new TextBox(); box->pathField = true; box->accessibleName = TR(L"安装位置", L"Install location"); box->SetText(folder);
             box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); About(); };
             row->Add(box);
-            row->Add(new Button(TR(L"更改…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
-            moves = Say(TR(L"程序和设置将移到这里，原位置的文件将被删除。", L"The program and its settings move here. The files at the old location are removed."), TextRole::Caption, true); wrong = body->Add(new Mark(false, folderError)); About();
+            row->Add(new Button(TR(L"浏览…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
+            moves = Say(TR(L"程序和设置将移动到此位置，并从原位置删除。", L"The program and its settings will be moved to this location and removed from the previous one."), TextRole::Caption, true); wrong = body->Add(new Mark(false, folderError)); About();
         }
         if (!done && !busy && !uninstall && !was.empty()) foot->Add(new Button(TR(L"卸载", L"Uninstall"), ButtonStyle::Standard, [this] { uninstall = true; phase = Phase::Ready; SetWindowTextW(hwnd, Title()); Show(); }));
         foot->Add(new Blank(0));

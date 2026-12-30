@@ -80,22 +80,22 @@ inline bool Portable(wchar_t drive) {
 }
 // What is wrong with it, in words; empty when it can be installed to. The elevated part checks it too.
 inline std::wstring FolderProblem(const std::wstring& p) {
-    if (p.empty()) return TR(L"请输入安装位置", L"Enter an installation folder");
-    if (p.size() < 3 || !DriveLetter(p[0]) || p[1] != L':' || p[2] != L'\\') return TR(L"请输入带盘符的完整路径，例如 D:\\Apps\\DesktopTilt", L"Enter a full path with a drive letter, such as D:\\Apps\\DesktopTilt");
-    if (p.size() > 180) return TR(L"路径太长", L"The path is too long");
-    if (p.find_first_of(L"<>\"|?*:%", 3) != std::wstring::npos) return TR(L"路径中有不能使用的字符", L"The path contains characters that cannot be used");
+    if (p.empty()) return TR(L"请指定安装位置", L"Specify an install location");
+    if (p.size() < 3 || !DriveLetter(p[0]) || p[1] != L':' || p[2] != L'\\') return TR(L"请输入包含驱动器号的完整路径，例如 D:\\DesktopTilt", L"Enter a full path that includes a drive letter, such as D:\\DesktopTilt");
+    if (p.size() > 180) return TR(L"路径超出长度限制", L"The path exceeds the maximum length");
+    if (p.find_first_of(L"<>\"|?*:%", 3) != std::wstring::npos) return TR(L"路径包含无效字符", L"The path contains invalid characters");
     for (size_t i = 3; i <= p.size(); ) {   // %: Task Scheduler puts the variables of the person into a path, and any program can set those
         size_t j = p.find(L'\\', i); if (j == std::wstring::npos) j = p.size();
         const std::wstring part = p.substr(i, j - i);
-        if (part.empty() || part.back() == L'.' || part.back() == L' ' || part.front() == L' ') return TR(L"路径中有空的或无效的文件夹名", L"The path contains an empty or invalid folder name");
+        if (part.empty() || part.back() == L'.' || part.back() == L' ' || part.front() == L' ') return TR(L"路径包含无效的文件夹名称", L"The path contains an invalid folder name");
         i = j + 1;
     }
     const UINT kind = GetDriveTypeW(p.substr(0, 3).c_str());
-    if (kind == DRIVE_REMOTE) return TR(L"不支持网络盘，请选择本机的盘", L"Network drives are not supported. Choose a local drive");
-    if (kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR || kind == DRIVE_CDROM) return TR(L"找不到这个盘符", L"That drive was not found");
-    if (kind != DRIVE_FIXED || (!Same(p.substr(0, 3), DefaultFolder().substr(0, 3)) && Portable(p[0]))) return TR(L"不支持可移动的盘，请选择电脑内置的盘", L"Removable drives are not supported. Choose a drive that is built into the PC");
-    wchar_t fs[32] = L""; if (!GetVolumeInformationW(p.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, 32)) return TR(L"这个盘现在不可用", L"That drive is not available");
-    if (_wcsicmp(fs, L"NTFS") && _wcsicmp(fs, L"ReFS")) return TR(L"只能安装到 NTFS 或 ReFS 格式的盘", L"It can only be installed on an NTFS or ReFS drive");
+    if (kind == DRIVE_REMOTE) return TR(L"不支持网络驱动器。请选择本地驱动器", L"Network drives are not supported. Select a local drive");
+    if (kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR || kind == DRIVE_CDROM) return TR(L"找不到指定的驱动器", L"The specified drive was not found");
+    if (kind != DRIVE_FIXED || (!Same(p.substr(0, 3), DefaultFolder().substr(0, 3)) && Portable(p[0]))) return TR(L"不支持可移动驱动器。请选择内置驱动器", L"Removable drives are not supported. Select an internal drive");
+    wchar_t fs[32] = L""; if (!GetVolumeInformationW(p.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, 32)) return TR(L"指定的驱动器不可用", L"The specified drive is not available");
+    if (_wcsicmp(fs, L"NTFS") && _wcsicmp(fs, L"ReFS")) return TR(L"驱动器必须使用 NTFS 或 ReFS 文件系统", L"The drive must use the NTFS or ReFS file system");
     return L"";
 }
 // ---- a place that ordinary programs cannot change. The program runs as administrator at sign-in without a prompt, so whoever
@@ -183,17 +183,17 @@ inline std::vector<std::wstring> Components(const std::wstring& d) {
 struct Refusal { std::wstring why; HRESULT code = S_OK; explicit operator bool() const { return FAILED(code); } };
 inline Refusal Refused(const std::wstring& d) {
     auto no = [](std::wstring why, DWORD e) { return Refusal{std::move(why), HRESULT_FROM_WIN32(e)}; }; if (std::wstring w = FolderProblem(d); !w.empty()) return no(std::move(w), ERROR_INVALID_NAME);
-    const std::wstring loose = std::wstring(TR(L"没有管理员权限的程序可以更改这个位置。请改用盘符根目录下的新文件夹，例如 ", L"Apps without administrator rights can change this location. Use a new folder instead, such as ")) + d.substr(0, 3) + L"DesktopTilt"; const auto parts = Components(d);
+    const std::wstring loose = std::wstring(TR(L"此位置无需管理员权限即可修改，不能用于安装。请指定新文件夹，例如 ", L"This location can be modified without administrator permission. Specify a new folder, such as ")) + d.substr(0, 3) + L"DesktopTilt"; const auto parts = Components(d);
     for (size_t i = 0; i < parts.size(); ++i) {
-        const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法读取这个位置", L"This location cannot be read"), e); }
-        if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"路径中有同名文件，无法创建文件夹", L"A file with the same name is in the way"), ERROR_DIRECTORY);
-        if (a & FILE_ATTRIBUTE_REPARSE_POINT) return no(TR(L"安装位置不能经过链接或装载点", L"The install location cannot go through a link or a mount point"), ERROR_ACCESS_DENIED);
+        const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法访问此位置", L"This location cannot be accessed"), e); }
+        if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"存在同名文件，无法创建文件夹", L"The folder cannot be created because a file with the same name exists"), ERROR_DIRECTORY);
+        if (a & FILE_ATTRIBUTE_REPARSE_POINT) return no(TR(L"安装位置不能包含链接或装入点", L"The install location cannot contain links or mount points"), ERROR_ACCESS_DENIED);
         if (i + 1 < parts.size()) {
             if (Rights r; RightsOf(p, r) && IsAdminSid(r.owner) && WayIsSafe(r, i == 0)) continue;
-            return no(i ? loose : std::wstring(TR(L"没有管理员权限的程序可以更改这个盘的根目录，请选择其他盘", L"Apps without administrator rights can change the root of this drive. Choose another drive")), ERROR_ACCESS_DENIED);
+            return no(i ? loose : std::wstring(TR(L"此驱动器的根目录无需管理员权限即可修改，不能用于安装。请选择其他驱动器", L"The root of this drive can be modified without administrator permission. Select another drive")), ERROR_ACCESS_DENIED);
         }
-        Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法读取这个位置", L"This location cannot be read"), hr}; if (!c.any) break;
-        const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"这个文件夹中已有其他文件，请选择空文件夹", L"This folder already holds other files. Choose an empty folder"), ERROR_DIR_NOT_EMPTY);
+        Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法访问此位置", L"This location cannot be accessed"), hr}; if (!c.any) break;
+        const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"目标文件夹不为空。请选择空文件夹", L"The destination folder is not empty. Select an empty folder"), ERROR_DIR_NOT_EMPTY);
         if (!tight && !Usual(d)) return no(loose, ERROR_ACCESS_DENIED);
     }
     return {};

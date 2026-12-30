@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- The installer can put DesktopTilt on another drive or into another folder, and an update can move it there with its settings. The drive has to be built into the PC, and the folder new or empty (#27).
+- The install location can be changed to another drive or folder, during installation or an update. An update moves the program and its settings. The location must be a new or empty folder on an internal drive (#27).
 
 ## 0.5.0 - 2026-12-29
 
