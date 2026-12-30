@@ -103,7 +103,7 @@ struct Setup : Window {
             box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); };
             row->Add(box);
             row->Add(new Button(TR(L"更改…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
-            if (!was.empty() && !inst::Same(inst::CleanFolder(folder), installed)) { auto *h = body->Add(new Label(TR(L"更新会把程序移到这里，原位置的文件会被删除；设置保留。", L"Updating moves the program here and removes the files at the old location. Your settings are kept."), TextRole::Caption)); h->secondary = true; h->wrap = true; }
+            if (!was.empty() && !inst::SameFolder(inst::CleanFolder(folder), installed)) { auto *h = body->Add(new Label(TR(L"更新会把程序移到这里，原位置的文件会被删除；设置保留。", L"Updating moves the program here and removes the files at the old location. Your settings are kept."), TextRole::Caption)); h->secondary = true; h->wrap = true; }
             if (!folderError.empty()) body->Add(new Mark(false, folderError));
         }
         if (!done && !busy && !uninstall && !was.empty()) foot->Add(new Button(TR(L"卸载", L"Uninstall"), ButtonStyle::Standard, [this] { uninstall = true; phase = Phase::Ready; SetWindowTextW(hwnd, Title()); Show(); }));
@@ -122,12 +122,9 @@ struct Setup : Window {
         if (preview || phase == Phase::Working) return;
         if (uninstall) { const std::wstring at = inst::RegistryFolder(); inst::SetFolder(at.empty() ? installed : at); }
         else {
-            const std::wstring p = inst::CleanFolder(folder), why = inst::FolderProblem(p);
-            if (!why.empty()) { folderError = why; Show(); return; }
-            const HRESULT fr = inst::FreeForUs(p);
-            if (FAILED(fr)) { folderError = fr == HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY) ? TR(L"这个文件夹里已经有别的文件。请选择空文件夹，或在里面新建一个文件夹。", L"That folder already holds other files. Choose an empty folder, or make a new one in it.") : TR(L"无法使用这个文件夹", L"That folder cannot be used"); Show(); return; }
-            const std::wstring blocked = inst::PathProblem(p);
-            if (!blocked.empty()) { folderError = blocked; Show(); return; }
+            std::wstring p = inst::CleanFolder(folder); inst::Refusal no = inst::Refused(p);   // the part with administrator rights asks again
+            if (!no) { p = inst::Canonical(p); no = inst::Refused(p); }
+            if (no) { folderError = no.why; Show(); return; }
             folder = p; folderError.clear(); inst::SetFolder(folder);
         }
         phase = Phase::Working; step = Step::None; steps = 0; Show(); Request r; r.uninstall = uninstall; r.logon = logon; r.sid = sid; r.lang = lang; r.dir = inst::Folder();

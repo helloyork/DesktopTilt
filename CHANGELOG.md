@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
+## Unreleased
+
+### Added
+
+- The installer can put DesktopTilt on another drive or into another folder, and an update can move it there with its settings. The drive has to be built into the PC, and the folder new or empty (#27).
+
 ## 0.5.0 - 2026-12-29
 
 ### Added

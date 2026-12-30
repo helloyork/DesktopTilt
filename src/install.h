@@ -3,12 +3,12 @@
 #pragma once
 #include <windows.h>
 #include <aclapi.h>
-#include <lm.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <taskschd.h>
 #include <tlhelp32.h>
+#include <winioctl.h>
 #include <wtsapi32.h>
 #include <wrl/client.h>
 #include <functional>
@@ -19,7 +19,6 @@
 #include "lang.h"
 #include "version.h"
 #pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "netapi32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -32,7 +31,11 @@ using Microsoft::WRL::ComPtr;
 static const wchar_t* const kTask = L"DesktopTilt";
 static const wchar_t* const kEntry = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DesktopTilt";
 static const wchar_t* const kExe = L"DesktopTilt.exe"; static const wchar_t* const kSet = L"DesktopTiltSettings.exe"; static const wchar_t* const kIni = L"DesktopTilt.ini"; static const wchar_t* const kSetup = L"DesktopTiltSetup.exe"; static const wchar_t* const kLicenses = L"licenses.txt";
-static const wchar_t* const kFolderSddl = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+// The owner is the group of the administrators, not the person: the ordinary programs of somebody who is an administrator run
+// under the same account, and an owner can always give himself every right. The last two are the packaged apps, as in Program
+// Files: the Start menu and the Settings app read the icon as one of them.
+static const wchar_t* const kFolderSddl = L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)";
+static const wchar_t* const kFileSddl = L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;AC)(A;;0x1200a9;;;S-1-15-2-2)";
 
 inline std::wstring Known(REFKNOWNFOLDERID id) { PWSTR p = nullptr; std::wstring s; if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) s = p; CoTaskMemFree(p); return s; }
 inline HRESULT Last() { const DWORD e = GetLastError(); return e ? HRESULT_FROM_WIN32(e) : E_FAIL; }
@@ -46,6 +49,11 @@ inline std::wstring RegistryFolder() {
     wchar_t v[1024] = L""; DWORD n = sizeof v;
     return RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &n) == ERROR_SUCCESS ? std::wstring(v) : std::wstring();
 }
+inline bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+inline bool Same(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
+inline std::wstring Self() { wchar_t p[2 * MAX_PATH]; const DWORD n = GetModuleFileNameW(nullptr, p, 2 * MAX_PATH); return std::wstring(p, n); }
+inline std::wstring Parent(const std::wstring& p) { const size_t i = p.find_last_of(L'\\'); return i == std::wstring::npos ? L"" : p.substr(0, i); }
+inline bool Usual(const std::wstring& d) { return Same(d, DefaultFolder()); }   // Program Files: only administrators can make anything there
 inline bool DriveLetter(wchar_t c) { return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'); }
 // As the person typed it: quotes and stray spaces off, slashes one way, absolute, no trailing backslash. A drive
 // root becomes the DesktopTilt folder on that drive (D:\ -> D:\DesktopTilt), as a folder picker on the drive would.
@@ -62,84 +70,98 @@ inline std::wstring CleanFolder(std::wstring p) {
     }
     return p;
 }
+// A drive that can be pulled out and written to on another PC, where these rights mean nothing. A drive that does not say what
+// it is connected by counts as built in.
+inline bool Portable(wchar_t drive) {
+    const HANDLE h = CreateFileW((std::wstring(L"\\\\.\\") + drive + L":").c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PROPERTY_QUERY q{}; q.PropertyId = StorageDeviceProperty; q.QueryType = PropertyStandardQuery; alignas(void*) BYTE b[1024]{}; DWORD n = 0;
+    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, b, sizeof b, &n, nullptr); CloseHandle(h); if (!ok) return false;
+    const auto* d = (const STORAGE_DEVICE_DESCRIPTOR*)b; return d->RemovableMedia || d->BusType == BusTypeUsb || d->BusType == BusType1394 || d->BusType == BusTypeSd || d->BusType == BusTypeMmc;
+}
 // What is wrong with it, in words; empty when it can be installed to. The elevated part checks it too.
 inline std::wstring FolderProblem(const std::wstring& p) {
     if (p.empty()) return TR(L"请输入安装位置", L"Enter an installation folder");
     if (p.size() < 3 || !DriveLetter(p[0]) || p[1] != L':' || p[2] != L'\\') return TR(L"请输入带盘符的完整路径，例如 D:\\Apps\\DesktopTilt", L"Enter a full path with a drive letter, such as D:\\Apps\\DesktopTilt");
     if (p.size() > 180) return TR(L"路径太长", L"The path is too long");
-    if (p.find_first_of(L"<>\"|?*:", 3) != std::wstring::npos) return TR(L"路径中有不能使用的字符", L"The path contains characters that cannot be used");
-    for (size_t i = 3; i <= p.size(); ) {
+    if (p.find_first_of(L"<>\"|?*:%", 3) != std::wstring::npos) return TR(L"路径中有不能使用的字符", L"The path contains characters that cannot be used");
+    for (size_t i = 3; i <= p.size(); ) {   // %: Task Scheduler puts the variables of the person into a path, and any program can set those
         size_t j = p.find(L'\\', i); if (j == std::wstring::npos) j = p.size();
         const std::wstring part = p.substr(i, j - i);
-        if (part.empty() || part == L"." || part == L"..") return TR(L"路径中有空的或无效的文件夹名", L"The path contains an empty or invalid folder name");
+        if (part.empty() || part.back() == L'.' || part.back() == L' ' || part.front() == L' ') return TR(L"路径中有空的或无效的文件夹名", L"The path contains an empty or invalid folder name");
         i = j + 1;
     }
     const UINT kind = GetDriveTypeW(p.substr(0, 3).c_str());
     if (kind == DRIVE_REMOTE) return TR(L"不支持网络盘，请选择本机的盘", L"Network drives are not supported. Choose a local drive");
     if (kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR || kind == DRIVE_CDROM) return TR(L"找不到这个盘符", L"That drive was not found");
+    if (kind != DRIVE_FIXED || (!Same(p.substr(0, 3), DefaultFolder().substr(0, 3)) && Portable(p[0]))) return TR(L"不支持可移动的盘，请选择电脑内置的盘", L"Removable drives are not supported. Choose a drive that is built into the PC");
     wchar_t fs[32] = L""; if (!GetVolumeInformationW(p.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, 32)) return TR(L"这个盘现在不可用", L"That drive is not available");
     if (_wcsicmp(fs, L"NTFS") && _wcsicmp(fs, L"ReFS")) return TR(L"只能安装到 NTFS 或 ReFS 格式的盘", L"It can only be installed on an NTFS or ReFS drive");
     return L"";
 }
-// The program runs as administrator at sign-in, so its folder must not be writable by ordinary users. Program Files
-// already is; a folder chosen elsewhere is given the same protected rights: SYSTEM and Administrators change it,
-// Users only read and run it.
-inline HRESULT SecureFolder(const std::wstring& d) {
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(kFolderSddl, SDDL_REVISION_1, &sd, nullptr)) return Last();
-    BOOL present = FALSE, def = FALSE; PACL acl = nullptr;
-    HRESULT hr = GetSecurityDescriptorDacl(sd, &present, &acl, &def) ? S_OK : Last();
-    if (SUCCEEDED(hr)) {
-        // The folder may have been made by the person asking (a standard user, with an administrator's password); its
-        // owner can always change the rights back, so it becomes the elevated user's as well.
-        alignas(void*) BYTE tb[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; PSID owner = nullptr; HANDLE tok = nullptr;
-        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) { DWORD n = 0; if (GetTokenInformation(tok, TokenUser, tb, sizeof tb, &n)) owner = ((TOKEN_USER*)tb)->User.Sid; }
-        const DWORD e = SetNamedSecurityInfoW(const_cast<wchar_t*>(d.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION | (owner ? OWNER_SECURITY_INFORMATION : 0), owner, nullptr, acl, nullptr);
-        if (e) hr = HRESULT_FROM_WIN32(e); if (tok) CloseHandle(tok);
+// ---- a place that ordinary programs cannot change. The program runs as administrator at sign-in without a prompt, so whoever
+// can replace it, or the folder it is in, is an administrator.
+struct Rights { PSECURITY_DESCRIPTOR sd = nullptr; PSID owner = nullptr; PACL dacl = nullptr; ~Rights() { LocalFree(sd); } Rights() = default; Rights(const Rights&) = delete; Rights& operator=(const Rights&) = delete; };
+inline bool RightsOf(const std::wstring& p, Rights& r) { return GetNamedSecurityInfoW(p.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &r.owner, nullptr, &r.dacl, nullptr, &r.sd) == ERROR_SUCCESS; }
+// SYSTEM, the group of the administrators, and the installer of Windows. Not a person, whoever that is: see kFolderSddl.
+inline bool IsAdminSid(PSID sid) {
+    if (!sid) return false; if (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return true;
+    PSID ti = nullptr; const bool same = ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &ti) && EqualSid(sid, ti); LocalFree(ti); return same;
+}
+// Nobody else has any of these rights. inside: nor would he get them on what is made in there.
+inline bool OnlyAdmins(const Rights& r, ACCESS_MASK these, bool inside) {
+    ACL_SIZE_INFORMATION si{}; if (!r.dacl || !GetAclInformation(r.dacl, &si, sizeof si, AclSizeInformation)) return false;   // no DACL lets everyone in
+    for (DWORD i = 0; i < si.AceCount; ++i) {
+        void* ace = nullptr; if (!GetAce(r.dacl, i, &ace)) return false; const auto* a = (const ACCESS_ALLOWED_ACE*)ace; const BYTE type = a->Header.AceType;
+        if (type == ACCESS_DENIED_ACE_TYPE || type == ACCESS_DENIED_OBJECT_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE) continue;
+        if (!inside && (a->Header.AceFlags & INHERIT_ONLY_ACE)) continue; if (!(a->Mask & these)) continue;   // the mask is in the same place in all of them
+        if (type != ACCESS_ALLOWED_ACE_TYPE && type != ACCESS_ALLOWED_CALLBACK_ACE_TYPE) return false; const PSID who = (PSID)&a->SidStart;
+        if ((a->Header.AceFlags & INHERIT_ONLY_ACE) && (IsWellKnownSid(who, WinCreatorOwnerSid) || IsWellKnownSid(who, WinCreatorGroupSid))) continue;   // whoever makes something in there, and only administrators can
+        if (!IsAdminSid(who)) return false;
     }
-    LocalFree(sd); return hr;
+    return true;
 }
-// Create a folder with those rights from the start, so that there is no moment in which an ordinary user could write
-// to it or rename it.
+// A folder on the way: nobody else may rename or delete what is in it, or it. New things in it are harmless.
+inline bool WayIsSafe(const Rights& r, bool root) { return OnlyAdmins(r, FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | (root ? 0 : DELETE), false); }
+// The folder itself, or a file in it: nobody else may change anything.
+inline bool Tight(const std::wstring& p) {
+    Rights r; return RightsOf(p, r) && IsAdminSid(r.owner) && OnlyAdmins(r, FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL, true);
+}
+inline HRESULT Secure(const std::wstring& p, const wchar_t* sddl) {
+    PSECURITY_DESCRIPTOR sd = nullptr; if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) return Last(); BOOL present = FALSE, def = FALSE; PACL acl = nullptr; PSID owner = nullptr; std::wstring at = p;
+    HRESULT hr = GetSecurityDescriptorDacl(sd, &present, &acl, &def) && GetSecurityDescriptorOwner(sd, &owner, &def) ? S_OK : Last();
+    if (SUCCEEDED(hr)) hr = HRESULT_FROM_WIN32(SetNamedSecurityInfoW(at.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, owner, nullptr, acl, nullptr)); LocalFree(sd); return hr;
+}
+// With those rights from its first moment. Fails when there is something of that name.
 inline HRESULT CreateProtected(const std::wstring& d) {
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(kFolderSddl, SDDL_REVISION_1, &sd, nullptr)) return Last();
-    SECURITY_ATTRIBUTES sa{sizeof sa, sd, FALSE};
-    const BOOL ok = CreateDirectoryW(d.c_str(), &sa);
-    const DWORD e = ok ? ERROR_SUCCESS : GetLastError();
-    LocalFree(sd);
-    return e == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(e);
+    SECURITY_ATTRIBUTES sa{sizeof sa}; if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(kFolderSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr)) return Last();
+    const HRESULT hr = CreateDirectoryW(d.c_str(), &sa) ? S_OK : Last(); LocalFree(sa.lpSecurityDescriptor); return hr;
 }
-// A folder we may take over: not there yet, empty, or already holding DesktopTilt. Somebody else's folder stays theirs.
-inline HRESULT FreeForUs(const std::wstring& d) {
-    const DWORD a = GetFileAttributesW(d.c_str()); if (a == INVALID_FILE_ATTRIBUTES) return S_OK;
-    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+inline HANDLE OpenFolder(const std::wstring& p, DWORD access, DWORD share, DWORD more = 0) { return CreateFileW(p.c_str(), access, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | more, nullptr); }
+inline std::wstring PathOf(HANDLE h) { wchar_t b[2 * MAX_PATH]; const DWORD n = GetFinalPathNameByHandleW(h, b, 2 * MAX_PATH, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS); return n > 4 && n < 2 * MAX_PATH ? std::wstring(b + 4, n - 4) : std::wstring(); }   // without its \\?\ .
+// One folder can be written in several ways: with a short name (C:\PROGRA~1), or through a drive made by subst.
+inline bool SameFolder(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false; if (Same(a, b)) return true; const DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE; const HANDLE x = OpenFolder(a, 0, all), y = OpenFolder(b, 0, all); FILE_ID_INFO i{}, j{};
+    const bool same = x != INVALID_HANDLE_VALUE && y != INVALID_HANDLE_VALUE && GetFileInformationByHandleEx(x, FileIdInfo, &i, sizeof i) && GetFileInformationByHandleEx(y, FileIdInfo, &j, sizeof j) && i.VolumeSerialNumber == j.VolumeSerialNumber && !memcmp(&i.FileId, &j.FileId, sizeof i.FileId);
+    if (x != INVALID_HANDLE_VALUE) CloseHandle(x); if (y != INVALID_HANDLE_VALUE) CloseHandle(y); return same;
+}
+inline bool SelfIn(const std::wstring& d) { const std::wstring s = Self(), at = Parent(s); return Same(s.substr(at.size() + 1), kSetup) && SameFolder(at, d); }   // this program is the uninstaller in there
+// The one way to write it that goes into the task and the registry. What is not there yet is taken as written.
+inline std::wstring Canonical(const std::wstring& d) {
+    std::wstring at = d, rest; while (!Exists(at)) { const size_t i = at.find_last_of(L'\\'); if (at.size() <= 3 || i == std::wstring::npos) return d; rest = at.substr(i) + rest; at = at.substr(0, i); if (at.size() == 2) at += L'\\'; }
+    const HANDLE h = OpenFolder(at, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE); if (h == INVALID_HANDLE_VALUE) return d; std::wstring p = PathOf(h); CloseHandle(h); if (p.size() < 3) return d; while (p.back() == L'\\') p.pop_back(); return p + rest;
+}
+// Everything the programs and the installer put into the folder.
+inline bool OurName(const wchar_t* name) {
+    for (const wchar_t* n : {kExe, kSet, kIni, kSetup, kLicenses, L"DesktopTilt.log", L"DesktopTilt.prev.log", L"DesktopTilt.ini.bak"}) for (const wchar_t* end : {L"", L".new", L".old"}) if (Same(name, std::wstring(n) + end)) return true; return false;
+}
+struct Contents { bool any = false, others = false, odd = false; };   // others: files of somebody else; odd: a folder or a link under one of our names
+inline HRESULT Look(const std::wstring& d, Contents& c) {
     WIN32_FIND_DATAW f{}; const HANDLE h = FindFirstFileW((d + L"\\*").c_str(), &f); if (h == INVALID_HANDLE_VALUE) return Last();
-    HRESULT hr = S_OK;
-    do {
-        if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..")) continue;
-        bool ours = false;
-        for (const wchar_t* n : {kExe, kSet, kIni, kSetup, kLicenses, L"DesktopTilt.log", L"DesktopTilt.prev.log", L"DesktopTilt.ini.bak"}) {
-            if (!_wcsicmp(f.cFileName, n)) { ours = true; break; }
-            const std::wstring s = std::wstring(n) + L".new", o = std::wstring(n) + L".old";
-            if (!_wcsicmp(f.cFileName, s.c_str()) || !_wcsicmp(f.cFileName, o.c_str())) { ours = true; break; }
-        }
-        if (!ours) { hr = HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY); break; }   // somebody else's file: the folder is theirs
-    } while (FindNextFileW(h, &f)); FindClose(h);
-    return hr;
-}
-// Owner of a file or folder, as a SID string; empty when it cannot be read.
-inline std::wstring OwnerOf(const std::wstring& p) {
-    PSID owner = nullptr; PSECURITY_DESCRIPTOR sd = nullptr; std::wstring out;
-    if (GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS && owner) { PWSTR s = nullptr; if (ConvertSidToStringSidW(owner, &s)) { out = s; LocalFree(s); } }
-    if (sd) LocalFree(sd); return out;
+    do { if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..")) continue; c.any = true; if (!OurName(f.cFileName)) c.others = true; else if (f.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) c.odd = true; } while (FindNextFileW(h, &f));
+    const DWORD e = GetLastError(); FindClose(h); return e == ERROR_NO_MORE_FILES ? S_OK : HRESULT_FROM_WIN32(e);
 }
 inline std::wstring Menu() { return Known(FOLDERID_CommonPrograms); }
-inline std::wstring Self() { wchar_t p[2 * MAX_PATH]; const DWORD n = GetModuleFileNameW(nullptr, p, 2 * MAX_PATH); return std::wstring(p, n); }
 inline std::wstring SystemDir() { wchar_t p[MAX_PATH]; GetSystemDirectoryW(p, MAX_PATH); return p; }
-inline bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
-inline bool Same(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
-inline std::wstring Parent(const std::wstring& p) { const size_t i = p.find_last_of(L'\\'); return i == std::wstring::npos ? L"" : p.substr(0, i); }
 inline std::string Resource(int id) { const HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA); return r ? std::string((const char*)LockResource(LoadResource(nullptr, r)), SizeofResource(nullptr, r)) : std::string(); }
 
 // ---- who
@@ -149,89 +171,57 @@ inline std::wstring SidOf(HANDLE process) {
     if (GetTokenInformation(t, TokenUser, b, sizeof b, &n) && ConvertSidToStringSidW(((TOKEN_USER*)b)->User.Sid, &w)) { s = w; LocalFree(w); } CloseHandle(t); return s;
 }
 inline bool IsSid(const std::wstring& s) { PSID p = nullptr; const bool ok = s.compare(0, 4, L"S-1-") == 0 && ConvertStringSidToSidW(s.c_str(), &p); LocalFree(p); return ok; }
-// Whether the owner of a folder is an administrator, so that a folder made by one administrator can be used by another.
-inline bool IsAdminSid(PSID sid) {
-    if (!sid) return false;
-    if (IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid)) return true;
-    if (const std::wstring me = SidOf(GetCurrentProcess()); !me.empty()) { PSID p = nullptr; if (ConvertStringSidToSidW(me.c_str(), &p)) { const bool same = EqualSid(sid, p); LocalFree(p); if (same) return true; } }
-    { PSID ti = nullptr; if (ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &ti)) { const bool same = EqualSid(sid, ti); LocalFree(ti); if (same) return true; } }
-    wchar_t name[256] = L"", dom[256] = L""; DWORD nl = 256, dl = 256; SID_NAME_USE use;
-    if (!LookupAccountSidW(nullptr, sid, name, &nl, dom, &dl, &use)) return false;
-    wchar_t admin[256] = L"", adom[256] = L""; DWORD an = 256, ad = 256; SID_NAME_USE au; BYTE ab[SECURITY_MAX_SID_SIZE]; DWORD asz = sizeof ab;
-    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, ab, &asz) || !LookupAccountSidW(nullptr, ab, admin, &an, adom, &ad, &au)) return false;
-    if (use == SidTypeUser) {
-        LPWSTR* groups = nullptr; DWORD read = 0, total = 0; const std::wstring full = std::wstring(dom) + L"\\" + name;
-        const NET_API_STATUS st = NetUserGetLocalGroups(nullptr, full.c_str(), 0, LG_INCLUDE_INDIRECT, (LPBYTE*)&groups, MAX_PREFERRED_LENGTH, &read, &total);
-        bool ok = false; if (st == NERR_Success && groups) { for (DWORD i = 0; i < read; ++i) if (!_wcsicmp(groups[i], admin)) { ok = true; break; } NetApiBufferFree(groups); } return ok;
-    }
-    LPBYTE buf = nullptr; DWORD read = 0, total = 0;
-    if (NetLocalGroupGetMembers(nullptr, admin, 2, &buf, MAX_PREFERRED_LENGTH, &read, &total, nullptr) == NERR_Success && buf) {
-        bool ok = false; for (DWORD i = 0; i < read; ++i) { const auto& m = ((LOCALGROUP_MEMBERS_INFO_2*)buf)[i]; if (m.lgrmi2_sid && EqualSid(m.lgrmi2_sid, sid)) { ok = true; break; } }
-        NetApiBufferFree(buf); return ok;
-    }
-    return false;
-}
-inline bool OwnerIsAdmin(const std::wstring& p) {
-    PSID owner = nullptr; PSECURITY_DESCRIPTOR sd = nullptr; bool ok = false;
-    if (GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS && owner) ok = IsAdminSid(owner);
-    if (sd) LocalFree(sd); return ok;
-}
-// No ordinary user may be able to rename or delete a folder on the way, or change its rights. Writing new files in it
-// is harmless: the target below is protected, and the program is started from there.
-inline bool AclSafe(const std::wstring& p, bool root) {
-    PSECURITY_DESCRIPTOR sd = nullptr; PACL dacl = nullptr; bool ok = true;
-    if (GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS) return false;
-    if (!dacl) { if (sd) LocalFree(sd); return false; }   // a NULL DACL lets everyone in
-    {
-        ACL_SIZE_INFORMATION si{}; if (!GetAclInformation(dacl, &si, sizeof si, AclSizeInformation)) ok = false;
-        const ACCESS_MASK danger = FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | (root ? 0 : DELETE);
-        for (DWORD i = 0; ok && i < si.AceCount; ++i) {
-            void* ace = nullptr; if (!GetAce(dacl, i, &ace)) { ok = false; break; }
-            const ACE_HEADER* h = (const ACE_HEADER*)ace; if (h->AceFlags & INHERIT_ONLY_ACE) continue;
-            if (h->AceType == ACCESS_ALLOWED_ACE_TYPE || h->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE) {
-                const auto* a = (const ACCESS_ALLOWED_ACE*)ace; if ((a->Mask & danger) && !IsAdminSid((PSID)&a->SidStart)) ok = false;
-            } else if (h->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE || h->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
-                const auto* a = (const ACCESS_ALLOWED_OBJECT_ACE*)ace; if (a->Mask & danger) ok = false;   // conditional: not worth trusting
-            }
-        }
-    }
-    if (sd) LocalFree(sd); return ok;
-}
 inline std::vector<std::wstring> Components(const std::wstring& d) {
     std::vector<std::wstring> v; if (d.size() < 3) return v; v.push_back(d.substr(0, 3));
     for (size_t i = 3; i < d.size(); ) { size_t j = d.find(L'\\', i); if (j == std::wstring::npos) j = d.size(); v.push_back(d.substr(0, j)); i = j + 1; }
     return v;
 }
-// A path somebody else set up: a folder of theirs above the target, or a link or mount point. Every existing folder on
-// the way must belong to an administrator, and no ordinary user may be able to rename or delete one of them.
-inline std::wstring PathProblem(const std::wstring& d) {
-    const auto parts = Components(d);
+// Why it cannot be installed there: in words for the window, and as a code for the part with administrator rights, which asks
+// again. Everything that exists on the way has to be out of the reach of ordinary programs. The folder itself may be missing, or
+// empty (then it is made anew), or be as tight as one of ours; a loose one with something in it is not taken over, because
+// somebody may have it open, or have put a file there that would be loaded.
+struct Refusal { std::wstring why; HRESULT code = S_OK; explicit operator bool() const { return FAILED(code); } };
+inline Refusal Refused(const std::wstring& d) {
+    auto no = [](std::wstring why, DWORD e) { return Refusal{std::move(why), HRESULT_FROM_WIN32(e)}; }; if (std::wstring w = FolderProblem(d); !w.empty()) return no(std::move(w), ERROR_INVALID_NAME);
+    const std::wstring drive = d.substr(0, 3) + L"DesktopTilt", hint = std::wstring(TR(L"请改用盘符根目录下的新文件夹，例如 ", L"Use a new folder directly on the drive instead, such as ")) + drive; const auto parts = Components(d);
     for (size_t i = 0; i < parts.size(); ++i) {
-        const std::wstring& p = parts[i]; if (!Exists(p)) continue;
-        const DWORD a = GetFileAttributesW(p.c_str());
-        if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return TR(L"路径中有同名文件，无法创建文件夹", L"A file with the same name is in the way");
-        if (a & FILE_ATTRIBUTE_REPARSE_POINT) return TR(L"安装位置不能经过链接或挂载点", L"The install location cannot go through a link or a mount point");
-        if (!OwnerIsAdmin(p)) return TR(L"请选择 SYSTEM 或管理员创建的文件夹，或直接放在盘符根目录下（例如 D:\\DesktopTilt）", L"Choose a folder owned by SYSTEM or an administrator, or put it directly on the drive (for example D:\\DesktopTilt)");
-        if (i + 1 < parts.size() && !AclSafe(p, i == 0)) return TR(L"这个文件夹允许普通用户改名或删除其中的文件夹，不能用来安装。请选择管理员创建的文件夹，或直接放在盘符根目录下（例如 D:\\DesktopTilt）", L"Ordinary users can rename or delete folders in this one, so it cannot be used for the installation. Choose a folder made by an administrator, or put it directly on the drive (for example D:\\DesktopTilt)");
-    }
-    return L"";
-}
-// Create the missing folders, each already protected, so that a folder made for the installation cannot be swapped later.
-inline HRESULT PrepareFolder(const std::wstring& d, std::vector<std::wstring>& created) {
-    for (const std::wstring& p : Components(d)) {
-        const DWORD a = GetFileAttributesW(p.c_str());
-        if (a != INVALID_FILE_ATTRIBUTES) {
-            if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_DIRECTORY);
-            if (a & FILE_ATTRIBUTE_REPARSE_POINT) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-            if (!OwnerIsAdmin(p)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-            if (p.size() < d.size() && !AclSafe(p, p.size() == 3)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-            continue;
+        const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法读取这个位置", L"This location cannot be read"), e); }
+        if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"路径中有同名文件，无法创建文件夹", L"A file with the same name is in the way"), ERROR_DIRECTORY);
+        if (a & FILE_ATTRIBUTE_REPARSE_POINT) return no(TR(L"安装位置不能经过链接或装载点", L"The install location cannot go through a link or a mount point"), ERROR_ACCESS_DENIED);
+        if (i + 1 < parts.size()) {
+            if (Rights r; RightsOf(p, r) && IsAdminSid(r.owner) && WayIsSafe(r, i == 0)) continue;
+            return no(i ? std::wstring(TR(L"普通程序可以更改文件夹“", L"Ordinary programs can change the folder \u201c")) + p + TR(L"”，不能安装到其中。", L"\u201d, so it cannot be used. ") + hint : std::wstring(TR(L"普通程序可以更改这个盘的根目录，请选择其他盘", L"Ordinary programs can change the root of this drive. Choose another drive")), ERROR_ACCESS_DENIED);
         }
-        if (const HRESULT hr = CreateProtected(p); FAILED(hr)) return hr;
-        if (p.size() < d.size()) created.push_back(p);
+        Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法读取这个位置", L"This location cannot be read"), hr}; if (!c.any) break;
+        if (c.odd || (c.others && !Usual(d) && !SameFolder(RegistryFolder(), d))) return no(TR(L"这个文件夹中已有其他文件，请选择空文件夹", L"This folder already holds other files. Choose an empty folder"), ERROR_DIR_NOT_EMPTY);
+        if (!Usual(d) && !Tight(d)) return no(std::wstring(TR(L"普通程序可以更改这个文件夹中的文件，不能安装到其中。请选择空文件夹。", L"Ordinary programs can change the files in this folder, so it cannot be used. Choose an empty folder.")), ERROR_ACCESS_DENIED);
+    }
+    return {};
+}
+// Makes what is missing, each folder tight from its first moment. An empty folder that was there is made anew: the old one may be
+// open somewhere, with rights from before. In Program Files the rights come from there.
+inline HRESULT PrepareFolder(const std::wstring& d, std::vector<std::wstring>& created, bool& made) {
+    const bool usual = Usual(d);
+    for (const std::wstring& p : Components(d)) {
+        const bool last = p.size() == d.size(); bool again = false;
+        if (Exists(p)) {
+            Contents c; if (!last || usual || FAILED(Look(p, c)) || c.any) { if (last && usual && !Tight(p)) if (const HRESULT hr = Secure(p, kFolderSddl); FAILED(hr)) return hr; continue; }
+            for (int i = 0; !RemoveDirectoryW(p.c_str()); ++i) { const HRESULT hr = Last(); if (i == 40) return hr; Sleep(50); } again = true;
+        }
+        for (int i = 0; ; ++i) { const HRESULT hr = last && usual ? (CreateDirectoryW(p.c_str(), nullptr) ? S_OK : Last()) : CreateProtected(p); if (SUCCEEDED(hr)) break; if (!again || i == 40 || hr != HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) return hr; Sleep(50); }   // a folder that is open somewhere is gone only when that is closed
+        if (last) made = true; else created.push_back(p);
     }
     return S_OK;
 }
+// Keeps the folder where it is until the end: while it is open like this, neither it nor one above it can be renamed or deleted.
+// It cannot be opened so while somebody holds it with the right to do that, or when it is not the folder that was asked for.
+struct Hold {
+    HANDLE h = INVALID_HANDLE_VALUE; Hold() = default; ~Hold() { Close(); } Hold(const Hold&) = delete; Hold& operator=(const Hold&) = delete; void Close() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); h = INVALID_HANDLE_VALUE; }
+    HRESULT Take(const std::wstring& d) {
+        for (int i = 0; (h = OpenFolder(d, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) == INVALID_HANDLE_VALUE; ++i) { const HRESULT hr = Last(); if (i == 40) return hr; Sleep(50); }
+        FILE_ATTRIBUTE_TAG_INFO t{}; if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t) && (t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && Same(PathOf(h), d)) return S_OK; Close(); return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+    }
+};
 // The person at the desktop. Started with somebody else's administrator account that is the owner of the
 // shell, started by a service whoever is signed in; neither is the owner of this process.
 inline std::wstring Person() {
@@ -284,8 +274,9 @@ inline bool EndAll(bool* had) {   // the settings window saves what is waiting
 }
 
 // ---- files, shortcuts, the installed-apps entry
-inline HRESULT Put(const std::wstring& path, const std::string& data) {   // beside its place; Commit puts it there
-    const HANDLE f = CreateFileW((path + L".new").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); if (f == INVALID_HANDLE_VALUE) return Last(); DWORD n = 0; HRESULT hr = WriteFile(f, data.data(), (DWORD)data.size(), &n, nullptr) && n == data.size() && FlushFileBuffers(f) ? S_OK : Last(); CloseHandle(f); return hr;
+inline HRESULT Drop(const std::wstring& path);
+inline HRESULT Put(const std::wstring& path, const std::string& data) {   // beside its place, always a new file; Commit puts it there
+    if (const HRESULT hr = Drop(path + L".new"); FAILED(hr)) return hr; const HANDLE f = CreateFileW((path + L".new").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr); if (f == INVALID_HANDLE_VALUE) return Last(); DWORD n = 0; HRESULT hr = WriteFile(f, data.data(), (DWORD)data.size(), &n, nullptr) && n == data.size() && FlushFileBuffers(f) ? S_OK : Last(); CloseHandle(f); return hr;
 }
 inline HRESULT Move(const std::wstring& a, const std::wstring& b) { for (int i = 0; ; ++i) { if (MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return S_OK; if (i == 40) return Last(); Sleep(50); } }   // a virus scanner may have it open for a moment
 inline HRESULT Drop(const std::wstring& path) { SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL); for (int i = 0; ; ++i) { if (DeleteFileW(path.c_str())) return S_OK; const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return S_OK; if (i == 40) return HRESULT_FROM_WIN32(e); Sleep(50); } }
@@ -322,12 +313,12 @@ inline HRESULT DropEntry() { const LSTATUS s = RegDeleteKeyExW(HKEY_LOCAL_MACHIN
 // Everything the programs ever leave in the folder. Anything else in there is somebody's, and stays.
 inline HRESULT DropFiles() {
     HRESULT first = S_OK; const std::wstring d = Folder() + L"\\"; auto drop = [&](const std::wstring& p) { const HRESULT hr = Drop(p); if (FAILED(hr) && SUCCEEDED(first)) first = hr; };
-    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) { drop(d + n); drop(d + n + L".new"); drop(d + n + L".old"); } drop(d + kSetup + L".new"); drop(d + kSetup + L".old"); if (!Same(Self(), d + kSetup)) drop(d + kSetup); return first;
+    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) { drop(d + n); drop(d + n + L".new"); drop(d + n + L".old"); } drop(d + kSetup + L".new"); drop(d + kSetup + L".old"); if (!SelfIn(Folder())) drop(d + kSetup); return first;
 }
-// The uninstaller cannot delete the file it runs from, but it can move it: to a new folder that only
-// administrators can write to, from where a command that waits for the end of this program deletes it.
+// The uninstaller cannot delete the file it runs from, but it can move it on the same drive: to a new folder that only
+// administrators can write to, in Windows\Temp or at the root of another drive, from where a command that waits for the end of this program deletes it.
 inline HRESULT MoveSelfAway() {
-    const std::wstring self = Self(); if (!Same(Parent(self), Folder())) return S_OK; wchar_t win[MAX_PATH]; GetSystemWindowsDirectoryW(win, MAX_PATH); GUID g; wchar_t id[40]; if (FAILED(CoCreateGuid(&g)) || !StringFromGUID2(g, id, 40)) return E_FAIL; const std::wstring d = std::wstring(win) + L"\\Temp\\DesktopTilt-" + id, to = d + L"\\" + kSetup;
+    const std::wstring self = Self(); if (!SelfIn(Folder())) return S_OK; wchar_t win[MAX_PATH]; GetSystemWindowsDirectoryW(win, MAX_PATH); GUID g; wchar_t id[40]; if (FAILED(CoCreateGuid(&g)) || !StringFromGUID2(g, id, 40)) return E_FAIL; const std::wstring d = (Same(self.substr(0, 3), std::wstring(win).substr(0, 3)) ? std::wstring(win) + L"\\Temp\\DesktopTilt-" : self.substr(0, 3) + L"DesktopTilt-") + id, to = d + L"\\" + kSetup;
     SECURITY_ATTRIBUTES sa{sizeof sa}; if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(kFolderSddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, nullptr)) return Last(); const BOOL made = CreateDirectoryW(d.c_str(), &sa); const HRESULT hr = made ? S_OK : Last(); LocalFree(sa.lpSecurityDescriptor); if (!made) return hr;
     if (!MoveFileExW(self.c_str(), to.c_str(), 0)) { const HRESULT e = Last(); RemoveDirectoryW(d.c_str()); return e; }
     const std::wstring sys = SystemDir(); std::wstring line = L"\"" + sys + L"\\cmd.exe\" /d /c for /l %i in (1,1,3600) do @(del /f /q \"" + to + L"\" & if not exist \"" + to + L"\" (rd \"" + d + L"\" & exit) else \"" + sys + L"\\ping.exe\" -n 2 127.0.0.1)";
@@ -342,47 +333,39 @@ using Progress = std::function<void(Step)>;
 struct Request { bool uninstall = false, logon = true, start = false; std::wstring sid, lang, dir; };   // start: at the end, also when it was not running; lang: put into the settings when given; dir: where
 
 inline Outcome Install(const Request& r, const Progress& at) {
-    Outcome o; const std::wstring d = Folder(), ini = d + L"\\" + kIni; const bool fresh = !Exists(d + L"\\" + kExe); bool had = false;
+    Outcome o; const std::wstring asked = Folder(); auto never = [&](HRESULT hr) { o.failed = Step::Files; o.error = hr; return o; }; if (asked.empty()) return never(HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+    at(Step::Files); if (const Refusal no = Refused(asked)) return never(no.code);   // as it was written, in which a link can still be seen
+    const std::wstring d = Canonical(asked), ini = d + L"\\" + kIni; if (!Same(d, asked)) if (const Refusal no = Refused(d)) return never(no.code); SetFolder(d);
+    const bool fresh = !Exists(d + L"\\" + kExe), usual = Usual(d); bool had = false, made = false, wrote = false; Hold hold;
     std::vector<std::wstring> created;   // the folders this installation made, above d, to be taken away again on failure
     // An installed copy somewhere else: this is an update that moves it here. Its settings come along and the old
     // copy goes once everything points at the new one.
-    const std::wstring old = RegistryFolder(); const bool moving = !old.empty() && !Same(old, d) && Exists(old + L"\\" + kExe);
+    const std::wstring old = RegistryFolder(); const bool moving = !old.empty() && !SameFolder(old, d) && Exists(old + L"\\" + kExe);
     DWORD oldSize = 0, osn = sizeof oldSize; if (moving) RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"EstimatedSize", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &oldSize, &osn);
     std::wstring oldVersion, oldDate;
     if (moving) { wchar_t b[128]; DWORD n = sizeof b; if (RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"DisplayVersion", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, b, &n) == ERROR_SUCCESS) oldVersion = b; n = sizeof b; if (RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"InstallDate", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, b, &n) == ERROR_SUCCESS) oldDate = b; }
     auto fail = [&](Step s, HRESULT hr) {
-        o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str());
+        o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; hold.Close(); if (wrote) for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str());
+        bool away = true;   // the task does not lead here any more. While it does, the folder stays: anybody could make another one in its place
         if (moving) {   // the old copy stays the installed one
-            if (s != Step::Files && s != Step::Close) { SetFolder(old); MakeTask(r.sid, r.logon); MakeLinks(); MakeEntry((size_t)oldSize * 1024); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); if (had) o.restarted = SUCCEEDED(StartProgram()); SetFolder(d); }
-            else if (had) { SetFolder(old); o.restarted = SUCCEEDED(StartProgram()); SetFolder(d); }
-            if (fresh) { DropFiles(); RemoveDirectoryW(d.c_str()); }
-        } else if (fresh) {
-            DropTask(); DropLinks(); DropEntry(); DropFiles(); RemoveDirectoryW(d.c_str());   // a first installation leaves nothing behind
+            if (s != Step::Files && s != Step::Close) { SetFolder(old); const HRESULT back = MakeTask(r.sid, r.logon); if (FAILED(back) && s != Step::Task && s != Step::Scheduler) away = SUCCEEDED(DropTask()); MakeLinks(); MakeEntry((size_t)oldSize * 1024); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); }
+            if (had) { SetFolder(old); o.restarted = SUCCEEDED(StartProgram()); } SetFolder(d);
+        } else if (fresh && wrote) {   // a first installation leaves nothing behind
+            away = SUCCEEDED(DropTask()) || usual; DropLinks(); DropEntry();
         } else if (had && s != Step::Start) o.restarted = SUCCEEDED(StartProgram());   // an update leaves what was there, running
+        if (!away) return o; if (fresh && wrote) DropFiles(); if (made || (fresh && wrote)) RemoveDirectoryW(d.c_str());
         for (auto it = created.rbegin(); it != created.rend(); ++it) RemoveDirectoryW(it->c_str());
         return o;
     };
-    if (d.empty()) { o.failed = Step::Files; o.error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND); return o; }
-    at(Step::Files);
-    if (!FolderProblem(d).empty()) { o.failed = Step::Files; o.error = HRESULT_FROM_WIN32(ERROR_INVALID_NAME); return o; }
-    if (const HRESULT hr = FreeForUs(d); FAILED(hr)) { o.failed = Step::Files; o.error = hr; return o; }
-    // Everything above the target must belong to an administrator, and no ordinary user may be able to rename or delete
-    // a folder on the way: otherwise the folder could be swapped after it has been secured, and with it the program
-    // that starts as administrator.
-    if (!PathProblem(d).empty()) { o.failed = Step::Files; o.error = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED); return o; }
-    if (const HRESULT hr = PrepareFolder(d, created); FAILED(hr)) return fail(Step::Files, hr);
-    if (const HRESULT hr = SecureFolder(d); FAILED(hr)) return fail(Step::Files, hr);
-    // Files that are already there keep their own owner and rights; the setup exe cannot be written over while it runs,
-    // so it is secured where it lies instead of being replaced.
-    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) {
-        const std::wstring f = d + L"\\" + n;
-        if (Exists(f)) if (const HRESULT hr = SecureFolder(f); FAILED(hr)) return fail(Step::Files, hr);
-    }
-    const std::string exe = Resource(3), set = Resource(4), lic = Resource(5); std::string self; if (exe.empty() || set.empty() || lic.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = Same(Self(), d + L"\\" + kSetup);
+    if (const HRESULT hr = PrepareFolder(d, created, made); FAILED(hr)) return fail(Step::Files, hr);
+    if (const HRESULT hr = hold.Take(d); FAILED(hr) && !usual) return fail(Step::Files, hr);
+    if (const Refusal no = Refused(d)) return fail(Step::Files, no.code);   // once more, now that nothing on the way can change: something may have been swapped before
+    for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) if (const std::wstring f = d + L"\\" + n; Exists(f) && !Tight(f)) if (const HRESULT hr = Secure(f, kFileSddl); FAILED(hr)) return fail(Step::Files, hr);   // those that are not replaced too
+    const std::string exe = Resource(3), set = Resource(4), lic = Resource(5); std::string self; if (exe.empty() || set.empty() || lic.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = SelfIn(d); wrote = true;
     for (auto& f : {std::pair{kExe, &exe}, std::pair{kSet, &set}, std::pair{kLicenses, &lic}, std::pair{kSetup, (const std::string*)&self}}) if (f.first != kSetup || !own) if (const HRESULT hr = Put(d + L"\\" + f.first, *f.second); FAILED(hr)) return fail(Step::Files, hr);
     at(Step::Close); if (moving) { SetFolder(old); const bool ok = EndAll(&had); SetFolder(d); if (!ok) return fail(Step::Close, E_FAIL); } if (!EndAll(&had)) return fail(Step::Close, E_FAIL);
     at(Step::Files); std::string was; bool have = moving ? IniFile::Read(old + L"\\" + kIni, was, nullptr) : false; if (!have) have = IniFile::Read(ini, was, nullptr); std::string lang = "auto"; if (have) IniFile::Find(IniFile::Lines(was), "language", lang); const bool ask = !r.lang.empty(); if (ask) lang = r.lang == L"zh" ? "zh" : r.lang == L"en" ? "en" : "auto"; g_zh = ZhFor(lang);   // the settings are read after the settings window has saved
-    std::string now = Resource(g_zh ? 1 : 2); if (have) now = IniFile::Merge(was, now); if (ask) now = IniFile::Merge("language = " + lang, now); if (now != was) { if (Exists(ini) && !CopyFileW(ini.c_str(), (ini + L".bak").c_str(), FALSE)) return fail(Step::Files, Last()); if (const HRESULT hr = Put(ini, now); FAILED(hr)) return fail(Step::Files, hr); }
+    std::string now = Resource(g_zh ? 1 : 2); if (have) now = IniFile::Merge(was, now); if (ask) now = IniFile::Merge("language = " + lang, now); if (now != was || moving) { if (Exists(ini) && !CopyFileW(ini.c_str(), (ini + L".bak").c_str(), FALSE)) return fail(Step::Files, Last()); if (const HRESULT hr = Put(ini, now); FAILED(hr)) return fail(Step::Files, hr); }
     if (const HRESULT hr = Commit({d + L"\\" + kExe, d + L"\\" + kSet, d + L"\\" + kLicenses, d + L"\\" + kSetup, ini}); FAILED(hr)) return fail(Step::Files, hr);
     at(Step::Task); { ComPtr<ITaskFolder> f; if (const HRESULT hr = Root(f); FAILED(hr)) return fail(Step::Scheduler, hr); } if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
     at(Step::Menu); if (const HRESULT hr = MakeLinks(); FAILED(hr)) return fail(Step::Menu, hr);
@@ -390,9 +373,11 @@ inline Outcome Install(const Request& r, const Progress& at) {
     if (moving) { SetFolder(old); DropFiles(); MoveSelfAway(); RemoveDirectoryW(old.c_str()); SetFolder(d); }   // everything points here now: the old copy goes
     if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
 }
-inline Outcome Uninstall(const Progress& at) {   // goes on after a failure; the first one is told
+// Goes on after a failure; the first one is told. Only a task that stays ends it, where others could make the folder again and
+// have what they put there started by it.
+inline Outcome Uninstall(const Progress& at) {
     Outcome o; auto note = [&](Step s, HRESULT hr) { if (FAILED(hr) && o.Ok()) o.failed = s, o.error = hr; }; const std::wstring d = Folder(); if (d.empty()) { note(Step::Remove, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)); return o; }
-    at(Step::Close); if (!EndAll(nullptr)) { note(Step::Close, E_FAIL); return o; } at(Step::Task); note(Step::Task, DropTask()); at(Step::Menu); note(Step::Menu, DropLinks()); at(Step::Remove); note(Step::Remove, DropFiles()); note(Step::Remove, MoveSelfAway());
+    at(Step::Close); if (!EndAll(nullptr)) { note(Step::Close, E_FAIL); return o; } at(Step::Task); note(Step::Task, DropTask()); if (!o.Ok() && !Usual(d)) return o; at(Step::Menu); note(Step::Menu, DropLinks()); at(Step::Remove); note(Step::Remove, DropFiles()); note(Step::Remove, MoveSelfAway());
     if (!RemoveDirectoryW(d.c_str())) { const DWORD e = GetLastError(); if (e != ERROR_DIR_NOT_EMPTY && e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) note(Step::Remove, HRESULT_FROM_WIN32(e)); }
     if (o.Ok()) { at(Step::Entry); note(Step::Entry, DropEntry()); } return o;   // while something is left, it can be uninstalled again
 }

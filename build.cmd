@@ -16,6 +16,7 @@ set M=/MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'"
 if "%1"=="probe" goto probe
 if "%1"=="vdprobe" goto vdprobe
 if "%1"=="monprobe" goto monprobe
+if "%1"=="placeprobe" goto placeprobe
 if "%1"=="spread" goto spread
 if "%1"=="narrow" goto narrow
 if "%1"=="find" goto find
@@ -44,6 +45,9 @@ cl %F% test\vdprobe.cpp /Fe:obj\vdprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 
 exit /b 0
 :monprobe
 cl %F% test\monprobe.cpp /Fe:obj\monprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
+exit /b 0
+:placeprobe
+cl %F% test\placeprobe.cpp /Fe:obj\placeprobe.exe /link /SUBSYSTEM:CONSOLE || exit /b 1
 exit /b 0
 rem What src\spread.h works out, checked by itself. It shows nothing, so it can run anywhere.
 :spread
