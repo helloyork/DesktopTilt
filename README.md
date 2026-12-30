@@ -67,6 +67,7 @@ Download `DesktopTilt-Setup-…-x64.exe` from [Releases](https://github.com/hell
 - The installer isn't signed yet, so Windows may say **Windows protected your PC**: select **More info**, then **Run anyway**. The administrator prompt shows an unknown publisher for the same reason. `SHA256SUMS.txt` in each release has the checksum of the installer.
 - By default the files go to `%ProgramFiles%\DesktopTilt`. You can select another internal drive in the installer window; the files then go to `Program Files\DesktopTilt` on that drive. The drive can also be changed during an update; the program and its settings are moved. DesktopTilt appears in the Start menu and in Settings > Apps.
 - Once installed, it starts at sign-in with administrator rights and without a prompt, so that Win+Tab also works while an app that runs as administrator is in front. To keep it from starting with Windows, turn off **Start at sign-in** in the installer.
+- If the installer reports that the scheduled task could not be created, turn off **Start at sign-in** to install without it. DesktopTilt then runs with standard user permissions and is started from the Start menu; while an app that runs as administrator is in front, use Win+Shift+Q.
 - Update: run the installer of the new version and select **Update**. Your settings stay.
 - Uninstall: in Settings > Apps. This also removes the settings.
 

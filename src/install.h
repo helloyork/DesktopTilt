@@ -283,12 +283,17 @@ inline HRESULT MakeTask(const std::wstring& sid, bool logon) {
 // "Not found" is also what comes back while the service is not running. Then the task is still there, and is started again with it.
 inline bool SchedulerRuns() { SERVICE_STATUS s{}; const SC_HANDLE m = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"Schedule", SERVICE_QUERY_STATUS) : nullptr; const bool ok = v && QueryServiceStatus(v, &s) && s.dwCurrentState == SERVICE_RUNNING; if (v) CloseServiceHandle(v); if (m) CloseServiceHandle(m); return ok; }
 inline HRESULT NoTask(HRESULT hr) { return hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? hr : SchedulerRuns() ? S_OK : HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE); }
-inline HRESULT DropTask() { ComPtr<ITaskFolder> f; HRESULT hr = Root(f); return FAILED(hr) ? hr : NoTask(f->DeleteTask(Bstr(kTask).b, 0)); }
+inline HRESULT DropTask() { ComPtr<ITaskFolder> f; HRESULT hr = Root(f); if (FAILED(hr)) return hr; ComPtr<IRegisteredTask> t; if (hr = f->GetTask(Bstr(kTask).b, &t); FAILED(hr)) return NoTask(hr); return NoTask(f->DeleteTask(Bstr(kTask).b, 0)); }
+inline bool TaskMissing() { ComPtr<IRegisteredTask> t; const HRESULT hr = GetTask(t); return FAILED(hr) && SUCCEEDED(NoTask(hr)); }   // for certain: not when it cannot be read
+// Installed without the task, because Task Scheduler refuses it on this PC (#11): started by hand, with the rights of the person.
+// Kept in the uninstall entry, which only administrators can change.
+inline bool ByHand() { DWORD v = 0, n = sizeof v; return RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"StartedByHand", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &v, &n) == ERROR_SUCCESS && v == 1; }
 inline bool TaskLeadsTo(const std::wstring& d) {   // so that the folder has to stay: anybody could make another one in its place. Also when the task cannot be read
     ComPtr<ITaskFolder> f; if (FAILED(Root(f))) return true; ComPtr<IRegisteredTask> t; if (const HRESULT hr = f->GetTask(Bstr(kTask).b, &t); FAILED(hr)) return FAILED(NoTask(hr)); BSTR x = nullptr; if (FAILED(t->get_Xml(&x)) || !x) return true; std::wstring s = x; SysFreeString(x);
     const size_t a = s.find(L"<Command>"), b = s.find(L"</Command>"); if (a == std::wstring::npos || b == std::wstring::npos) return true; s = s.substr(a + 9, b - a - 9); for (size_t i = 0; (i = s.find(L"&amp;", i)) != std::wstring::npos; ++i) s.erase(i + 1, 4); return SameFolder(Parent(s), d);
 }
 inline bool AtLogon() {   // what it does now; on when there is no task yet
+    if (ByHand()) return false;
     ComPtr<IRegisteredTask> t; BSTR x = nullptr; if (FAILED(GetTask(t)) || FAILED(t->get_Xml(&x)) || !x) return true; const std::wstring s = x; SysFreeString(x); const size_t a = s.find(L"<LogonTrigger"), b = s.find(L"</LogonTrigger>"); return a == std::wstring::npos || b == std::wstring::npos || s.substr(a, b - a).find(L"<Enabled>false") == std::wstring::npos;
 }
 // ---- programs that are running
@@ -307,8 +312,20 @@ inline bool EndFrom(const std::wstring& path, bool* had) { bool ok = true; Copie
 inline bool Running() {   // its window, or a copy in another session, whose windows cannot be seen from here
     if (FindWindowW(kOverlayClass, nullptr)) return true; bool other = false; DWORD mine = 0; ProcessIdToSessionId(GetCurrentProcessId(), &mine); Copies(Folder() + L"\\" + kExe, 0, [&](HANDLE, DWORD pid) { DWORD s = 0; other |= ProcessIdToSessionId(pid, &s) && s != mine; }); return other;
 }
+// Without the task. The part with administrator rights must not hand them on: it takes those of the shell, whose owner is the person at
+// the desktop. There is none when it is started from outside the desktop; then nothing is started.
+inline HRESULT StartAsPerson() {
+    const std::wstring d = Folder(), exe = d + L"\\" + kExe; std::wstring line = L"\"" + exe + L"\""; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; HRESULT hr = S_OK;
+    if (!Elevated()) hr = CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, d.c_str(), &si, &pi) ? S_OK : Last();
+    else {
+        DWORD pid = 0; const HWND w = GetShellWindow(); if (!w || !GetWindowThreadProcessId(w, &pid)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND); const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return Last(); HANDLE t = nullptr, own = nullptr;
+        if (!OpenProcessToken(p, TOKEN_DUPLICATE, &t) || !DuplicateTokenEx(t, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, nullptr, SecurityImpersonation, TokenPrimary, &own) || !CreateProcessWithTokenW(own, 0, exe.c_str(), line.data(), 0, nullptr, d.c_str(), &si, &pi)) hr = Last();
+        if (own) CloseHandle(own); if (t) CloseHandle(t); CloseHandle(p);
+    }
+    if (FAILED(hr)) return hr; CloseHandle(pi.hThread); CloseHandle(pi.hProcess); for (int i = 0; i < 50; ++i) { if (Running()) return S_OK; Sleep(100); } return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+}
 inline HRESULT StartProgram() {   // through the task: no prompt, and with the rights of the person at the desktop whoever asks
-    ComPtr<IRegisteredTask> t; HRESULT hr = GetTask(t); ComPtr<IRunningTask> r; if (SUCCEEDED(hr)) hr = t->Run(None(), &r); if (FAILED(hr)) return hr; for (int i = 0; i < 50; ++i) { if (Running()) return S_OK; Sleep(100); } return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    if (ByHand()) return StartAsPerson(); ComPtr<IRegisteredTask> t; HRESULT hr = GetTask(t); ComPtr<IRunningTask> r; if (SUCCEEDED(hr)) hr = t->Run(None(), &r); if (FAILED(hr)) return hr; for (int i = 0; i < 50; ++i) { if (Running()) return S_OK; Sleep(100); } return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
 }
 inline bool EndAll(bool* had) {   // the settings window saves what is waiting
     const std::wstring d = Folder() + L"\\"; return EndWindow(kSettingsClass, WM_CLOSE, 0, 3000, nullptr) && EndWindow(kOverlayClass, WM_APP_COMMAND, kCommandQuit, 10000, had) && EndFrom(d + kSet, nullptr) && EndFrom(d + kExe, had);
@@ -331,21 +348,21 @@ inline HRESULT Link(const std::wstring& link, const std::wstring& target, const 
 }
 inline std::wstring MainLink() { return Menu() + L"\\DesktopTilt.lnk"; }
 inline std::wstring SetLink(bool zh) { return Menu() + (zh ? L"\\DesktopTilt \u8BBE\u7F6E.lnk" : L"\\DesktopTilt Settings.lnk"); }
-inline HRESULT MakeLinks() {
+inline HRESULT MakeLinks(bool byHand) {
     const std::wstring d = Folder(); if (Menu().empty()) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND); Drop(SetLink(!g_zh));   // the other language's, from before
-    const HRESULT hr = Link(MainLink(), SystemDir() + L"\\schtasks.exe", std::wstring(L"/run /tn ") + kTask, SystemDir(), d + L"\\" + kExe, SW_SHOWMINNOACTIVE);   // through the task, so without a prompt
+    const HRESULT hr = byHand ? Link(MainLink(), d + L"\\" + kExe, L"", d, d + L"\\" + kExe, SW_SHOWMINNOACTIVE) : Link(MainLink(), SystemDir() + L"\\schtasks.exe", std::wstring(L"/run /tn ") + kTask, SystemDir(), d + L"\\" + kExe, SW_SHOWMINNOACTIVE);   // through the task, so without a prompt
     return FAILED(hr) ? hr : Link(SetLink(g_zh), d + L"\\" + kSet, L"", d, d + L"\\" + kSet, SW_SHOWNORMAL);
 }
 inline HRESULT DropLinks() { HRESULT a = Drop(MainLink()), b = Drop(SetLink(true)), c = Drop(SetLink(false)); return FAILED(a) ? a : FAILED(b) ? b : c; }
 inline std::wstring Installed() {   // the version there now; "?" for a copy from before there were versions; empty: none
     wchar_t v[64] = L""; DWORD n = sizeof v; if (!Exists(Folder() + L"\\" + kExe)) return L""; return RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"DisplayVersion", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, v, &n) == ERROR_SUCCESS && *v ? v : L"?";
 }
-inline HRESULT MakeEntry(size_t bytes) {
+inline HRESULT MakeEntry(size_t bytes, bool byHand) {
     HKEY k; LSTATUS s = RegCreateKeyExW(HKEY_LOCAL_MACHINE, kEntry, 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr); if (s) return HRESULT_FROM_WIN32(s); const std::wstring d = Folder(), un = L"\"" + d + L"\\" + kSetup + L"\" --uninstall";
     auto text = [&](const wchar_t* n, const std::wstring& v) { if (!s) s = RegSetValueExW(k, n, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)(v.size() + 1) * 2); }; auto num = [&](const wchar_t* n, DWORD v) { if (!s) s = RegSetValueExW(k, n, 0, REG_DWORD, (const BYTE*)&v, 4); };
     SYSTEMTIME t; GetLocalTime(&t); wchar_t day[16]; swprintf_s(day, L"%04u%02u%02u", t.wYear, t.wMonth, t.wDay);
     text(L"DisplayName", L"DesktopTilt"); text(L"DisplayVersion", L"" DT_VERSION); text(L"Publisher", L"" DT_COMPANY); text(L"DisplayIcon", d + L"\\" + kExe + L",0"); text(L"InstallLocation", d); text(L"InstallDate", day); text(L"UninstallString", un); text(L"QuietUninstallString", un + L" --silent"); num(L"EstimatedSize", (DWORD)((bytes + 1023) / 1024)); num(L"NoModify", 1); num(L"NoRepair", 1);
-    num(L"VersionMajor", DT_VERSION_MAJOR); num(L"VersionMinor", DT_VERSION_MINOR); RegCloseKey(k); return HRESULT_FROM_WIN32(s);
+    num(L"VersionMajor", DT_VERSION_MAJOR); num(L"VersionMinor", DT_VERSION_MINOR); num(L"StartedByHand", byHand); RegCloseKey(k); return HRESULT_FROM_WIN32(s);
 }
 inline void EntryText(const wchar_t* n, const std::wstring& v) {   // put one of the entry's texts back, after a failed move
     HKEY k; if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, kEntry, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &k)) { RegSetValueExW(k, n, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)(v.size() + 1) * 2); RegCloseKey(k); }
@@ -369,7 +386,7 @@ inline HRESULT MoveSelfAway() {
 
 // ---- the whole thing. The steps are what the window shows while it waits, and what a failure is told by.
 enum class Step { None, Close, Files, Task, Menu, Entry, Start, Remove, Scheduler, Other };   // Scheduler: the service does not answer; Task: it does, and refuses the task
-struct Outcome { Step failed = Step::None; HRESULT error = S_OK; bool restarted = false; bool Ok() const { return failed == Step::None; } };
+struct Outcome { Step failed = Step::None; HRESULT error = S_OK; bool restarted = false, byHand = false; bool Ok() const { return failed == Step::None; } };
 using Progress = std::function<void(Step)>;
 struct Request { bool uninstall = false, logon = true, start = false; std::wstring sid, lang, dir; };   // start: at the end, also when it was not running; lang: put into the settings when given; dir: where
 
@@ -377,7 +394,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
     Outcome o; const std::wstring asked = Folder(); auto never = [&](HRESULT hr) { o.failed = Step::Files; o.error = hr; return o; }; if (asked.empty()) return never(HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
     at(Step::Files); if (const Refusal no = Refused(asked)) return never(no.code);   // as it was written, in which a link can still be seen
     const std::wstring d = Canonical(asked), ini = d + L"\\" + kIni; if (!Same(d, asked)) if (const Refusal no = Refused(d)) return never(no.code); SetFolder(d);
-    const bool fresh = !Exists(d + L"\\" + kExe); bool had = false, made = false, wrote = false; Hold hold;
+    const bool fresh = !Exists(d + L"\\" + kExe); const bool wasByHand = ByHand(); bool had = false, made = false, wrote = false; Hold hold;
     std::vector<std::wstring> created;   // the folders this installation made, above d, to be taken away again on failure
     // An installed copy somewhere else: this is an update that moves it here. Its settings come along and the old
     // copy goes once everything points at the new one.
@@ -388,7 +405,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
     auto fail = [&](Step s, HRESULT hr) {
         o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; hold.Close(); if (wrote) for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str());
         if (moving) {   // the old copy stays the installed one
-            if (s != Step::Files && s != Step::Close) { SetFolder(old); if (FAILED(MakeTask(r.sid, r.logon)) && TaskLeadsTo(d)) DropTask(); MakeLinks(); MakeEntry((size_t)oldSize * 1024); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); }
+            if (s != Step::Files && s != Step::Close) { SetFolder(old); const bool none = FAILED(MakeTask(r.sid, r.logon)); if (none && TaskLeadsTo(d)) DropTask(); MakeLinks(none && wasByHand); MakeEntry((size_t)oldSize * 1024, none && wasByHand); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); }
             if (had) { SetFolder(old); o.restarted = SUCCEEDED(StartProgram()); } SetFolder(d);
         } else if (fresh && wrote) {   // a first installation leaves nothing behind
             DropTask(); DropLinks(); DropEntry();
@@ -406,11 +423,11 @@ inline Outcome Install(const Request& r, const Progress& at) {
     at(Step::Files); std::string was; bool have = moving ? IniFile::Read(old + L"\\" + kIni, was, nullptr) : false; if (!have) have = IniFile::Read(ini, was, nullptr); std::string lang = "auto"; if (have) IniFile::Find(IniFile::Lines(was), "language", lang); const bool ask = !r.lang.empty(); if (ask) lang = r.lang == L"zh" ? "zh" : r.lang == L"en" ? "en" : "auto"; g_zh = ZhFor(lang);   // the settings are read after the settings window has saved
     std::string now = Resource(g_zh ? 1 : 2); if (have) now = IniFile::Merge(was, now); if (ask) now = IniFile::Merge("language = " + lang, now); if (now != was || moving) { if (Exists(ini) && !CopyFileW(ini.c_str(), (ini + L".bak").c_str(), FALSE)) return fail(Step::Files, Last()); if (const HRESULT hr = Put(ini, now); FAILED(hr)) return fail(Step::Files, hr); }
     if (const HRESULT hr = Commit({d + L"\\" + kExe, d + L"\\" + kSet, d + L"\\" + kLicenses, d + L"\\" + kSetup, ini}); FAILED(hr)) return fail(Step::Files, hr);
-    at(Step::Task); { ComPtr<ITaskFolder> f; if (const HRESULT hr = Root(f); FAILED(hr)) return fail(Step::Scheduler, hr); } if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) return fail(Step::Task, hr);
-    at(Step::Menu); if (const HRESULT hr = MakeLinks(); FAILED(hr)) return fail(Step::Menu, hr);
-    at(Step::Entry); if (const HRESULT hr = MakeEntry(exe.size() + set.size() + self.size() + now.size()); FAILED(hr)) return fail(Step::Entry, hr);
+    at(Step::Task); { ComPtr<ITaskFolder> f; if (const HRESULT hr = Root(f); FAILED(hr)) return fail(Step::Scheduler, hr); } if (const HRESULT hr = MakeTask(r.sid, r.logon); FAILED(hr)) { if (r.logon || !TaskMissing()) return fail(Step::Task, hr); o.byHand = true; }   // it is not needed when nothing is to start at sign-in. One that is there is not left behind: it would go on starting what it did
+    at(Step::Menu); if (const HRESULT hr = MakeLinks(o.byHand); FAILED(hr)) return fail(Step::Menu, hr);
+    at(Step::Entry); if (const HRESULT hr = MakeEntry(exe.size() + set.size() + self.size() + now.size(), o.byHand); FAILED(hr)) return fail(Step::Entry, hr);
     if (moving) { SetFolder(old); DropFiles(); MoveSelfAway(); RemoveDirectoryW(old.c_str()); DropPlace(old); SetFolder(d); }   // everything points here now: the old copy goes
-    if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
+    if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { if (o.byHand) return o; o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
 }
 // Goes on after a failure; the first one is told. Only a task that stays ends it: with the files gone, others
 // could make the folder again and have what they put there started by it.
@@ -422,8 +439,9 @@ inline Outcome Uninstall(const Progress& at) {
 }
 
 // ---- from the part with administrator rights to the window that waits for it: an exit code. Never 259, which would mean "still running".
-inline DWORD Code(const Outcome& o) { return (o.restarted ? 1u << 23 : 0) | (o.Ok() ? 0 : (DWORD)o.failed << 24 | (HRESULT_FACILITY(o.error) & 0x7F) << 16 | HRESULT_CODE(o.error)); }
-inline Outcome FromCode(DWORD c) { Outcome o; o.restarted = (c >> 23 & 1) != 0; c &= ~(1u << 23); if (!c) return o; const DWORD s = c >> 24; if (!s || s >= (DWORD)Step::Other) { o.restarted = false; o.failed = Step::Other; o.error = E_UNEXPECTED; return o; } o.failed = (Step)s; o.error = (HRESULT)(0x80000000u | (c & 0x7FFFFF)); return o; }
+static constexpr DWORD kByHand = 1u << 22;   // only with nothing failed: otherwise the bit belongs to the error
+inline DWORD Code(const Outcome& o) { return (o.restarted ? 1u << 23 : 0) | (o.Ok() ? (o.byHand ? kByHand : 0) : (DWORD)o.failed << 24 | (HRESULT_FACILITY(o.error) & 0x7F) << 16 | HRESULT_CODE(o.error)); }
+inline Outcome FromCode(DWORD c) { Outcome o; o.restarted = (c >> 23 & 1) != 0; c &= ~(1u << 23); if (c == kByHand) { o.byHand = true; return o; } if (!c) return o; const DWORD s = c >> 24; if (!s || s >= (DWORD)Step::Other) { o.restarted = false; o.failed = Step::Other; o.error = E_UNEXPECTED; return o; } o.failed = (Step)s; o.error = (HRESULT)(0x80000000u | (c & 0x7FFFFF)); return o; }
 // In words, for the window and for a command line.
 inline std::wstring Problem(const Outcome& o, bool uninstall) {
     const wchar_t* w = L""; switch (o.failed) {

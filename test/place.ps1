@@ -1,8 +1,8 @@
 # Where the installer puts the program, in the VM, from this PC: other drives and folders, moving, and what an ordinary program can
 # do to the place. Needs bin\ built and obj\placeprobe.exe (build.ps1 placeprobe). Takes 600 MB from C: of the guest for a drive T:,
 # and gives them back at the end.
-#   -Do install,window,short,refuse,attack,fail     each part starts clean and can run in a VM of its own
-param([string]$Do = 'install,window,short,refuse,attack,fail')
+#   -Do install,window,short,refuse,attack,fail,task     each part starts clean and can run in a VM of its own
+param([string]$Do = 'install,window,short,refuse,attack,fail,task')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8; . $PSScriptRoot\vm.ps1; $root = "$PSScriptRoot\.."; $script:bad = 0; $parts = $Do -split '[,+]'
 function Check($what, $ok, $more = '') { if ($ok) { "ok  : $what" } else { $script:bad++; "FAIL: $what   [$more]" } }
 # In the guest, as an administrator.
@@ -25,6 +25,18 @@ function Low($body) { PSG -I $body }   # an ordinary program of the same person,
 function Clean { Adm 'gps DesktopTiltSetup,DesktopTiltSettings,placeprobe -ea 0 | spps -force; $null = Setup "--uninstall"; Start-Sleep 1; gps DesktopTilt -ea 0 | spps -force; Unregister-ScheduledTask DesktopTilt -Confirm:$false -ea 0; ri $key -recurse -ea 0; foreach ($d in $pf, "C:\DesktopTilt", "C:\r\my-ran.txt", "C:\r\go", "C:\r\grab.txt") { if (Test-Path $d) { ri $d -recurse -force } }; if (Test-Path T:\) { ls T:\ -Force | ? Name -notin "System Volume Information", "`$RECYCLE.BIN" | % { cmd /c "rd /s /q `"$($_.FullName)`" 2>nul & del /f /q `"$($_.FullName)`" 2>nul" } }' }
 function Gone { Adm '$w = Where-Is; "gone=$($w -eq "task=; entry= links=; runs=0;" -and !(Test-Path $pf)) $w"' }
 
+# The window, as a person uses it: it is not elevated, and the prompt is answered with the keyboard
+$ui = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]
+Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); }'
+function All { for ($i = 0; $i -lt 50; $i++) { $h = [W]::FindWindow('DesktopTilt.setup', [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $null = [W]::SetForegroundWindow($h); return $A::FromHandle($h).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) }; Start-Sleep -m 100 } }
+function Look { (@(All | % { $_.Current.Name } | ? { $_ }) -join ' / ') + ' chosen=' + $(All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | % { $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }) }
+function Choose($d) { $c = All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | select -First 1; $c.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); Start-Sleep -m 500; All | ? { $_.Current.ControlType.ProgrammaticName -match 'ListItem' -and $_.Current.Name -match "\($d\:\)" } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }; Start-Sleep -m 700 }
+function Switch-It { All | % { $q = $null; if ($_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$q)) { $q.Toggle() } }; Start-Sleep -m 500 }
+function Click($n) { All | ? { $_.Current.Name -eq $n -and $_.Current.ControlType.ProgrammaticName -match 'Button' } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } }
+'@
+function Key($hid, $mod = 0) { $null = & $cli $x MKS sendKeyEvent ('0x{0:X}' -f ($hid * 65536 + 7)) $mod 2>&1; Start-Sleep -m 60 }
+function Press-Yes { for ($i = 0; $i -lt 12 -and (PSG '@(gps consent -ea 0).Count') -eq '0'; $i++) { Start-Sleep -m 300 }; Start-Sleep -m 1200; Key 80; Key 40; Start-Sleep 6 }
 Put "$root\bin\DesktopTiltSetup.exe" C:\r\DesktopTiltSetup.exe; Put "$root\obj\placeprobe.exe" C:\r\placeprobe.exe
 $short = PSG 'if (!(Test-Path T:\)) { "select volume C`r`nshrink desired=600 minimum=600`r`ncreate partition primary`r`nformat fs=ntfs quick`r`nassign letter=T" | sc C:\r\dp.txt; $null = diskpart /s C:\r\dp.txt; Start-Sleep 2 }; "drive=$(Test-Path T:\) $((Get-Partition -DriveLetter T | Get-Disk).BusType)"; $q = "$(fsutil 8dot3name query C:)"; "short names=$(if ($q -match "is enabled") { 0 } else { 1 })"; $null = fsutil 8dot3name set C: 0'
 $t = $short; $short = if ($short -match 'short names=1') { 1 } else { 0 }
@@ -53,17 +65,6 @@ if ($parts -contains 'window') {   # the drives that the window offers, and what
   Check 'Program Files on the other drive: made tight, and goes with the last thing in it' ($t -match '(?s)^0\s+at=True\s+tight-end\s+tight-end\s+0\s+other=True tilt=False\s+0\s+0\s+left=False$') $t
   $null = Low "md 'T:\Program Files\Other'"; $t = Adm '$a = (Get-Acl "T:\Program Files").Sddl; C:\r\placeprobe.exe drives; Setup "--dir T:\DesktopTilt"; Is-At T:\DesktopTilt; Setup "--uninstall"; "same=$($a -eq (Get-Acl "T:\Program Files").Sddl) other=$(Test-Path "T:\Program Files\Other")"; ri "T:\Program Files" -recurse'
   Check 'one that ordinary programs can change stays as it is, and is not used' ($t -match '(?s)\(T:\) \| T:\\DesktopTilt\s+0\s+at=True\s+0\s+same=True other=True$') $t
-  # by hand: the window is not elevated, the prompt is answered with the keyboard
-  $ui = @'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]
-Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); }'
-function All { for ($i = 0; $i -lt 50; $i++) { $h = [W]::FindWindow('DesktopTilt.setup', [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $null = [W]::SetForegroundWindow($h); return $A::FromHandle($h).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) }; Start-Sleep -m 100 } }
-function Look { (@(All | % { $_.Current.Name } | ? { $_ }) -join ' / ') + ' chosen=' + $(All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | % { $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }) }
-function Choose($d) { $c = All | ? { $_.Current.ControlType.ProgrammaticName -match 'ComboBox' } | select -First 1; $c.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); Start-Sleep -m 500; All | ? { $_.Current.ControlType.ProgrammaticName -match 'ListItem' -and $_.Current.Name -match "\($d\:\)" } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }; Start-Sleep -m 700 }
-function Click($n) { All | ? { $_.Current.Name -eq $n -and $_.Current.ControlType.ProgrammaticName -match 'Button' } | select -First 1 | % { $_.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } }
-'@
-  function Key($hid, $mod = 0) { $null = & $cli $x MKS sendKeyEvent ('0x{0:X}' -f ($hid * 65536 + 7)) $mod 2>&1; Start-Sleep -m 60 }
-  function Press-Yes { for ($i = 0; $i -lt 12 -and (PSG '@(gps consent -ea 0).Count') -eq '0'; $i++) { Start-Sleep -m 300 }; Start-Sleep -m 1200; Key 80; Key 40; Start-Sleep 6 }
   $null = Adm 'Setup; Set-Mine $pf'; $a = Low "$ui; Start-Process C:\r\DesktopTiltSetup.exe '--lang en'; Start-Sleep 2; Look"; $b = Low "$ui; Choose T; Look; Click Reinstall"; Press-Yes; $e = Low "$ui; Look; Click Done"; $t = Adm "Is-At '$tpf'; Mine '$tpf'; `"old=`$(Test-Path `$pf)`""
   Check 'the window starts with the drive where it is' ($a -match 'chosen=\S.*\(C:\)$') $a; Check 'and says what choosing another one does' ($b -match 'will be moved to this location.*chosen=\S.*\(T:\)') $b; Check 'moved there from the window, with the settings' ($t -match '(?s)^at=True\s+mine=True\s+old=False$') "$e $t"
 }
@@ -116,6 +117,28 @@ if ($parts -contains 'fail') {   # it ends in the middle
   $sys = 'function As-System($c) { [IO.File]::WriteAllText("C:\r\sys.ps1", $c); $null = sc.exe create dtsys binPath= "cmd.exe /c powershell -NoProfile -ExecutionPolicy Bypass -File C:\r\sys.ps1"; $null = sc.exe start dtsys; Start-Sleep 1; $null = sc.exe delete dtsys; ri C:\r\sys.ps1 }; '
   $t = Adm ($sys + 'Setup "--dir T:\DesktopTilt"; As-System "sc.exe config Schedule start= disabled; sc.exe stop Schedule"; for ($i = 0; $i -lt 20 -and (gsv Schedule).Status -ne "Stopped"; $i++) { Start-Sleep -m 500 }; "down=$((gsv Schedule).Status)"; $c = Setup "--uninstall"; "code=$c still=$((gsv Schedule).Status) files=$(Test-Path T:\DesktopTilt\DesktopTilt.exe),$(Test-Path T:\DesktopTilt\DesktopTiltSetup.exe) entry=$(Test-Path $key)"; Tight T:\DesktopTilt; As-System "sc.exe config Schedule start= auto; sc.exe start Schedule"; Start-Sleep 2; "task=$(!!(Get-ScheduledTask DesktopTilt -ea 0))"; Setup "--uninstall"; "after=$(Test-Path T:\DesktopTilt)"'); $u = Gone
   Check 'the task cannot be removed: the program stays, in a tight folder' ($t -match '(?s)^0\s+down=Stopped\s+code=[1-9]\d* still=Stopped files=True,True entry=True\s+tight-end\s+task=True') $t; Check 'and goes when it is uninstalled again' ($t -match '(?s)task=True\s+0\s+after=False$' -and $u -match 'gone=True') "$t $u"
+}
+if ($parts -contains 'task') {   # Task Scheduler refuses the task (#11), staged by letting nobody add a file to the folder of the tasks
+  $no = 'icacls C:\Windows\System32\Tasks /deny "*S-1-5-18:(WD,AD)" "*S-1-5-32-544:(WD,AD)" | Out-Null; '; $yes = 'icacls C:\Windows\System32\Tasks /remove:d "*S-1-5-18" "*S-1-5-32-544" | Out-Null; '
+  $hand = '"hand=$((gi $key -ea 0).GetValue(''StartedByHand'')) task=$(!!(Get-ScheduledTask DesktopTilt -ea 0)) link=$(((Lnk DesktopTilt) -split '';'')[0]) runs=$(@(gps DesktopTilt -ea 0).Count -gt 0)"'
+  $rights = '$p = @(gps DesktopTilt -ea 0)[0]; "runs=$(!!$p) ordinary=$(try { !!$p.MainModule.FileName } catch { $false })"'   # an ordinary program cannot look into one with more rights
+  $tasks = Adm '(Get-Acl C:\Windows\System32\Tasks).Sddl'
+  $t = Adm "$no Setup '--autostart'"; $u = Gone; Check 'to start at sign-in it needs the task: nothing is left' ($t -match '^5$' -and $u -match 'gone=True') "$t $u"
+  $t = Adm "Setup '--no-autostart'; $hand; Tight `$pf"; Check 'without that it is installed, to be started by hand' ($t -match '(?s)^0\s+hand=1 task=False link=C:\\Program Files\\DesktopTilt\\DesktopTilt.exe runs=False\s+tight-end$') $t
+  $t = Low 'Start-Process "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DesktopTilt.lnk"; Start-Sleep 4'; $t = Low $rights; Check 'the Start menu starts it, with ordinary rights' ($t -eq 'runs=True ordinary=True') $t
+  $null = Low 'Start-Process "C:\Program Files\DesktopTilt\DesktopTiltSettings.exe"'; $a = PSG 'Start-Sleep 2; @(gps consent -ea 0).Count'; Press-Yes; $t = Low '@(gps DesktopTiltSettings -ea 0).Count; try { !!(gps DesktopTiltSettings).MainModule.FileName } catch { $false }'; $null = Adm 'gps DesktopTiltSettings -ea 0 | spps -force'; Check 'its settings ask for the rights to save them' ($a -eq '1' -and $t -match '(?s)^1\s+False$') "$a $t"
+  $null = Low "$ui; Start-Process C:\r\DesktopTiltSetup.exe '--lang en'; Start-Sleep 2; Click Reinstall"; Press-Yes; $a = Low "$ui; Look; Click Done"; $t = Low $rights; $u = Adm $hand
+  Check 'an update while it runs: it runs again, still with ordinary rights' ($a -match 'standard user permissions' -and $t -eq 'runs=True ordinary=True' -and $u -match '^hand=1 task=False .* runs=True$') "$a $t $u"
+  $t = Adm "Setup '--uninstall'"; $u = Gone; Check 'uninstalled' ($t -eq '0' -and $u -match 'gone=True') "$t $u"
+  # in the window: refused, the switch off, again
+  $null = Low "$ui; Start-Process C:\r\DesktopTiltSetup.exe '--lang en'; Start-Sleep 2; Click Install"; Press-Yes; $a = Low "$ui; Look; Switch-It; Click 'Try again'"; Press-Yes; $b = Low "$ui; Look; Click 'Start DesktopTilt'; Start-Sleep 5"; $t = Low $rights; $u = Adm $hand
+  Check 'the window says how to go on' ($a -match 'could not be created.*turn off Start at sign-in') $a; Check 'and then installs it' ($b -match 'has been installed.*scheduled task is unavailable.*Start DesktopTilt') $b; Check 'started from there, with ordinary rights' ($t -eq 'runs=True ordinary=True' -and $u -match '^hand=1 task=False') "$t $u"
+  # the task can be made again
+  $t = Adm "$yes Setup; $hand; `"logon=`$((Get-ScheduledTask DesktopTilt).Triggers[0].Enabled)`""; Check 'an update makes the task as soon as it can; signing in still starts nothing' ($t -match '(?s)^0\s+hand=0 task=True link=C:\\Windows\\System32\\schtasks.exe runs=True\s+logon=False$') $t
+  $t = Low $rights; Check 'through the task it has the rights of an administrator again' ($t -eq 'runs=True ordinary=False') $t
+  # Switched on first: Task Scheduler does not write a task that is as before, and so does not refuse it either.
+  $t = Adm "`$null = Setup '--autostart'; $no `$f = 'C:\Windows\System32\Tasks\DesktopTilt'; icacls `$f /deny '*S-1-5-18:(W,D)' '*S-1-5-32-544:(W,D)' | Out-Null; `$c = Setup '--no-autostart'; `"code=`$c`"; icacls `$f /remove:d '*S-1-5-18' '*S-1-5-32-544' | Out-Null; $yes Where-Is; $hand; `"logon=`$((Get-ScheduledTask DesktopTilt).Triggers[0].Enabled)`""; Check 'a task that is there and cannot be changed: the update fails, and the task goes on' ($t -match '(?s)^code=[1-9]\d*\s+task=C:\\Program Files\\DesktopTilt\\DesktopTilt.exe.*hand=0 task=True link=C:\\Windows\\System32\\schtasks.exe runs=True\s+logon=True$') $t; "      $(($t -split "`r?`n")[0])"
+  $t = Adm "$yes (Get-Acl C:\Windows\System32\Tasks).Sddl"; Check 'the folder of the tasks is as it was' ($t -eq $tasks) $t
 }
 Clean; $t = Gone; Check 'clean again' ($t -match 'gone=True') $t
 $t = PSG ('"select volume T`r`ndelete partition override`r`nselect volume C`r`nextend" | sc C:\r\dp.txt; $null = diskpart /s C:\r\dp.txt; $null = fsutil 8dot3name set C: {0}; ri C:\r\dp.txt, C:\r\placeprobe.exe, C:\r\my-ran.txt, C:\r\go, C:\r\grab.txt, C:\r\v.vhd -force -ea 0; "drive=$(Test-Path T:\)"' -f $short); Check 'the drive is C: again' ($t -match 'drive=False') $t

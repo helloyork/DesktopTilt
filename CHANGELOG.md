@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - DesktopTilt can be installed on another internal drive, selected in the installer window. Selecting another drive during an update moves the program and its settings (#27).
 
+### Fixed
+
+- DesktopTilt can be installed on a PC where Task Scheduler refuses the task that starts it: turn off "Start at sign-in" in the installer. It then runs with standard user permissions and is started from the Start menu. An app that runs as administrator keeps Win+Tab for itself in that case; Win+Shift+Q works there, too (#11).
+
 ## 0.5.0 - 2026-12-29
 
 ### Added
