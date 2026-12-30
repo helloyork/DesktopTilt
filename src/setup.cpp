@@ -129,7 +129,7 @@ struct Setup : Window {
     bool Open() {
         // The largest picture of the icon is a PNG, drawn for this size and larger.
         if (const HRSRC g = FindResourceW(nullptr, MAKEINTRESOURCEW(kAppIcon), RT_GROUP_ICON)) { const int id = LookupIconIdFromDirectoryEx((PBYTE)LockResource(LoadResource(nullptr, g)), TRUE, 256, 256, LR_DEFAULTCOLOR); if (const HRSRC i = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_ICON)) icon = DecodeImageFromMemory(LockResource(LoadResource(nullptr, i)), SizeofResource(nullptr, i)); }
-        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 440, false, nullptr)) return false; WindowIcon(hwnd); return true;
+        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 464, false, nullptr)) return false; WindowIcon(hwnd); return true;
     }
 };
 
