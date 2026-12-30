@@ -70,13 +70,13 @@ inline std::wstring CleanFolder(std::wstring p) {
     }
     return p;
 }
-// A drive that can be pulled out and written to on another PC, where these rights mean nothing. A drive that does not say what
-// it is connected by counts as built in.
+// A drive that can be pulled out and written to on another PC, where these rights mean nothing, or that may be missing at sign-in,
+// so that another one gets its letter: USB and cards, network disks, disks made from a file, and those that do not tell.
 inline bool Portable(wchar_t drive) {
-    const HANDLE h = CreateFileW((std::wstring(L"\\\\.\\") + drive + L":").c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return false;
+    const HANDLE h = CreateFileW((std::wstring(L"\\\\.\\") + drive + L":").c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return true;
     STORAGE_PROPERTY_QUERY q{}; q.PropertyId = StorageDeviceProperty; q.QueryType = PropertyStandardQuery; alignas(void*) BYTE b[1024]{}; DWORD n = 0;
-    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, b, sizeof b, &n, nullptr); CloseHandle(h); if (!ok) return false;
-    const auto* d = (const STORAGE_DEVICE_DESCRIPTOR*)b; return d->RemovableMedia || d->BusType == BusTypeUsb || d->BusType == BusType1394 || d->BusType == BusTypeSd || d->BusType == BusTypeMmc;
+    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, b, sizeof b, &n, nullptr); CloseHandle(h); if (!ok) return true; const auto* d = (const STORAGE_DEVICE_DESCRIPTOR*)b; if (d->RemovableMedia) return true;
+    switch (d->BusType) { case BusTypeScsi: case BusTypeAta: case BusTypeAtapi: case BusTypeSata: case BusTypeSas: case BusTypeRAID: case BusTypeNvme: case BusTypeUfs: case BusTypeSCM: case BusTypeSpaces: return false; default: return true; }
 }
 // What is wrong with it, in words; empty when it can be installed to. The elevated part checks it too.
 inline std::wstring FolderProblem(const std::wstring& p) {
@@ -115,7 +115,7 @@ inline bool OnlyAdmins(const Rights& r, ACCESS_MASK these, bool inside) {
         if (type == ACCESS_DENIED_ACE_TYPE || type == ACCESS_DENIED_OBJECT_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE) continue;
         if (!inside && (a->Header.AceFlags & INHERIT_ONLY_ACE)) continue; if (!(a->Mask & these)) continue;   // the mask is in the same place in all of them
         if (type != ACCESS_ALLOWED_ACE_TYPE && type != ACCESS_ALLOWED_CALLBACK_ACE_TYPE) return false; const PSID who = (PSID)&a->SidStart;
-        if ((a->Header.AceFlags & INHERIT_ONLY_ACE) && (IsWellKnownSid(who, WinCreatorOwnerSid) || IsWellKnownSid(who, WinCreatorGroupSid))) continue;   // whoever makes something in there, and only administrators can
+        if ((a->Header.AceFlags & INHERIT_ONLY_ACE) && IsWellKnownSid(who, WinCreatorOwnerSid)) continue;   // whoever makes something in there, and only administrators can
         if (!IsAdminSid(who)) return false;
     }
     return true;
@@ -183,18 +183,18 @@ inline std::vector<std::wstring> Components(const std::wstring& d) {
 struct Refusal { std::wstring why; HRESULT code = S_OK; explicit operator bool() const { return FAILED(code); } };
 inline Refusal Refused(const std::wstring& d) {
     auto no = [](std::wstring why, DWORD e) { return Refusal{std::move(why), HRESULT_FROM_WIN32(e)}; }; if (std::wstring w = FolderProblem(d); !w.empty()) return no(std::move(w), ERROR_INVALID_NAME);
-    const std::wstring drive = d.substr(0, 3) + L"DesktopTilt", hint = std::wstring(TR(L"请改用盘符根目录下的新文件夹，例如 ", L"Use a new folder directly on the drive instead, such as ")) + drive; const auto parts = Components(d);
+    const std::wstring loose = std::wstring(TR(L"没有管理员权限的程序可以更改这个位置。请改用盘符根目录下的新文件夹，例如 ", L"Apps without administrator rights can change this location. Use a new folder instead, such as ")) + d.substr(0, 3) + L"DesktopTilt"; const auto parts = Components(d);
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法读取这个位置", L"This location cannot be read"), e); }
         if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"路径中有同名文件，无法创建文件夹", L"A file with the same name is in the way"), ERROR_DIRECTORY);
         if (a & FILE_ATTRIBUTE_REPARSE_POINT) return no(TR(L"安装位置不能经过链接或装载点", L"The install location cannot go through a link or a mount point"), ERROR_ACCESS_DENIED);
         if (i + 1 < parts.size()) {
             if (Rights r; RightsOf(p, r) && IsAdminSid(r.owner) && WayIsSafe(r, i == 0)) continue;
-            return no(i ? std::wstring(TR(L"普通程序可以更改文件夹“", L"Ordinary programs can change the folder \u201c")) + p + TR(L"”，不能安装到其中。", L"\u201d, so it cannot be used. ") + hint : std::wstring(TR(L"普通程序可以更改这个盘的根目录，请选择其他盘", L"Ordinary programs can change the root of this drive. Choose another drive")), ERROR_ACCESS_DENIED);
+            return no(i ? loose : std::wstring(TR(L"没有管理员权限的程序可以更改这个盘的根目录，请选择其他盘", L"Apps without administrator rights can change the root of this drive. Choose another drive")), ERROR_ACCESS_DENIED);
         }
         Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法读取这个位置", L"This location cannot be read"), hr}; if (!c.any) break;
-        if (c.odd || (c.others && !Usual(d) && !SameFolder(RegistryFolder(), d))) return no(TR(L"这个文件夹中已有其他文件，请选择空文件夹", L"This folder already holds other files. Choose an empty folder"), ERROR_DIR_NOT_EMPTY);
-        if (!Usual(d) && !Tight(d)) return no(std::wstring(TR(L"普通程序可以更改这个文件夹中的文件，不能安装到其中。请选择空文件夹。", L"Ordinary programs can change the files in this folder, so it cannot be used. Choose an empty folder.")), ERROR_ACCESS_DENIED);
+        const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"这个文件夹中已有其他文件，请选择空文件夹", L"This folder already holds other files. Choose an empty folder"), ERROR_DIR_NOT_EMPTY);
+        if (!tight && !Usual(d)) return no(loose, ERROR_ACCESS_DENIED);
     }
     return {};
 }
@@ -205,7 +205,11 @@ inline HRESULT PrepareFolder(const std::wstring& d, std::vector<std::wstring>& c
     for (const std::wstring& p : Components(d)) {
         const bool last = p.size() == d.size(); bool again = false;
         if (Exists(p)) {
-            Contents c; if (!last || usual || FAILED(Look(p, c)) || c.any) { if (last && usual && !Tight(p)) if (const HRESULT hr = Secure(p, kFolderSddl); FAILED(hr)) return hr; continue; }
+            if (!last) continue; Contents c; if (const HRESULT hr = Look(p, c); FAILED(hr)) return hr;
+            if (usual || c.any) {   // it stays. Outside Program Files it has to be tight already, whatever Refused saw a moment ago
+                if (Tight(p)) continue; if (!usual) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED); if (const HRESULT hr = Secure(p, kFolderSddl); FAILED(hr)) return hr;
+                Contents now; if (const HRESULT hr = Look(p, now); FAILED(hr)) return hr; if (now.others) return HRESULT_FROM_WIN32(ERROR_DIR_NOT_EMPTY); continue;   // put there while it was loose
+            }
             for (int i = 0; !RemoveDirectoryW(p.c_str()); ++i) { const HRESULT hr = Last(); if (i == 40) return hr; Sleep(50); } again = true;
         }
         for (int i = 0; ; ++i) { const HRESULT hr = last && usual ? (CreateDirectoryW(p.c_str(), nullptr) ? S_OK : Last()) : CreateProtected(p); if (SUCCEEDED(hr)) break; if (!again || i == 40 || hr != HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) return hr; Sleep(50); }   // a folder that is open somewhere is gone only when that is closed
@@ -213,15 +217,22 @@ inline HRESULT PrepareFolder(const std::wstring& d, std::vector<std::wstring>& c
     }
     return S_OK;
 }
-// Keeps the folder where it is until the end: while it is open like this, neither it nor one above it can be renamed or deleted.
-// It cannot be opened so while somebody holds it with the right to do that, or when it is not the folder that was asked for.
+// Keeps the folder and those made above it where they are until the end: while they are open like this, none on the way can be
+// renamed or deleted. One cannot be opened so while somebody holds it with the right to do that, or when it is not the folder that
+// was asked for.
 struct Hold {
-    HANDLE h = INVALID_HANDLE_VALUE; Hold() = default; ~Hold() { Close(); } Hold(const Hold&) = delete; Hold& operator=(const Hold&) = delete; void Close() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); h = INVALID_HANDLE_VALUE; }
+    std::vector<HANDLE> all; Hold() = default; ~Hold() { Close(); } Hold(const Hold&) = delete; Hold& operator=(const Hold&) = delete; void Close() { for (HANDLE h : all) CloseHandle(h); all.clear(); }
     HRESULT Take(const std::wstring& d) {
-        for (int i = 0; (h = OpenFolder(d, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) == INVALID_HANDLE_VALUE; ++i) { const HRESULT hr = Last(); if (i == 40) return hr; Sleep(50); }
-        FILE_ATTRIBUTE_TAG_INFO t{}; if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t) && (t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && Same(PathOf(h), d)) return S_OK; Close(); return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        HANDLE h; for (int i = 0; (h = OpenFolder(d, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) == INVALID_HANDLE_VALUE; ++i) { const HRESULT hr = Last(); if (i == 40) return hr; Sleep(50); } all.push_back(h);
+        FILE_ATTRIBUTE_TAG_INFO t{}; return GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t) && (t.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && Same(PathOf(h), d) ? S_OK : HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     }
 };
+// The folder is ours now, and nothing on the way can change any more: is it what it was taken for? Something may have been swapped,
+// or put in and taken out again, between the looks before. Whatever they saw, it has to be tight here.
+inline HRESULT Settle(const std::wstring& d, const std::vector<std::wstring>& created, Hold& hold) {
+    for (const std::wstring& p : created) if (const HRESULT hr = hold.Take(p); FAILED(hr)) return hr; if (const HRESULT hr = hold.Take(d); FAILED(hr) && !Usual(d)) return hr;
+    if (!Tight(d)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED); return Refused(d).code;
+}
 // The person at the desktop. Started with somebody else's administrator account that is the owner of the
 // shell, started by a service whoever is signed in; neither is the owner of this process.
 inline std::wstring Person() {
@@ -246,7 +257,14 @@ inline HRESULT MakeTask(const std::wstring& sid, bool logon) {
     ComPtr<ITaskFolder> f; HRESULT hr = Root(f); if (FAILED(hr)) return hr; ComPtr<IRegisteredTask> t; Bstr name(kTask), xml(x), may(L"D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;" + sid + L")"); VARIANT v = None(); v.vt = VT_BSTR; v.bstrVal = may.b;   // the person may start it, without a prompt
     return f->RegisterTask(name.b, xml.b, TASK_CREATE_OR_UPDATE, None(), None(), TASK_LOGON_INTERACTIVE_TOKEN, v, &t);
 }
-inline HRESULT DropTask() { ComPtr<ITaskFolder> f; HRESULT hr = Root(f); if (FAILED(hr)) return hr; hr = f->DeleteTask(Bstr(kTask).b, 0); return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_OK : hr; }
+// "Not found" is also what comes back while the service is not running. Then the task is still there, and is started again with it.
+inline bool SchedulerRuns() { SERVICE_STATUS s{}; const SC_HANDLE m = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"Schedule", SERVICE_QUERY_STATUS) : nullptr; const bool ok = v && QueryServiceStatus(v, &s) && s.dwCurrentState == SERVICE_RUNNING; if (v) CloseServiceHandle(v); if (m) CloseServiceHandle(m); return ok; }
+inline HRESULT NoTask(HRESULT hr) { return hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? hr : SchedulerRuns() ? S_OK : HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE); }
+inline HRESULT DropTask() { ComPtr<ITaskFolder> f; HRESULT hr = Root(f); return FAILED(hr) ? hr : NoTask(f->DeleteTask(Bstr(kTask).b, 0)); }
+inline bool TaskLeadsTo(const std::wstring& d) {   // so that the folder has to stay: anybody could make another one in its place. Also when the task cannot be read
+    ComPtr<ITaskFolder> f; if (FAILED(Root(f))) return true; ComPtr<IRegisteredTask> t; if (const HRESULT hr = f->GetTask(Bstr(kTask).b, &t); FAILED(hr)) return FAILED(NoTask(hr)); BSTR x = nullptr; if (FAILED(t->get_Xml(&x)) || !x) return true; std::wstring s = x; SysFreeString(x);
+    const size_t a = s.find(L"<Command>"), b = s.find(L"</Command>"); if (a == std::wstring::npos || b == std::wstring::npos) return true; s = s.substr(a + 9, b - a - 9); for (size_t i = 0; (i = s.find(L"&amp;", i)) != std::wstring::npos; ++i) s.erase(i + 1, 4); return SameFolder(Parent(s), d);
+}
 inline bool AtLogon() {   // what it does now; on when there is no task yet
     ComPtr<IRegisteredTask> t; BSTR x = nullptr; if (FAILED(GetTask(t)) || FAILED(t->get_Xml(&x)) || !x) return true; const std::wstring s = x; SysFreeString(x); const size_t a = s.find(L"<LogonTrigger"), b = s.find(L"</LogonTrigger>"); return a == std::wstring::npos || b == std::wstring::npos || s.substr(a, b - a).find(L"<Enabled>false") == std::wstring::npos;
 }
@@ -336,7 +354,7 @@ inline Outcome Install(const Request& r, const Progress& at) {
     Outcome o; const std::wstring asked = Folder(); auto never = [&](HRESULT hr) { o.failed = Step::Files; o.error = hr; return o; }; if (asked.empty()) return never(HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
     at(Step::Files); if (const Refusal no = Refused(asked)) return never(no.code);   // as it was written, in which a link can still be seen
     const std::wstring d = Canonical(asked), ini = d + L"\\" + kIni; if (!Same(d, asked)) if (const Refusal no = Refused(d)) return never(no.code); SetFolder(d);
-    const bool fresh = !Exists(d + L"\\" + kExe), usual = Usual(d); bool had = false, made = false, wrote = false; Hold hold;
+    const bool fresh = !Exists(d + L"\\" + kExe); bool had = false, made = false, wrote = false; Hold hold;
     std::vector<std::wstring> created;   // the folders this installation made, above d, to be taken away again on failure
     // An installed copy somewhere else: this is an update that moves it here. Its settings come along and the old
     // copy goes once everything points at the new one.
@@ -346,20 +364,18 @@ inline Outcome Install(const Request& r, const Progress& at) {
     if (moving) { wchar_t b[128]; DWORD n = sizeof b; if (RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"DisplayVersion", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, b, &n) == ERROR_SUCCESS) oldVersion = b; n = sizeof b; if (RegGetValueW(HKEY_LOCAL_MACHINE, kEntry, L"InstallDate", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, b, &n) == ERROR_SUCCESS) oldDate = b; }
     auto fail = [&](Step s, HRESULT hr) {
         o.failed = s; o.error = FAILED(hr) ? hr : E_FAIL; hold.Close(); if (wrote) for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup}) DeleteFileW((d + L"\\" + n + L".new").c_str());
-        bool away = true;   // the task does not lead here any more. While it does, the folder stays: anybody could make another one in its place
         if (moving) {   // the old copy stays the installed one
-            if (s != Step::Files && s != Step::Close) { SetFolder(old); const HRESULT back = MakeTask(r.sid, r.logon); if (FAILED(back) && s != Step::Task && s != Step::Scheduler) away = SUCCEEDED(DropTask()); MakeLinks(); MakeEntry((size_t)oldSize * 1024); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); }
+            if (s != Step::Files && s != Step::Close) { SetFolder(old); if (FAILED(MakeTask(r.sid, r.logon)) && TaskLeadsTo(d)) DropTask(); MakeLinks(); MakeEntry((size_t)oldSize * 1024); if (!oldVersion.empty()) EntryText(L"DisplayVersion", oldVersion); if (!oldDate.empty()) EntryText(L"InstallDate", oldDate); }
             if (had) { SetFolder(old); o.restarted = SUCCEEDED(StartProgram()); } SetFolder(d);
         } else if (fresh && wrote) {   // a first installation leaves nothing behind
-            away = SUCCEEDED(DropTask()) || usual; DropLinks(); DropEntry();
+            DropTask(); DropLinks(); DropEntry();
         } else if (had && s != Step::Start) o.restarted = SUCCEEDED(StartProgram());   // an update leaves what was there, running
-        if (!away) return o; if (fresh && wrote) DropFiles(); if (made || (fresh && wrote)) RemoveDirectoryW(d.c_str());
+        if ((made || fresh) && !Usual(d) && TaskLeadsTo(d)) return o; if (fresh && wrote) DropFiles(); if (made || (fresh && wrote)) RemoveDirectoryW(d.c_str());
         for (auto it = created.rbegin(); it != created.rend(); ++it) RemoveDirectoryW(it->c_str());
         return o;
     };
     if (const HRESULT hr = PrepareFolder(d, created, made); FAILED(hr)) return fail(Step::Files, hr);
-    if (const HRESULT hr = hold.Take(d); FAILED(hr) && !usual) return fail(Step::Files, hr);
-    if (const Refusal no = Refused(d)) return fail(Step::Files, no.code);   // once more, now that nothing on the way can change: something may have been swapped before
+    if (const HRESULT hr = Settle(d, created, hold); FAILED(hr)) return fail(Step::Files, hr);
     for (const wchar_t* n : {kExe, kSet, kIni, kLicenses, kSetup, L"DesktopTilt.ini.bak", L"DesktopTilt.log", L"DesktopTilt.prev.log"}) if (const std::wstring f = d + L"\\" + n; Exists(f) && !Tight(f)) if (const HRESULT hr = Secure(f, kFileSddl); FAILED(hr)) return fail(Step::Files, hr);   // those that are not replaced too
     const std::string exe = Resource(3), set = Resource(4), lic = Resource(5); std::string self; if (exe.empty() || set.empty() || lic.empty() || !IniFile::Read(Self(), self, nullptr)) return fail(Step::Files, E_FAIL); const bool own = SelfIn(d); wrote = true;
     for (auto& f : {std::pair{kExe, &exe}, std::pair{kSet, &set}, std::pair{kLicenses, &lic}, std::pair{kSetup, (const std::string*)&self}}) if (f.first != kSetup || !own) if (const HRESULT hr = Put(d + L"\\" + f.first, *f.second); FAILED(hr)) return fail(Step::Files, hr);
@@ -373,11 +389,11 @@ inline Outcome Install(const Request& r, const Progress& at) {
     if (moving) { SetFolder(old); DropFiles(); MoveSelfAway(); RemoveDirectoryW(old.c_str()); SetFolder(d); }   // everything points here now: the old copy goes
     if (had || r.start) { at(Step::Start); if (const HRESULT hr = StartProgram(); FAILED(hr)) { o.failed = Step::Start; o.error = hr; return o; } o.restarted = true; } return o;
 }
-// Goes on after a failure; the first one is told. Only a task that stays ends it, where others could make the folder again and
-// have what they put there started by it.
+// Goes on after a failure; the first one is told. Only a task that stays ends it: with the files gone, others
+// could make the folder again and have what they put there started by it.
 inline Outcome Uninstall(const Progress& at) {
     Outcome o; auto note = [&](Step s, HRESULT hr) { if (FAILED(hr) && o.Ok()) o.failed = s, o.error = hr; }; const std::wstring d = Folder(); if (d.empty()) { note(Step::Remove, HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)); return o; }
-    at(Step::Close); if (!EndAll(nullptr)) { note(Step::Close, E_FAIL); return o; } at(Step::Task); note(Step::Task, DropTask()); if (!o.Ok() && !Usual(d)) return o; at(Step::Menu); note(Step::Menu, DropLinks()); at(Step::Remove); note(Step::Remove, DropFiles()); note(Step::Remove, MoveSelfAway());
+    at(Step::Close); if (!EndAll(nullptr)) { note(Step::Close, E_FAIL); return o; } at(Step::Task); note(Step::Task, DropTask()); if (!o.Ok()) return o; at(Step::Menu); note(Step::Menu, DropLinks()); at(Step::Remove); note(Step::Remove, DropFiles()); note(Step::Remove, MoveSelfAway());
     if (!RemoveDirectoryW(d.c_str())) { const DWORD e = GetLastError(); if (e != ERROR_DIR_NOT_EMPTY && e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) note(Step::Remove, HRESULT_FROM_WIN32(e)); }
     if (o.Ok()) { at(Step::Entry); note(Step::Entry, DropEntry()); } return o;   // while something is left, it can be uninstalled again
 }

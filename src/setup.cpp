@@ -64,7 +64,7 @@ struct Page : Layout {   // the body from the top, the buttons along the bottom
 };
 
 struct Setup : Window {
-    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid, installed, folder, folderError; Outcome out; Step step = Step::None; int steps = 0;
+    bool uninstall = false, logon = true, preview = false; Phase phase = Phase::Ready; std::wstring was, lang, sid, installed, folder, folderError; Label *moves = nullptr; Mark *wrong = nullptr; Outcome out; Step step = Step::None; int steps = 0;
     View *body = nullptr, *foot = nullptr; std::function<void()> primary; std::shared_ptr<const ImagePixels> icon;
     const wchar_t *ClassName() const override { return kSetupClass; }
     const wchar_t *Title() const override { return uninstall ? TR(L"卸载 DesktopTilt", L"Uninstall DesktopTilt") : TR(L"安装 DesktopTilt", L"Install DesktopTilt"); }
@@ -81,7 +81,7 @@ struct Setup : Window {
     void Main(const wchar_t *t, std::function<void()> f) { primary = f; foot->Add(new Button(t, ButtonStyle::Accent, std::move(f))); }
     void Other(const wchar_t *t, std::function<void()> f) { foot->Add(new Button(t, ButtonStyle::Standard, std::move(f))); }
     void Show() {
-        if (body) content->Remove(body); if (foot) content->Remove(foot); primary = nullptr; body = Add(new View()); foot = Add(new View()); auto *st = new StackLayout(); st->padX = 0; body->SetLayout(st); foot->SetLayout(new RowLayout());
+        if (body) content->Remove(body); if (foot) content->Remove(foot); primary = nullptr; moves = nullptr; wrong = nullptr; body = Add(new View()); foot = Add(new View()); auto *st = new StackLayout(); st->padX = 0; body->SetLayout(st); foot->SetLayout(new RowLayout());
         const bool same = was == L"" DT_VERSION, busy = phase == Phase::Working, done = phase == Phase::Done;
         auto *head = body->Add(new View()); head->SetLayout(new RowLayout()); auto *pic = head->Add(new ImageView(L"", 56, 56)); pic->SetPixels(icon); head->Add(new Blank(6)); auto *names = head->Add(new View()); auto *ns = new StackLayout(); ns->padX = 0; ns->gaps = false; names->SetLayout(ns); names->Add(new Label(L"DesktopTilt", TextRole::Subtitle)); names->Add(new Label(std::wstring(TR(L"版本 ", L"Version ")) + (uninstall && was.size() > 1 ? was : L"" DT_VERSION), TextRole::Caption))->secondary = true;
         body->Add(new Blank(0, 6));
@@ -100,11 +100,10 @@ struct Setup : Window {
             body->Add(new Label(TR(L"安装位置", L"Install location"), TextRole::Caption))->secondary = true;
             auto *row = body->Add(new View()); row->SetLayout(new RowLayout());
             auto *box = new TextBox(); box->pathField = true; box->accessibleName = TR(L"安装位置", L"Install location"); box->SetText(folder);
-            box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); };
+            box->onChange = [this](const std::wstring &s) { folder = s; folderError.clear(); About(); };
             row->Add(box);
             row->Add(new Button(TR(L"更改…", L"Browse…"), ButtonStyle::Standard, [this] { Browse(); }));
-            if (!was.empty() && !inst::SameFolder(inst::CleanFolder(folder), installed)) { auto *h = body->Add(new Label(TR(L"更新会把程序移到这里，原位置的文件会被删除；设置保留。", L"Updating moves the program here and removes the files at the old location. Your settings are kept."), TextRole::Caption)); h->secondary = true; h->wrap = true; }
-            if (!folderError.empty()) body->Add(new Mark(false, folderError));
+            moves = Say(TR(L"程序和设置将移到这里，原位置的文件将被删除。", L"The program and its settings move here. The files at the old location are removed."), TextRole::Caption, true); wrong = body->Add(new Mark(false, folderError)); About();
         }
         if (!done && !busy && !uninstall && !was.empty()) foot->Add(new Button(TR(L"卸载", L"Uninstall"), ButtonStyle::Standard, [this] { uninstall = true; phase = Phase::Ready; SetWindowTextW(hwnd, Title()); Show(); }));
         foot->Add(new Blank(0));
@@ -112,6 +111,9 @@ struct Setup : Window {
         else if (phase == Phase::Failed && out.failed == Step::Start) Main(TR(L"关闭", L"Close"), [this] { Close(); });
         else { Main(busy ? (uninstall ? TR(L"正在卸载", L"Uninstalling") : TR(L"正在安装", L"Installing")) : phase == Phase::Failed || phase == Phase::Declined ? TR(L"重试", L"Try again") : uninstall ? TR(L"卸载", L"Uninstall") : was.empty() ? TR(L"安装", L"Install") : same ? TR(L"重新安装", L"Reinstall") : TR(L"更新", L"Update"), [this] { Go(); }); foot->children.back()->enabled = !busy; if (busy) primary = nullptr; Other(TR(L"取消", L"Cancel"), [this] { Close(); }); foot->children.back()->enabled = !busy; }
         content->InvalidateLayout(); Invalidate();
+    }
+    void About() {   // under the place: what is wrong with it, or that this moves the program
+        if (!moves || !wrong) return; wrong->visible = !folderError.empty(); moves->visible = !wrong->visible && !was.empty() && !inst::Same(inst::CleanFolder(folder), installed); content->InvalidateLayout(); Invalidate();
     }
     void Browse() {
         std::wstring start = folder; if (!inst::Exists(start)) start = start.size() >= 3 && start[1] == L':' ? start.substr(0, 3) : L"";
@@ -140,7 +142,7 @@ struct Setup : Window {
     bool Open() {
         // The largest picture of the icon is a PNG, drawn for this size and larger.
         if (const HRSRC g = FindResourceW(nullptr, MAKEINTRESOURCEW(kAppIcon), RT_GROUP_ICON)) { const int id = LookupIconIdFromDirectoryEx((PBYTE)LockResource(LoadResource(nullptr, g)), TRUE, 256, 256, LR_DEFAULTCOLOR); if (const HRSRC i = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_ICON)) icon = DecodeImageFromMemory(LockResource(LoadResource(nullptr, i)), SizeofResource(nullptr, i)); }
-        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 424, false, nullptr)) return false; WindowIcon(hwnd); return true;
+        SetLayout(new Page()); auto b = DefaultCaptionButtons(); b.erase(b.begin() + 1); SetCaptionButtons(b); Show(); if (!Create(480, 440, false, nullptr)) return false; WindowIcon(hwnd); return true;
     }
 };
 
