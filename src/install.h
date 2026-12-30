@@ -183,14 +183,14 @@ inline std::vector<std::wstring> Components(const std::wstring& d) {
 struct Refusal { std::wstring why; HRESULT code = S_OK; explicit operator bool() const { return FAILED(code); } };
 inline Refusal Refused(const std::wstring& d) {
     auto no = [](std::wstring why, DWORD e) { return Refusal{std::move(why), HRESULT_FROM_WIN32(e)}; }; if (std::wstring w = FolderProblem(d); !w.empty()) return no(std::move(w), ERROR_INVALID_NAME);
-    const std::wstring loose = std::wstring(TR(L"此位置无需管理员权限即可修改，不能用于安装。请指定新文件夹，例如 ", L"This location can be modified without administrator permission. Specify a new folder, such as ")) + d.substr(0, 3) + L"DesktopTilt"; const auto parts = Components(d);
+    const std::wstring loose = TR(L"此位置的权限配置不符合安装要求。请指定驱动器根目录下的新文件夹", L"The permissions on this location do not meet the requirements. Specify a new folder in the root of a drive"); const auto parts = Components(d);
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::wstring& p = parts[i]; const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { const DWORD e = GetLastError(); if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break; return no(TR(L"无法访问此位置", L"This location cannot be accessed"), e); }
         if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return no(TR(L"存在同名文件，无法创建文件夹", L"The folder cannot be created because a file with the same name exists"), ERROR_DIRECTORY);
         if (a & FILE_ATTRIBUTE_REPARSE_POINT) return no(TR(L"安装位置不能包含链接或装入点", L"The install location cannot contain links or mount points"), ERROR_ACCESS_DENIED);
         if (i + 1 < parts.size()) {
             if (Rights r; RightsOf(p, r) && IsAdminSid(r.owner) && WayIsSafe(r, i == 0)) continue;
-            return no(i ? loose : std::wstring(TR(L"此驱动器的根目录无需管理员权限即可修改，不能用于安装。请选择其他驱动器", L"The root of this drive can be modified without administrator permission. Select another drive")), ERROR_ACCESS_DENIED);
+            return no(i ? loose : std::wstring(TR(L"此驱动器根目录的权限配置不符合安装要求。请选择其他驱动器", L"The permissions on the root of this drive do not meet the requirements. Select another drive")), ERROR_ACCESS_DENIED);
         }
         Contents c; if (const HRESULT hr = Look(d, c); FAILED(hr)) return Refusal{TR(L"无法访问此位置", L"This location cannot be accessed"), hr}; if (!c.any) break;
         const bool tight = Tight(d); if (c.odd || (c.others && (!tight || !(Usual(d) || SameFolder(RegistryFolder(), d))))) return no(TR(L"目标文件夹不为空。请选择空文件夹", L"The destination folder is not empty. Select an empty folder"), ERROR_DIR_NOT_EMPTY);
