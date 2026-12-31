@@ -120,6 +120,7 @@
 - 是不是菜单手势，看右键按下那一刻有没有按着 Shift，松手时不再看。按过菜单手势的 Shift 不能再算“单按 Win+Shift”，松开前补一个没人用的键，免得换布局、弹开始菜单或切换输入法（`KeyHook` 的 `lone` 为 3）。改这里要把 `vdprobe menu keys` 里十种按下和松开的顺序都跑一遍。
 - 「结束任务」（`src\endtask.h`）不询问，所以全靠规则：资源管理器、`ApplicationFrameHost.exe` 之类系统的程序、`\SystemApps\` 里的、不是普通用户账户的、系统标为关键的进程、打不开的进程、DesktopTilt 自己，都不给结束，拿不准也不给。没有响应的程序，Windows 把它的窗口藏起来，换上一个类名为 `Ghost` 的替身，替身属于别的进程（dwm），所以要先用 `HungWindowFromGhostWindow` 找回程序自己的窗口（`OwnWindow`）。被藏起来的窗口仍然算“可见”，窗口列表里要去掉它（`HasGhost`），否则一个程序有两张卡片；分组也按程序自己的窗口算（`AppOf`），否则几个没有响应的程序会被当成同一个。菜单打开时就拿住进程句柄，执行前再核对窗口仍属于它，不会因为进程号被重用而结束错。
 - 移动窗口要先由窗口句柄拿到外壳里的“视图”（`IShellViews::GetViewForHwnd`，标识从 Windows 10 1809 起没变过），再交给 `MoveViewToDesktop`；公开的 `IVirtualDesktopManager::MoveWindowToDesktop` 只能移自己进程的窗口，这里只用公开接口核对窗口真的过去了。拿不到这个接口时（`movable`）不能拖，和以前一样只有单击。移走的窗口如果有键盘焦点，系统不会把焦点收回来，敲的字会进别的桌面上的窗口，所以由 `PassFocus` 交给这个桌面上的下一个窗口，没有就交给桌面。
+- 商店应用（设置、计算器）的窗口是 `ApplicationFrameHost.exe` 的一个框（`ApplicationFrameWindow`），应用自己的窗口（`Windows.UI.Core.CoreWindow`）嵌在里面。窗口最小化、所在的桌面不在屏幕上、或者应用被挂起时，里面那个会变成单独的顶层窗口：标题相同，位置在左上角，隐藏方式（cloaked）和别的桌面上的窗口一样，而且不算最小化。所以 `ListWindows` 按类名去掉它，否则别的桌面的小画面里会多画一个。测试是 `vdprobe store`，一分钟左右，不需要 DesktopTilt 在运行，对屏幕大小没有要求。
 - 后退期间工作线程每 0.25 秒对一次窗口列表（刚点过叉或图钉的几秒里 40 毫秒一次），只动有变化的卡片；没变化时一帧都不画。
 - W、S、A、D、空格这些键只在后退期间用 `RegisterHotKey` 占用，一开始返回就放开，不会吃掉接着打的字。
 - 手势里的“上一个窗口”按真实使用顺序选（`g_recent`），不能用叠放顺序：置顶窗口永远排第一。画面飞回途中再按 Win+Tab 算重新打开，不算返回，否则连着快按会选不到窗口。

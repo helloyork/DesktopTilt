@@ -178,6 +178,8 @@ inline HWND OwnWindow(HWND h) {
 inline bool HasGhost(HWND h) {
     static const auto ghost = (HWND(WINAPI*)(HWND))(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GhostWindowFromHungWindow"); if (!ghost || !IsHungAppWindow(h)) return false; const HWND g = ghost(h); return g && g != h && IsWindowVisible(g);
 }
+// The window of a store app is a frame of ApplicationFrameHost.exe, with the app's own window, a CoreWindow, in it. While the frame is minimized or
+// on another desktop, and while the app is suspended, the one inside is a window of its own, cloaked, not minimized and in the top left corner. It is never one to list.
 template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
     std::vector<WinInfo> v; const DWORD me = GetCurrentProcessId();
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
@@ -185,7 +187,7 @@ template <class F> std::vector<WinInfo> ListWindows(int current, F deskOf) {
         const LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) || ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW))) continue;
         if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) continue;
         DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof cl); if (cl && cl != DWM_CLOAKED_SHELL) continue; const int desk = deskOf(h); if (cl && (desk < 0 || desk == current)) continue;
-        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW") || HasGhost(h)) continue;
+        wchar_t c[64] = {}, t[256] = {}; GetClassNameW(h, c, 64); if (!wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW") || !wcscmp(c, L"Windows.UI.Core.CoreWindow") || HasGhost(h)) continue;
         GetWindowTextW(h, t, 256); if (!t[0]) continue;
         RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
         const bool mn = IsIconic(h) != 0; if (!mn && (r.right - r.left < 40 || r.bottom - r.top < 40)) continue;
