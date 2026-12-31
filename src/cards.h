@@ -149,9 +149,11 @@ struct Painter {
 // ---- mouse pointer, as the user has set it up (scheme and size)
 struct Pointer { ComPtr<ID3D11ShaderResourceView> srv; int w = 0, h = 0, hx = 0, hy = 0; };
 inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out);
-inline bool LoadPointer(ID3D11Device* dev, const wchar_t* regName, const wchar_t* idc, UINT dpi, Pointer& out) {
-    DWORD base = 32, n = sizeof base; RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize", RRF_RT_REG_DWORD, nullptr, &base, &n); const int size = std::clamp(MulDiv((int)base, dpi, 96), 16, 256);
-    wchar_t raw[MAX_PATH] = {}, path[MAX_PATH] = {}; n = sizeof raw; HCURSOR own = nullptr; if (!RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", regName, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, raw, &n) && raw[0] && ExpandEnvironmentStringsW(raw, path, MAX_PATH)) own = (HCURSOR)LoadImageW(nullptr, path, IMAGE_CURSOR, size, size, LR_LOADFROMFILE);
+// Windows does not scale the pointer evenly but in steps: at 125% it is as large as at 100%, at 175% as at 150% (issue #29).
+inline int PointerSize(UINT dpi) { DWORD base = 32, n = sizeof base; RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize", RRF_RT_REG_DWORD, nullptr, &base, &n); return std::clamp(MulDiv((int)base, GetSystemMetricsForDpi(SM_CXCURSOR, dpi), 32), 16, 256); }
+inline std::wstring PointerFile(const wchar_t* regName) { wchar_t raw[MAX_PATH] = {}, path[MAX_PATH] = {}; DWORD n = sizeof raw; return !RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", regName, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, raw, &n) && raw[0] && ExpandEnvironmentStringsW(raw, path, MAX_PATH) ? path : L""; }
+inline bool LoadPointer(ID3D11Device* dev, const std::wstring& file, const wchar_t* idc, int size, Pointer& out) {
+    HCURSOR own = file.empty() ? nullptr : (HCURSOR)LoadImageW(nullptr, file.c_str(), IMAGE_CURSOR, size, size, LR_LOADFROMFILE);
     const bool ok = PointerPicture(dev, own ? own : LoadCursorW(nullptr, idc), out); if (own) DestroyCursor(own); return ok;
 }
 inline bool PointerPicture(ID3D11Device* dev, HCURSOR cur, Pointer& out) {

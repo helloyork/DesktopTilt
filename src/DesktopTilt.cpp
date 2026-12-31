@@ -262,7 +262,7 @@ struct Renderer {
     }
     // The view is on one monitor, and stays there while it is up. at: a point on it. mon: where it lies, as of the last opening; the worker
     // reads it (setM), and what it tells of the windows is counted from its corner, as everything in the scene.
-    POINT at{}; RECT mon{}; UINT ptrDpi = 0; std::wstring onLast;
+    POINT at{}; RECT mon{}; UINT ptrDpi = 0; int ptrSize = 0; std::wstring ptrFile[2], onLast;
     bool FindOutput() { return FindOutput(at) || FindOutput(POINT{}); }   // it may have gone since: the primary one
     bool FindOutput(POINT p) {
         ComPtr<IDXGIFactory1> f; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false; ComPtr<IDXGIAdapter1> a;
@@ -291,7 +291,9 @@ struct Renderer {
         Pointers(); return true;
     }
     void Pointers() {   // as large as the system draws it on this monitor
-        UINT dpi = 96, y = 96; GetDpiForMonitor(od.Monitor, MDT_EFFECTIVE_DPI, &dpi, &y); if (dpi == ptrDpi && ptr[0].srv) return; ptrDpi = dpi; if (!LoadPointer(dev.Get(), L"Arrow", IDC_ARROW, dpi, ptr[0]) || !LoadPointer(dev.Get(), L"Hand", IDC_HAND, dpi, ptr[1])) { Log(L"pointer pictures unavailable: using the system pointer"); ptr[0] = Pointer{}; }
+        UINT dpi = 96, y = 96; GetDpiForMonitor(od.Monitor, MDT_EFFECTIVE_DPI, &dpi, &y); ptrDpi = dpi;
+        const int size = PointerSize(dpi); std::wstring a = PointerFile(L"Arrow"), b = PointerFile(L"Hand"); if (ptr[0].srv && size == ptrSize && a == ptrFile[0] && b == ptrFile[1]) return;   // it may have been changed in Settings since the last time
+        ptrSize = size; ptrFile[0] = std::move(a); ptrFile[1] = std::move(b); ptr[0] = ptr[1] = Pointer{}; if (!LoadPointer(dev.Get(), ptrFile[0], IDC_ARROW, size, ptr[0]) || !LoadPointer(dev.Get(), ptrFile[1], IDC_HAND, size, ptr[1])) { Log(L"pointer pictures unavailable: using the system pointer"); ptr[0] = Pointer{}; }
     }
     // ---- another graphics adapter. A monitor can only be captured with a device on the adapter it is plugged
     // into, and that changes while the program runs: the view opens on another monitor, a laptop hands its screen from one
