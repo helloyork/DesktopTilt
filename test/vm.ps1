@@ -1,4 +1,4 @@
-﻿$v='D:\Program\VMware Workstation Pro\vmrun.exe';$cli='D:\Program\VMware Workstation Pro\vmcli.exe';$x=if($env:DT_VM -eq '10'){'D:\Program\VM\vmware\desktop-tilt-vmw10\desktop-tilt-vmw10.vmx'}else{'D:\tmp\desktop-recede-vm\recede.vmx'}   # $env:DT_VM='10' before any test script: the Windows 10 one
+﻿$v='D:\Program\VMware Workstation Pro\vmrun.exe';$cli='D:\Program\VMware Workstation Pro\vmcli.exe';$x=if($env:DT_VMX){$env:DT_VMX}elseif($env:DT_VM -eq '10'){'D:\Program\VM\vmware\desktop-tilt-vmw10\desktop-tilt-vmw10.vmx'}else{'D:\tmp\desktop-recede-vm\recede.vmx'}   # $env:DT_VM='10' before any test script: the Windows 10 one; $env:DT_VMX=<path of a .vmx>: that one
 function G{ & $v -T ws -gu lab -gp 1111 @args 2>&1 | %{"$_"} }
 function Put($a,$b){G copyFileFromHostToGuest $x $a $b}
 function Get-G($a,$b){G copyFileFromGuestToHost $x $a $b}

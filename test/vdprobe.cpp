@@ -35,6 +35,8 @@
 // vdprobe child R    a window (R = red, G = green, D = green with a dialog in front) that repaints ten times a second; "child R own" says it is of
 //                    a program of its own, so it does not lie in one stack with the others; "child R 1200" opens it that many ms later. M = three
 //                    windows of one process, H = one that stops answering after a second and a half, K = one that writes the keys it gets to keys.txt
+// vdprobe store      Settings and the calculator, on this and on another desktop, minimized, on all of them: one window each in the list.
+//                    It needs no DesktopTilt and no screen of a certain size; about a minute
 // vdprobe ghost      which windows there are for a program that does not answer, and whose they are
 #include "../src/cards.h"
 #include "../src/vdesk.h"
@@ -402,6 +404,30 @@ static bool Everywhere(HWND h, bool on) {
     if (!all || FAILED(all->GetViewForHwnd(h, &view)) || !view || FAILED(CoCreateInstance(shell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&sp))) || FAILED(sp->QueryService(svc, IID_PPV_ARGS(&p))) || !p) return false;
     BOOL is = !on; return SUCCEEDED(on ? p->PinView(view.Get()) : p->UnpinView(view.Get())) && SUCCEEDED(p->IsViewPinned(view.Get(), &is)) && (is != 0) == on;
 }
+// ---- store apps
+// The window of a store app is a frame of ApplicationFrameHost.exe with the window of the app in it. While its desktop is not on screen, the
+// one inside is a window of its own, with the same title, and must not be in the list beside its frame.
+static int Store(VDesk& v) {
+    ComPtr<IVirtualDesktopManager> vdm; CoCreateInstance(__uuidof(VirtualDesktopManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)); DeskList l; v.List(l); const GUID one = l.d[0].id, two = l.d[1].id; int bad = 0; v.Switch(one); Sleep(900);
+    auto desk = [&](HWND h) { GUID id{}; if (vdm && SUCCEEDED(vdm->GetWindowDesktopId(h, &id))) for (size_t i = 0; i < l.d.size(); ++i) if (l.d[i].id == id) return (int)i; return -1; };
+    for (const wchar_t* run : {L"ms-settings:about", L"calculator:"}) {
+        std::vector<HWND> old; for (HWND h = nullptr; (h = FindWindowExW(nullptr, h, L"ApplicationFrameWindow", nullptr));) if (IsWindowVisible(h) && !Cloak(h)) old.push_back(h);   // a hidden one that is left from before may be used again
+        ShellExecuteW(nullptr, nullptr, run, nullptr, nullptr, SW_SHOWNORMAL); HWND f = nullptr; wchar_t t[256] = {};
+        for (int i = 0; i < 150 && !f; ++i) { Sleep(100); for (HWND h = nullptr; (h = FindWindowExW(nullptr, h, L"ApplicationFrameWindow", nullptr));) if (IsWindowVisible(h) && !Cloak(h) && GetWindowTextW(h, t, 256) && std::find(old.begin(), old.end(), h) == old.end()) f = h; }
+        if (!f) { const bool must = !wcsncmp(run, L"ms-", 3); bad += must; printf("%s: %ls, no window of it came (is it open already?)\n", must ? "FAIL" : "left out", run); continue; }   // the calculator can be missing
+        Sleep(2500); GetWindowTextW(f, t, 256);
+        auto check = [&](const char* n, int at) {   // at: the desktop it should be on, -1 = on all of them
+            Sleep(1200); v.List(l); int frames = 0, more = 0; bool right = false; const auto ws = ListWindows(l.current, desk); for (auto& w : ws) { if (w.h == f) { ++frames; right = w.desk == at || (at < 0 && w.desk < 0); } else if (std::find(old.begin(), old.end(), w.h) == old.end() && (w.title == t || !wcscmp(Cls(w.h), L"Windows.UI.Core.CoreWindow"))) ++more; }
+            const bool ok = frames == 1 && !more && right; bad += !ok; printf("%s: %ls, %s (seen from desktop %d: listed %d times, and %d more)\n", ok ? "ok  " : "FAIL", run, n, l.current + 1, frames, more);
+            for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) { wchar_t k[256] = {}; GetWindowTextW(h, k, 256); if (h != f && wcscmp(k, t)) continue; RECT r; GetWindowRect(h, &r); const bool in = std::any_of(ws.begin(), ws.end(), [&](const WinInfo& w) { return w.h == h; }); printf("      %p %ls at %ld,%ld %ldx%ld, visible %d, cloaked %lu, minimized %d, desktop %d, listed %d\n", h, Cls(h), r.left, r.top, r.right - r.left, r.bottom - r.top, IsWindowVisible(h), Cloak(h), IsIconic(h), desk(h) + 1, in); }
+        };
+        check("on the current desktop", 0); ShowWindowAsync(f, SW_MINIMIZE); check("minimized there", 0); ShowWindowAsync(f, SW_RESTORE); check("and back", 0);
+        if (!v.Move(f, two)) { printf("FAIL: %ls, moving it: 0x%08X\n", run, (unsigned)v.last); ++bad; } check("moved to another desktop", 1); v.Switch(two); check("gone there", 1); v.Switch(one); check("and left it there", 1);
+        v.Switch(two); Sleep(900); ShowWindowAsync(f, SW_MINIMIZE); check("minimized there, too", 1); v.Switch(one); check("minimized on another desktop", 1); v.Switch(two); Sleep(900); ShowWindowAsync(f, SW_RESTORE); check("back on the other one", 1);
+        v.Switch(one); Sleep(900); if (!Everywhere(f, true)) { printf("FAIL: %ls cannot be shown on all desktops\n", run); ++bad; } check("on all desktops", -1); v.Switch(two); check("on all desktops, from the other one", -1); Everywhere(f, false); v.Switch(one); Sleep(900); PostMessageW(f, WM_CLOSE, 0, 0); Sleep(1500);
+    }
+    printf("%d failed\n", bad); return bad;
+}
 static void Button(DWORD f) { INPUT i{INPUT_MOUSE}; i.mi.dwFlags = f; SendInput(1, &i, sizeof i); }
 static int Drag(VDesk& v, const std::wstring& part) {
     if (GetSystemMetrics(SM_CXSCREEN) != 2560 || GetSystemMetrics(SM_CYSCREEN) != 1440) { printf("FAIL: the screen is %d x %d, not 2560 x 1440: the mouse would miss (VMware changes it with its window)\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); return 1; }
@@ -713,6 +739,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && (!wcscmp(argv[1], L"tab") || !wcscmp(argv[1], L"q"))) return PressOnce(argv[1][0] == L't');
     if (argc > 1 && !wcscmp(argv[1], L"fs")) return Game();
     if (argc > 1 && !wcscmp(argv[1], L"ghost")) return Ghost();
+    if (argc > 1 && !wcscmp(argv[1], L"store")) return Store(v);
     if (argc > 1 && !wcscmp(argv[1], L"taskbar")) return Taskbar(v, argc > 2);
     if (argc > 1 && !wcscmp(argv[1], L"demo")) return Demo(v);
     const double t2 = NowMs(); if (!v.List(l)) { printf("list failed 0x%08X\n", (unsigned)v.last); return 1; } printf("%zu desktops, current %d, listed in %.1f ms\n", l.d.size(), l.current, NowMs() - t2); for (auto& d : l.d) printf("  %08lX name '%ls' wallpaper '%ls'\n", d.id.Data1, d.name.c_str(), d.wallpaper.c_str()); if (l.d.size() < 2) return 1;

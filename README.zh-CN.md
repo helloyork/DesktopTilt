@@ -65,8 +65,9 @@ Windows 上的另一种 Win+Tab。整个桌面后退一步、侧过身来，画�
 从 [Releases](https://github.com/helloyork/DesktopTilt/releases/latest) 下载 `DesktopTilt-Setup-…-x64.exe`。运行后点「安装」，在管理员权限提示中选「是」，完成后点「启动 DesktopTilt」。程序没有主窗口，只在任务栏右下角显示托盘图标，右键单击图标可以打开设置或退出。
 
 - 安装程序还没有数字签名，Windows 可能提示「Windows 已保护你的电脑」：点「更多信息」，再点「仍要运行」。管理员权限提示里显示「未知发布者」也是这个原因。每个版本的 `SHA256SUMS.txt` 里有安装程序的校验值。
-- 文件装在 `%ProgramFiles%\DesktopTilt`，开始菜单和「设置 → 应用」中出现 DesktopTilt。
+- 默认安装到 `%ProgramFiles%\DesktopTilt`。可在安装窗口中选择其他内置驱动器，程序将安装到该驱动器的 `Program Files\DesktopTilt`。更新时也可更改驱动器，程序和设置将一并移动。安装后，DesktopTilt 显示在开始菜单和「设置 → 应用」中。
 - 安装后在登录时以管理员权限启动，不弹提示，因此以管理员身份运行的程序在前台时 Win+Tab 照样可用。不想随 Windows 启动，在安装程序中关闭「登录时启动」。
+- 如果提示无法创建计划任务，关闭「登录时启动」后可继续安装。此时程序以标准用户权限运行，从开始菜单启动；以管理员身份运行的程序在前台时，请使用 Win+Shift+Q。
 - 更新：运行新版本的安装程序，点「更新」，设置不变。
 - 卸载：在「设置 → 应用」中卸载，设置会一并删除。
 
