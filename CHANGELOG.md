@@ -2,7 +2,7 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Only changes people can notice are here; refactoring and tests are not.
 
-## Unreleased
+## 0.6.0 - 2026-12-31
 
 ### Added
 
@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - DesktopTilt can be installed on a PC where Task Scheduler refuses the task that starts it: turn off "Start at sign-in" in the installer. It then runs with standard user permissions and is started from the Start menu. An app that runs as administrator keeps Win+Tab for itself in that case; Win+Shift+Q works there, too (#11).
 - The window of a Store app, such as Settings or Calculator, on another desktop is shown once in the picture of that desktop and in its list of windows. Until now it appeared a second time, in the top left corner, even while it was minimized.
+- The mouse pointer in the overview is as large as everywhere else in Windows. It was larger at display scales such as 125% and 175%, and a change of its size or style in Windows Settings showed only after DesktopTilt was started again (#29).
 
 ## 0.5.0 - 2026-12-29
 
