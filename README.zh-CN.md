@@ -1,4 +1,4 @@
-![DesktopTilt：桌面后退一步，右侧是打开的窗口，下方是虚拟桌面](docs/overview.jpg)
+![DesktopTilt：桌面后退一步，右侧是打开的窗口，同一程序的窗口叠成一摞，固定的窗口标着数字键，下方是虚拟桌面](docs/overview.zh-CN.jpg)
 
 # DesktopTilt
 
@@ -9,6 +9,21 @@ Windows 上的另一种 Win+Tab。整个桌面后退一步、侧过身来，画�
 支持 64 位（x64）的 Windows 11 24H2 及以上版本，以及 Windows 10 2004 及以上版本（在 22H2 上测试过）。界面有简体中文和英文，跟随 Windows 的显示语言，也可以在设置中指定。[下载](https://github.com/helloyork/DesktopTilt/releases/latest)
 
 ## 功能
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/grid.zh-CN.jpg" alt="阵列布局：所有窗口在变模糊的桌面前面排开"><br><b>阵列布局（排成行）</b>：单按 Win+Shift 切换</td>
+<td width="50%" valign="top"><img src="docs/grid-by-place.zh-CN.jpg" alt="阵列布局按位置排列：窗口在屏幕上散开，各自大致留在桌面上原来的地方，互不遮挡"><br><b>阵列布局（按位置）</b>：在设置中选择后，窗口散开，大致留在原来的地方（图中关闭了同一程序的聚合）</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/stack.zh-CN.jpg" alt="三个文件资源管理器窗口叠成一摞，在鼠标下水平展开"><br><b>同一程序的窗口</b>叠成一摞，鼠标移上去即展开</td>
+<td width="50%" valign="top"><img src="docs/drag.zh-CN.jpg" alt="把右侧列里的一个窗口拖到下方的第三个虚拟桌面上"><br><b>拖动窗口</b>到某个桌面，就移到那里</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/search.zh-CN.jpg" alt="顶部的搜索框里输入了 jdbb，找到两个名称含“季度报表”的窗口"><br><b>搜索</b>：在设置中打开后，直接打字查找窗口，支持拼音首字母</td>
+<td width="50%" valign="top"><img src="docs/alt-tab.zh-CN.jpg" alt="Alt+Tab 显示各窗口的实时画面，选中第三个"><br><b>Alt+Tab</b>：在设置中打开后，用实时画面切换窗口</td>
+</tr>
+</table>
 
 - **实时画面**：桌面后退之后仍在动，窗口卡片也是。动画的起点和终点与屏幕画面完全重合。
 - **窗口**：单击卡片即可切换到对应窗口，最小化的窗口也会还原。倾斜布局的卡片与窗口形状一致，显示完整的窗口画面。卡片上的叉用于关闭窗口；图钉把窗口固定到单独的一列，在每个虚拟桌面都能看到。

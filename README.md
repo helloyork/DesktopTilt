@@ -1,4 +1,4 @@
-![DesktopTilt: the desktop has stepped back, with the open windows beside it and the virtual desktops below](docs/overview.jpg)
+![DesktopTilt: the desktop has stepped back, with the open windows beside it, windows of one app in a stack, a pinned window with its number key, and the virtual desktops below](docs/overview.jpg)
 
 # DesktopTilt
 
@@ -9,6 +9,21 @@ Another Win+Tab for Windows. The whole desktop takes a step back and tilts aside
 For 64-bit (x64) Windows 11, version 24H2 or later, and Windows 10, version 2004 or later (tried on 22H2). In English or Simplified Chinese: the language Windows is displayed in, or the one chosen in Settings. [Download](https://github.com/helloyork/DesktopTilt/releases/latest)
 
 ## Features
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/grid.jpg" alt="The grid layout: every window lined up in front of the blurred desktop"><br><b>Grid layout</b>, in rows: Win+Shift changes to it and back</td>
+<td width="50%" valign="top"><img src="docs/grid-by-place.jpg" alt="The grid layout by place: the windows spread out over the screen, each about where it is on the desktop, none covering another"><br><b>Grid layout, by place</b>: each window stays about where it was, when chosen in Settings (here without stacks)</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/stack.jpg" alt="A stack of three File Explorer windows, spread out sideways under the mouse pointer"><br><b>Windows of one app</b> are stacked and spread out under the mouse</td>
+<td width="50%" valign="top"><img src="docs/drag.jpg" alt="A window dragged from the column at the right onto the third virtual desktop below"><br><b>Drag a window</b> onto a desktop to move it there</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/search.jpg" alt="A search field at the top with &quot;file&quot; typed in it, and the three windows that were found"><br><b>Search</b>: type to find a window, when turned on in Settings</td>
+<td width="50%" valign="top"><img src="docs/alt-tab.jpg" alt="Alt+Tab with live pictures of the windows, the third one chosen"><br><b>Alt+Tab</b> with live pictures, when turned on in Settings</td>
+</tr>
+</table>
 
 - **Live**: the desktop goes on moving while it stands back, and so do the window cards. It starts and ends exactly on what is on your screen.
 - **Windows**: a click on a card switches to that window, minimized ones included. In the tilt layout a card has the shape of its window and shows all of it. The cross on a card closes the window; the pin keeps it in a column of its own, on every virtual desktop.
